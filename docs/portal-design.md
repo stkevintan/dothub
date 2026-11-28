@@ -1,6 +1,6 @@
 # Config Portal — PRD and design
 
-Status: **draft for review**. No code is written until this is approved.
+Status: **decisions recorded (§11)**, awaiting approval to start M1.
 
 ## 1. Background
 
@@ -124,11 +124,11 @@ Browser (SPA)                            Cloudflare (sub.divcat.net)            
 
 - An Access application covers the **path** `sub.divcat.net/ui` (and everything below it); policy:
   allow the listed emails. Subscription paths stay outside Access, because clients cannot sign in.
-- Identity provider: **Microsoft**. Two options, decided in §11 Q1:
-  - *Microsoft Entra ID* connector — for a work/school account.
-  - *Generic OIDC* against the consumer endpoint
-    (`https://login.microsoftonline.com/consumers/v2.0`) — for a personal Microsoft account
-    (outlook.com/hotmail.com). Needs an app registration in the Azure portal (free).
+- Identity provider: **Microsoft** (§11.1):
+  **Generic OIDC** against the consumer endpoint
+  (`https://login.microsoftonline.com/consumers/v2.0`) for a personal Microsoft account, with an
+  app registration in the Azure portal (free). (The Entra ID connector would be for work/school
+  accounts; not used.)
 - Defense in depth: the Worker verifies the `Cf-Access-Jwt-Assertion` JWT (signature from the
   team's `/cdn-cgi/access/certs`, `aud` = the application's tag, expiry) and re-checks the email
   against `ALLOWED_EMAILS`. Requests without a valid JWT get 403 even if Access were misconfigured.
@@ -208,7 +208,7 @@ docs/portal-design.md
 | M1 | Access + Microsoft login, `/ui` forwarding, Worker with JWT check, read-only tree and editor | you can open `sub.divcat.net/ui` on the phone and read `nodes.yaml` |
 | M2 | Live validation + preview for proxy config, secret lint | errors and rendered output update as you type |
 | M3 | Diff, save as PR or direct commit, conflict detection, PR list | U1, U2 work end to end from a phone |
-| M4 | Dotfiles repo (after the chezmoi repo exists) | U4 works |
+| M4 | Add the dotfiles repo once the owner has created it | U4 works |
 
 Tests: unit tests for the API (JWT verification with test keys, path filtering, commit building,
 conflict), renderer tests already exist; a Playwright smoke test at phone and desktop sizes.
@@ -220,10 +220,11 @@ conflict), renderer tests already exist; a Playwright smoke test at phone and de
 - GitHub App instead of a PAT.
 - Show which nodes are reachable (health) next to `nodes.yaml`.
 
-## 11. Open questions
+## 11. Decisions
 
-1. **Microsoft account type**: personal (outlook/hotmail/live) or work/school (Entra)? Decides the
-   Access identity provider setup.
-2. **Default save mode**: PR (recommended) or direct commit to `main`?
-3. **Dotfiles**: create `stkevintan/dotfiles` (chezmoi) as part of M4, or do you already have a
-   dotfiles repo to adopt?
+1. **Microsoft account**: personal → Access *generic OIDC* identity provider against the consumer
+   endpoint, with an app registration in the Azure portal.
+2. **Save mode**: default **PR**; direct commit to `main` stays available as an explicit choice
+   in the save dialog.
+3. **Dotfiles**: no repo yet; the owner creates it later. The portal reads its repo list from
+   configuration, so M4 is just adding the repo once it exists.
