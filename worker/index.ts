@@ -10,6 +10,8 @@
  */
 export interface Env {
   SUBS: KVNamespace;
+  /** Service binding to cfg-portal, which serves /ui (see portal/). */
+  PORTAL?: Fetcher;
   SUB_TOKENS: string;
   /** Profile name shown in clients. */
   PROFILE_NAME?: string;
@@ -49,8 +51,12 @@ export async function tokenOk(token: string, configured: string | undefined): Pr
 
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
+    const { pathname } = new URL(req.url);
+    // The config portal. Exact prefix match only; cfg-portal checks the Access JWT itself.
+    if (pathname === "/ui" || pathname.startsWith("/ui/")) return env.PORTAL ? env.PORTAL.fetch(req) : notFound();
+
     if (req.method !== "GET" && req.method !== "HEAD") return new Response("method not allowed", { status: 405 });
-    const parts = new URL(req.url).pathname.split("/").filter(Boolean);
+    const parts = pathname.split("/").filter(Boolean);
     if (parts.length !== 2) return notFound();
     const [token, format] = parts as [string, string];
     const f = FORMATS[format];

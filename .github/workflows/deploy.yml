@@ -29,7 +29,7 @@ jobs:
       - run: npm ci
       - run: npm test
 
-      - name: Render with secrets from the bot vault
+      - name: Fetch the bot vault
         env:
           BW_SERVER: ${{ vars.BW_SERVER }}
           BW_EMAIL: ${{ secrets.BW_EMAIL }}
@@ -43,25 +43,41 @@ jobs:
           export BW_SESSION
           bw sync >/dev/null
           umask 077
-          mkdir -p out
           bw list items > "$RUNNER_TEMP/vault.json"
           bw logout >/dev/null
+
+      # Code goes first and does not depend on the proxy config, so a broken config can
+      # still be fixed from the portal. cfg-portal before sub-worker (service binding).
+      - name: Deploy the Workers (cfg-portal, sub-worker)
+        run: |
+          npm run -s build:portal
+          npx wrangler deploy -c portal/wrangler.toml
+          umask 077
+          npm run -s secret portal-github-token < "$RUNNER_TEMP/vault.json" > "$RUNNER_TEMP/gh-token"
+          if [ -s "$RUNNER_TEMP/gh-token" ]; then
+            npx wrangler secret put GITHUB_TOKEN -c portal/wrangler.toml < "$RUNNER_TEMP/gh-token"
+          else
+            echo "::warning::bot vault has no item portal-github-token; the portal cannot read GitHub"
+          fi
+          rm -f "$RUNNER_TEMP/gh-token"
+          npx wrangler deploy
+
+      - name: Render subscriptions
+        run: |
+          umask 077
+          mkdir -p out
           npm run -s render -- --out out < "$RUNNER_TEMP/vault.json"
           npm run -s tokens < "$RUNNER_TEMP/vault.json" > out/sub-tokens
-          rm -f "$RUNNER_TEMP/vault.json"
 
       - name: Validate rendered configs
         run: scripts/verify.sh out
 
-      - name: Publish to KV and deploy the Worker
+      - name: Publish subscriptions and tokens
         run: |
           npx wrangler kv key put mihomo --path out/mihomo.yaml --binding SUBS --remote
           npx wrangler kv key put singbox --path out/singbox.json --binding SUBS --remote
-          npx wrangler deploy
+          npx wrangler secret put SUB_TOKENS < out/sub-tokens
 
-      - name: Set subscription tokens from the vault item sub-tokens
-        run: npx wrangler secret put SUB_TOKENS < out/sub-tokens
-
-      - name: Remove rendered secrets
+      - name: Remove secrets
         if: always()
-        run: rm -rf out "$RUNNER_TEMP/vault.json"
+        run: rm -rf out "$RUNNER_TEMP/vault.json" "$RUNNER_TEMP/gh-token"

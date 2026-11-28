@@ -8,6 +8,9 @@ preview_urls = false
 # Custom domain (must be a zone on the Cloudflare account).
 routes = [{ pattern = "sub.divcat.net", custom_domain = true }]
 
+# The config portal at /ui (portal/wrangler.toml). Deploy cfg-portal first.
+services = [{ binding = "PORTAL", service = "cfg-portal" }]
+
 [[kv_namespaces]]
 binding = "SUBS"
 id = "ebca8d3253f645dabfa988c3f620b9d2"
@@ -15,4 +18,4 @@ id = "ebca8d3253f645dabfa988c3f620b9d2"
 [vars]
 PROFILE_NAME = "sub"
 
-# Secret (not in this file): SUB_TOKENS — `npx wrangler secret put SUB_TOKENS`
+# Secret (set by CI from the bot-vault item "sub-tokens"): SUB_TOKENS

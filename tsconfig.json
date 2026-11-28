@@ -7,7 +7,15 @@
     "noUncheckedIndexedAccess": true,
     "skipLibCheck": true,
     "noEmit": true,
-    "types": ["node", "@cloudflare/workers-types"]
+    "types": [
+      "node",
+      "@cloudflare/workers-types"
+    ]
   },
-  "include": ["src", "worker", "test"]
+  "include": [
+    "src",
+    "worker",
+    "test",
+    "portal/worker"
+  ]
 }

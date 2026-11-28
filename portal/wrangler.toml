@@ -1,0 +1,26 @@
+# cfg-portal: the config portal. No public route of its own: sub-worker forwards
+# https://sub.divcat.net/ui and /ui/* here through a service binding.
+name = "cfg-portal"
+main = "worker/index.ts"
+compatibility_date = "2026-11-01"
+workers_dev = false
+preview_urls = false
+
+[assets]
+directory = "./dist"
+binding = "ASSETS"
+html_handling = "auto-trailing-slash"
+not_found_handling = "none"
+# Every request, static files included, goes through the Access JWT check first.
+run_worker_first = true
+
+[vars]
+# Cloudflare Zero Trust team domain and the Access application's AUD tag.
+# Empty values keep the portal closed (403).
+ACCESS_TEAM_DOMAIN = ""
+ACCESS_AUD = ""
+# Comma-separated emails allowed in (also enforced by the Access policy).
+ALLOWED_EMAILS = ""
+REPOS = '[{"repo":"stkevintan/sub-worker","paths":["config/","base/"],"branch":"main"}]'
+
+# Secret (set by CI from the bot-vault item "portal-github-token"): GITHUB_TOKEN

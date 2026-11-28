@@ -15,6 +15,14 @@ config/*.yaml + base/*  ──(GitHub Actions: bw → render → verify)──�
   checks them with the real `sing-box check` and `mihomo -t`, writes them to KV and deploys.
 - **The Worker** only serves KV content to holders of a token. It never sees the vault.
 
+## Config portal
+
+`https://sub.divcat.net/ui` is a mobile-friendly editor for this repo (and later the dotfiles repo),
+behind Cloudflare Access with Microsoft login. Code in `portal/` (Worker `cfg-portal`, reached via a
+service binding from `sub-worker`); design in [`docs/portal-design.md`](docs/portal-design.md).
+Its GitHub token comes from the bot-vault item `portal-github-token`; Access settings are the
+`[vars]` in `portal/wrangler.toml`.
+
 ## Files
 
 | Path | What |
