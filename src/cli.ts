@@ -4,12 +4,13 @@
  *   tsx src/cli.ts check                         validate config, render with fake secrets
  *   tsx src/cli.ts refs                          list the vault items the config needs
  *   tsx src/cli.ts render --out DIR [--fake]     render; real secrets come as `bw list items` JSON on stdin
+ *   tsx src/cli.ts tokens                        print subscription tokens (comma-separated) from vault JSON on stdin
  */
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parse } from "yaml";
 import { render, type Sources } from "./render/index.js";
-import { fakeLookup, listRefs, vaultLookup, type VaultItem } from "./secrets.js";
+import { fakeLookup, listRefs, subTokens, vaultLookup, type VaultItem } from "./secrets.js";
 
 const root = process.cwd();
 const read = (p: string) => readFileSync(join(root, p), "utf8");
@@ -61,7 +62,11 @@ async function main() {
     console.log(`wrote ${dir}/mihomo.yaml and ${dir}/singbox.json`);
     return;
   }
-  console.error("usage: cli.ts check | refs | render --out DIR [--fake]");
+  if (cmd === "tokens") {
+    process.stdout.write(subTokens(JSON.parse(await stdin()) as VaultItem[]).join(","));
+    return;
+  }
+  console.error("usage: cli.ts check | refs | render --out DIR [--fake] | tokens");
   process.exit(2);
 }
 

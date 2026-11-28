@@ -6,6 +6,7 @@
     "check": "tsx src/cli.ts check",
     "refs": "tsx src/cli.ts refs",
     "render": "tsx src/cli.ts render",
+    "tokens": "tsx src/cli.ts tokens",
     "test": "vitest run",
     "typecheck": "tsc",
     "deploy": "wrangler deploy"

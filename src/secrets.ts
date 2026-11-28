@@ -111,3 +111,24 @@ export function shapeFakes<T>(value: T, method?: string, key = ""): T {
   }
   return value;
 }
+
+/** Vault item holding the subscription tokens: its password and every custom field value. */
+export const TOKENS_ITEM = "sub-tokens";
+
+/**
+ * Collect subscription tokens from the `sub-tokens` item. Each value may hold several
+ * comma-separated tokens. Tokens shorter than 16 characters are rejected (the Worker
+ * would ignore them).
+ */
+export function subTokens(items: VaultItem[]): string[] {
+  const found = items.filter((i) => i.name === TOKENS_ITEM);
+  if (found.length !== 1)
+    throw new Error(`bot vault needs exactly one item named "${TOKENS_ITEM}" (found ${found.length})`);
+  const it = found[0]!;
+  const values = [it.login?.password, ...(it.fields ?? []).map((f) => f.value)];
+  const tokens = values.flatMap((v) => (v ?? "").split(",")).map((t) => t.trim()).filter(Boolean);
+  const short = tokens.filter((t) => t.length < 16).length;
+  if (short) throw new Error(`"${TOKENS_ITEM}": ${short} token(s) shorter than 16 characters`);
+  if (!tokens.length) throw new Error(`"${TOKENS_ITEM}" has no tokens: set its password or add custom fields`);
+  return [...new Set(tokens)];
+}

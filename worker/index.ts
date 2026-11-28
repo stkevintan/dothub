@@ -5,8 +5,8 @@
  *   GET /<token>/mihomo    (alias: /<token>/clash)
  *   GET /<token>/singbox
  *
- * SUB_TOKENS is a Worker secret (set by CI from the GitHub secret of the same name): comma-separated tokens, one per device/person, so a
- * leaked link can be revoked by removing its token. Anything else answers 404.
+ * SUB_TOKENS is a Worker secret, set by CI from the bot-vault item "sub-tokens":
+ * comma-separated tokens, one per device/person, so a leaked link can be revoked by removing its token. Anything else answers 404.
  */
 export interface Env {
   SUBS: KVNamespace;

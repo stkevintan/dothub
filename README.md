@@ -46,7 +46,9 @@ npm test
 
 ## First-time setup
 
-1. **Bot vault account**: register a separate account on your Warden for automation; add the items `npm run refs` lists.
+1. **Bot vault account**: register a separate account on your Warden for automation; add the items `npm run refs` lists,
+   and an item `sub-tokens` whose password (and any custom field values) are the subscription tokens
+   (≥ 16 chars each, comma-separated allowed; one per device). Each deploy sets them on the Worker as `SUB_TOKENS`.
 2. **Cloudflare** (`npx wrangler login`):
    - `npx wrangler kv namespace create SUBS` → put the id in `wrangler.toml`
    - set the custom domain in `wrangler.toml` `routes`
@@ -54,8 +56,7 @@ npm test
 3. **GitHub** (repository settings → Actions secrets and variables):
    - variable `BW_SERVER` (your Warden URL)
    - secrets `BW_EMAIL`, `BW_PASSWORD` (bot account), `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`
-   - secret `SUB_TOKENS`: comma-separated random tokens (≥ 16 chars), one per device; each deploy sets it on the Worker
 4. Push to `main` (or run the *deploy* workflow). Subscribe clients to
    `https://<domain>/<token>/mihomo` or `https://<domain>/<token>/singbox`.
 
-To revoke a link, remove its token from the `SUB_TOKENS` secret and run *deploy*. Secret-only changes (rotated password in the vault) need a manual *deploy* run.
+To revoke a link, remove its token from the `sub-tokens` vault item and run *deploy*. Secret-only changes (rotated password in the vault) need a manual *deploy* run.

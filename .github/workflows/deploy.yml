@@ -41,8 +41,13 @@ jobs:
           echo "::add-mask::$BW_SESSION"
           export BW_SESSION
           bw sync >/dev/null
-          bw list items | npm run -s render -- --out out
+          umask 077
+          mkdir -p out
+          bw list items > "$RUNNER_TEMP/vault.json"
           bw logout >/dev/null
+          npm run -s render -- --out out < "$RUNNER_TEMP/vault.json"
+          npm run -s tokens < "$RUNNER_TEMP/vault.json" > out/sub-tokens
+          rm -f "$RUNNER_TEMP/vault.json"
 
       - name: Validate rendered configs
         run: scripts/verify.sh out
@@ -53,12 +58,9 @@ jobs:
           npx wrangler kv key put singbox --path out/singbox.json --binding SUBS --remote
           npx wrangler deploy
 
-      - name: Set subscription tokens
-        env:
-          SUB_TOKENS: ${{ secrets.SUB_TOKENS }}
-        run: |
-          if [ -n "$SUB_TOKENS" ]; then printf %s "$SUB_TOKENS" | npx wrangler secret put SUB_TOKENS; fi
+      - name: Set subscription tokens from the vault item sub-tokens
+        run: npx wrangler secret put SUB_TOKENS < out/sub-tokens
 
       - name: Remove rendered secrets
         if: always()
-        run: rm -rf out
+        run: rm -rf out "$RUNNER_TEMP/vault.json"
