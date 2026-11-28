@@ -53,6 +53,12 @@ jobs:
           npx wrangler kv key put singbox --path out/singbox.json --binding SUBS --remote
           npx wrangler deploy
 
+      - name: Set subscription tokens
+        env:
+          SUB_TOKENS: ${{ secrets.SUB_TOKENS }}
+        run: |
+          if [ -n "$SUB_TOKENS" ]; then printf %s "$SUB_TOKENS" | npx wrangler secret put SUB_TOKENS; fi
+
       - name: Remove rendered secrets
         if: always()
         run: rm -rf out
