@@ -101,6 +101,7 @@ export function shapeFakes<T>(value: T, method?: string, key = ""): T {
     if (key === "short_id") return "0123abcd" as T;
     if (key === "password" && method?.startsWith("2022-")) return b64(method.includes("128") ? 16 : 32) as T;
     if (key === "url") return "https://example.com/sub" as T;
+    if (key === "method") return "aes-256-gcm" as T;
     return value;
   }
   if (Array.isArray(value)) return value.map((v) => shapeFakes(v, method, key)) as T;

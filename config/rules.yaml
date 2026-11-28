@@ -16,7 +16,7 @@ groups:
   - name: AI
     type: select
     members: [Proxy]
-    include: "JP|US"
+    include: "Azure"
 
 rule_sets:
   private:
