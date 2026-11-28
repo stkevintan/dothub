@@ -1,0 +1,71 @@
+#!/usr/bin/env node
+/**
+ * Usage:
+ *   tsx src/cli.ts check                         validate config, render with fake secrets
+ *   tsx src/cli.ts refs                          list the vault items the config needs
+ *   tsx src/cli.ts render --out DIR [--fake]     render; real secrets come as `bw list items` JSON on stdin
+ */
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { parse } from "yaml";
+import { render, type Sources } from "./render/index.js";
+import { fakeLookup, listRefs, vaultLookup, type VaultItem } from "./secrets.js";
+
+const root = process.cwd();
+const read = (p: string) => readFileSync(join(root, p), "utf8");
+
+function sources(): Sources {
+  return {
+    nodesYaml: read("config/nodes.yaml"),
+    rulesYaml: read("config/rules.yaml"),
+    mihomoBaseYaml: read("base/mihomo.yaml"),
+    singboxBaseJson: read("base/singbox.json"),
+  };
+}
+
+async function stdin(): Promise<string> {
+  const chunks: Buffer[] = [];
+  for await (const c of process.stdin) chunks.push(c as Buffer);
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+function arg(name: string): string | undefined {
+  const i = process.argv.indexOf(name);
+  return i >= 0 ? process.argv[i + 1] : undefined;
+}
+
+async function main() {
+  const cmd = process.argv[2];
+  if (cmd === "check") {
+    const out = render(sources(), fakeLookup);
+    for (const w of out.warnings) console.warn("warning: " + w);
+    console.log("ok");
+    return;
+  }
+  if (cmd === "refs") {
+    const s = sources();
+    for (const r of listRefs([parse(s.nodesYaml), parse(s.rulesYaml)])) console.log(r);
+    return;
+  }
+  if (cmd === "render") {
+    const dir = arg("--out");
+    if (!dir) throw new Error("render needs --out DIR");
+    const lookup = process.argv.includes("--fake")
+      ? fakeLookup
+      : vaultLookup(JSON.parse(await stdin()) as VaultItem[]);
+    const out = render(sources(), lookup);
+    for (const w of out.warnings) console.warn("warning: " + w);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "mihomo.yaml"), out.mihomo);
+    writeFileSync(join(dir, "singbox.json"), out.singbox);
+    console.log(`wrote ${dir}/mihomo.yaml and ${dir}/singbox.json`);
+    return;
+  }
+  console.error("usage: cli.ts check | refs | render --out DIR [--fake]");
+  process.exit(2);
+}
+
+main().catch((e) => {
+  console.error((e as Error).message);
+  process.exit(1);
+});

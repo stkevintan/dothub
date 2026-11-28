@@ -1,0 +1,61 @@
+# sub-worker
+
+A personal proxy subscription service on Cloudflare's free tier. One config in git
+renders to both **mihomo (Clash.Meta)** and **sing-box**; secrets live in a
+Bitwarden-compatible vault (e.g. [Warden](https://github.com/stkevintan/warden-worker)).
+
+```
+config/*.yaml + base/*  ──(GitHub Actions: bw → render → verify)──▶  Workers KV  ──▶  Worker
+   (no secrets, PRs)          secrets from the bot vault                          GET /<token>/mihomo
+                                                                                  GET /<token>/singbox
+```
+
+- **Git** holds servers, groups and rules. Secrets are references like `${bw:node-hk#uuid}`.
+- **CI** logs into a dedicated *bot* vault account, fills the references, renders both formats,
+  checks them with the real `sing-box check` and `mihomo -t`, writes them to KV and deploys.
+- **The Worker** only serves KV content to holders of a token. It never sees the vault.
+
+## Files
+
+| Path | What |
+|---|---|
+| `config/nodes.yaml` | Servers (ss, vmess, vless incl. Reality, trojan, hysteria2, tuic) and airport subscriptions (mihomo only) |
+| `config/rules.yaml` | Proxy groups (`select` / `url-test` / `fallback`, members + regex include/exclude), rule sets, rules, final |
+| `base/mihomo.yaml`, `base/singbox.json` | Everything else (DNS, inbounds, TUN, sniffing). Generated sections are merged in |
+| `src/` | Schema, validation, secret resolution, renderers, CLI |
+| `worker/` | The Cloudflare Worker |
+
+## Secret references
+
+| Reference | Value |
+|---|---|
+| `${bw:ITEM}` | login password of item `ITEM` |
+| `${bw:ITEM#username}` / `#password` / `#notes` / `#uri` | that part of the item |
+| `${bw:ITEM#FIELD}` | custom field `FIELD` |
+
+Item names must be unique in the bot vault. `npm run refs` lists every item the config needs.
+
+## Commands
+
+```sh
+npm run check                     # validate + render with fake secrets
+npm run refs                      # vault items the config needs
+npm run render -- --out out --fake && scripts/verify.sh out   # full check with real clients (Linux)
+npm test
+```
+
+## First-time setup
+
+1. **Bot vault account**: register a separate account on your Warden for automation; add the items `npm run refs` lists.
+2. **Cloudflare** (`npx wrangler login`):
+   - `npx wrangler kv namespace create SUBS` → put the id in `wrangler.toml`
+   - set the custom domain in `wrangler.toml` `routes`
+   - `npx wrangler secret put SUB_TOKENS` → comma-separated random tokens (≥ 16 chars), one per device
+   - create an API token with *Workers Scripts: Edit*, *Workers KV Storage: Edit* and *Workers Routes / Zone: Edit* for the zone
+3. **GitHub** (repository settings → Actions secrets and variables):
+   - variable `BW_SERVER` (your Warden URL)
+   - secrets `BW_EMAIL`, `BW_PASSWORD` (bot account), `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`
+4. Push to `main` (or run the *deploy* workflow). Subscribe clients to
+   `https://<domain>/<token>/mihomo` or `https://<domain>/<token>/singbox`.
+
+To revoke a link, remove its token from `SUB_TOKENS`. Secret-only changes (rotated password in the vault) need a manual *deploy* run.

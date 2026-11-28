@@ -1,0 +1,47 @@
+# Proxy groups and routing rules, rendered to both mihomo and sing-box.
+# Names of nodes, groups and providers share one namespace. DIRECT and REJECT are built in.
+# base/singbox.json refers to the group "Proxy" and the rule set "geosite-cn" (DNS); keep them.
+
+groups:
+  - name: Proxy
+    type: select
+    members: [Auto, DIRECT]
+    include: ".*"            # every node, after the explicit members
+
+  - name: Auto
+    type: url-test
+    include: ".*"
+    interval: 300
+
+  - name: AI
+    type: select
+    members: [Proxy]
+    include: "JP|US"
+
+rule_sets:
+  private:
+    behavior: domain
+    mihomo: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/private.mrs
+    singbox: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/private.srs
+  ads:
+    behavior: domain
+    mihomo: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/category-ads-all.mrs
+    singbox: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/category-ads-all.srs
+  geosite-cn:
+    behavior: domain
+    mihomo: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/cn.mrs
+    singbox: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/cn.srs
+  geoip-cn:
+    behavior: ipcidr
+    mihomo: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geoip/cn.mrs
+    singbox: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geoip/cn.srs
+
+# First match wins.
+rules:
+  - { rule_set: [private], target: DIRECT }
+  - { rule_set: [ads], target: REJECT }
+  - { domain_suffix: [openai.com, chatgpt.com, anthropic.com, claude.ai], target: AI }
+  - { rule_set: [geosite-cn], target: DIRECT }
+  - { rule_set: [geoip-cn], target: DIRECT }
+
+final: Proxy
