@@ -99,11 +99,11 @@ Phone                                   Desktop
 ## 6. Architecture
 
 ```
-Browser (SPA)                            Cloudflare                                GitHub
+Browser (SPA)                            Cloudflare (sub.divcat.net)                               GitHub
 ┌───────────────────────────┐   HTTPS    ┌──────────────────────────────┐  REST   ┌──────────────┐
 │ Preact + CodeMirror 6     │──────────▶ │ Access (Microsoft login)     │         │ sub-worker   │
 │ renderer (shared TS) runs │            │   ↓ signed JWT               │────────▶│ dotfiles     │
-│ validation + preview      │◀────────── │ Worker "cfg-portal"          │         │ (PRs, CI)    │
+│ validation + preview      │◀────────── │ sub-worker ─/ui→ cfg-portal  │         │ (PRs, CI)    │
 └───────────────────────────┘            │  static assets + /api/*      │         └──────────────┘
                                          │  secret: GITHUB_TOKEN        │
                                          └──────────────────────────────┘
@@ -111,14 +111,19 @@ Browser (SPA)                            Cloudflare                             
 
 ### 6.1 Hosting
 
-- New Worker `cfg-portal` on **`cfg.divcat.net`**, code in this repo under `portal/`, deployed by
-  the same CI. It is **separate from `sub-worker`**: it has no KV binding and cannot read rendered
-  subscriptions; the subscription Worker gains no new code.
-- Static assets via Workers Static Assets; API routes under `/api/*`.
+- **One hostname**: the portal lives at **`https://sub.divcat.net/ui`**, next to the subscription
+  links `https://sub.divcat.net/<token>/…`.
+- Code stays in a **separate Worker `cfg-portal`** (this repo, `portal/`, deployed by the same CI)
+  with no KV binding, so a portal bug cannot read rendered subscriptions.
+- `sub-worker` keeps the custom domain and forwards every request under `/ui` to `cfg-portal`
+  through a **service binding** (a few lines; no network hop, `cfg-portal` has no public route of
+  its own). Tokens are ≥ 16 characters, so `/ui` can never collide with a subscription path.
+- Static assets via Workers Static Assets under `/ui/`; API routes under `/ui/api/*`.
 
 ### 6.2 Authentication — Cloudflare Access
 
-- An Access application covers `cfg.divcat.net/*`; policy: allow the listed emails.
+- An Access application covers the **path** `sub.divcat.net/ui` (and everything below it); policy:
+  allow the listed emails. Subscription paths stay outside Access, because clients cannot sign in.
 - Identity provider: **Microsoft**. Two options, decided in §11 Q1:
   - *Microsoft Entra ID* connector — for a work/school account.
   - *Generic OIDC* against the consumer endpoint
@@ -145,13 +150,13 @@ valid Access JWT.
 
 | Method | Path | Purpose |
 |---|---|---|
-| GET | `/api/repos` | configured repos, editable paths, default save mode |
-| GET | `/api/tree?repo&ref` | file list (filtered to editable paths) |
-| GET | `/api/file?repo&path&ref` | content + blob sha |
-| POST | `/api/commit` | `{repo, base, files:[{path, content, sha}], message, mode: "pr" \| "direct"}` → creates one commit via the Git Data API (blobs → tree → commit), then a branch `portal/<date>-<slug>` + PR, or fast-forwards `main`. 409 if any `sha` no longer matches (F9) |
-| GET | `/api/prs?repo` | open PRs with check status |
+| GET | `/ui/api/repos` | configured repos, editable paths, default save mode |
+| GET | `/ui/api/tree?repo&ref` | file list (filtered to editable paths) |
+| GET | `/ui/api/file?repo&path&ref` | content + blob sha |
+| POST | `/ui/api/commit` | `{repo, base, files:[{path, content, sha}], message, mode: "pr" \| "direct"}` → creates one commit via the Git Data API (blobs → tree → commit), then a branch `portal/<date>-<slug>` + PR, or fast-forwards `main`. 409 if any `sha` no longer matches (F9) |
+| GET | `/ui/api/prs?repo` | open PRs with check status |
 
-Server-side checks on `/api/commit`: path is inside an editable path; size ≤ 256 KB per file;
+Server-side checks on `/ui/api/commit`: path is inside an editable path; size ≤ 256 KB per file;
 for `sub-worker` `config/`, the secret lint (F6) runs again on the server.
 
 ### 6.5 Validation and preview in the browser
@@ -177,6 +182,7 @@ for `sub-worker` `config/`, the secret lint (F6) runs again on the server.
 | Threat | Mitigation |
 |---|---|
 | Someone else reaches the portal | Access in front; Worker re-verifies JWT and email allowlist |
+| A path variant (`/UI`, `//ui`, `/ui%2F…`) slips past the path-scoped Access app | `sub-worker` forwards only exact `/ui` or `/ui/…`; everything else is the subscription handler (404 without a token). `cfg-portal` rejects any request without a valid JWT regardless of path |
 | Portal leaks proxy secrets | It never has them: repos contain only references; the Worker has no vault or KV access |
 | Secret pasted into a config by mistake | Secret lint in the browser and on the server (F6); CI also fails on unknown refs |
 | GitHub token theft | Token only in a Worker secret, scoped to two repos; rotate in GitHub; option to move to a GitHub App |
@@ -190,7 +196,7 @@ for `sub-worker` `config/`, the secret lint (F6) runs again on the server.
 portal/
   worker/        # API + JWT verification
   web/           # Preact SPA, CodeMirror setup
-  wrangler.toml  # cfg-portal, route cfg.divcat.net, assets
+  wrangler.toml  # cfg-portal: assets, no public route (reached via sub-worker service binding)
 src/             # shared renderer (made browser-safe)
 docs/portal-design.md
 ```
@@ -199,7 +205,7 @@ docs/portal-design.md
 
 | M | Scope | Done when |
 |---|---|---|
-| M1 | Access + Microsoft login, Worker with JWT check, read-only tree and editor | you can open `cfg.divcat.net` on the phone and read `nodes.yaml` |
+| M1 | Access + Microsoft login, `/ui` forwarding, Worker with JWT check, read-only tree and editor | you can open `sub.divcat.net/ui` on the phone and read `nodes.yaml` |
 | M2 | Live validation + preview for proxy config, secret lint | errors and rendered output update as you type |
 | M3 | Diff, save as PR or direct commit, conflict detection, PR list | U1, U2 work end to end from a phone |
 | M4 | Dotfiles repo (after the chezmoi repo exists) | U4 works |
@@ -219,6 +225,5 @@ conflict), renderer tests already exist; a Playwright smoke test at phone and de
 1. **Microsoft account type**: personal (outlook/hotmail/live) or work/school (Entra)? Decides the
    Access identity provider setup.
 2. **Default save mode**: PR (recommended) or direct commit to `main`?
-3. **Domain**: `cfg.divcat.net` OK?
-4. **Dotfiles**: create `stkevintan/dotfiles` (chezmoi) as part of M4, or do you already have a
+3. **Dotfiles**: create `stkevintan/dotfiles` (chezmoi) as part of M4, or do you already have a
    dotfiles repo to adopt?
