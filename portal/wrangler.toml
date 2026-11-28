@@ -17,10 +17,10 @@ run_worker_first = true
 [vars]
 # Cloudflare Zero Trust team domain and the Access application's AUD tag.
 # Empty values keep the portal closed (403).
-ACCESS_TEAM_DOMAIN = ""
-ACCESS_AUD = ""
+ACCESS_TEAM_DOMAIN = "https://divcat.cloudflareaccess.com"
+ACCESS_AUD = "a52043f69ae6eb5df44545c83cc23cbd9f932f6028cbf3670b8b7ff48ca2c56f"
 # Comma-separated emails allowed in (also enforced by the Access policy).
-ALLOWED_EMAILS = ""
+ALLOWED_EMAILS = "stkevintan@hotmail.com"
 REPOS = '[{"repo":"stkevintan/sub-worker","paths":["config/","base/"],"branch":"main"}]'
 
 # Secret (set by CI from the bot-vault item "portal-github-token"): GITHUB_TOKEN
