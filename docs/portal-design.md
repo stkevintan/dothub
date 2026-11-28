@@ -10,6 +10,7 @@ Bitwarden-compatible server on Cloudflare):
 | What | Where | Secrets |
 |---|---|---|
 | Proxy servers, groups, rules (`config/`, `base/`) | `stkevintan/sub-worker` | `${bw:…}` references, filled by CI from the Warden bot account |
+| Proxy secrets (passwords, tokens) | Azure Key Vault `divcat-kv` (§12) | managed from the portal |
 | Dotfiles, shell config | `stkevintan/dotfiles` (chezmoi, planned) | chezmoi `rbw` templates pointing at Warden |
 | SSH keys | Warden (personal account), used by an SSH agent | never in git |
 
@@ -228,3 +229,64 @@ conflict), renderer tests already exist; a Playwright smoke test at phone and de
    in the save dialog.
 3. **Dotfiles**: no repo yet; the owner creates it later. The portal reads its repo list from
    configuration, so M4 is just adding the repo once it exists.
+
+## 12. Secrets on Azure Key Vault (added 2026-11-28)
+
+### Why
+
+The owner wants the service to manage secrets, without editing a vault by hand. Writing to the
+Warden bot vault from a Worker would mean reimplementing Bitwarden client crypto; Azure Key Vault
+is a managed secret store with a plain REST API, RBAC, versioning, soft delete and audit, and the
+owner already has an Azure subscription. **Warden stays the personal password manager and SSH key
+store; the bot account is retired.**
+
+### Requirements
+
+| ID | Requirement | Priority |
+|---|---|---|
+| S1 | Config refers to secrets as `${kv:NAME}` (Key Vault names: letters, digits, `-`) | must |
+| S2 | Portal **Secrets** page: list secret names with last-updated time; set (create or new version) a value; delete (soft) | must |
+| S3 | Values are **write-only** in the portal: never returned to the browser | must |
+| S4 | "Missing secrets" checklist: every `${kv:…}` the config uses that does not exist in the vault, with a one-tap "set" | must |
+| S5 | CI reads only the secrets the config references, without any stored password | must |
+| S6 | Agents can use the same store with `az keyvault secret …` when given a role | could |
+
+### Design
+
+- **Vault**: `divcat-kv` (Standard tier, RBAC authorization, soft delete on), in its own resource
+  group. One secret per value, e.g. `node-home-password`, `node-home-method`,
+  `node-azure-password`, `sub-tokens` (comma-separated), `portal-github-token`.
+- **Portal → Key Vault**: Entra app `cfg-portal` (confidential client) with role
+  *Key Vault Secrets Officer* scoped to the vault only. The Worker gets a token with the
+  client-credentials grant (`scope=https://vault.azure.net/.default`, cached per isolate until
+  expiry) and calls the Key Vault REST API: list `/secrets`, `PUT /secrets/{name}`,
+  `DELETE /secrets/{name}`. Vars: `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `KEY_VAULT_URL`; secret:
+  `AZURE_CLIENT_SECRET`. The role could read values, but the portal API has no route that returns
+  them (S3).
+- **Portal API additions**: `GET /ui/api/secrets` (names, updated, enabled),
+  `PUT /ui/api/secrets/{name}` (body `{value}`), `DELETE /ui/api/secrets/{name}`. Mutations require
+  the `X-Portal: 1` header; names must match `^[A-Za-z0-9-]{1,127}$`; values ≤ 25 KB.
+- **CI → Key Vault**: Entra app `sub-worker-ci` with a **federated credential** for
+  `repo:stkevintan/sub-worker:ref:refs/heads/main` (GitHub OIDC; no client secret) and role
+  *Key Vault Secrets User* (read-only). The deploy job: `azure/login` → `npm run refs` →
+  `az keyvault secret show` for each name → a JSON map piped to the renderer. Only `main`
+  can read secrets.
+- **Renderer**: `${kv:NAME}` replaces `${bw:ITEM#FIELD}`; the lookup is a name → value map.
+  Missing names are listed in one error, as now.
+- **Bootstrap**: the portal's `GITHUB_TOKEN` and `AZURE_CLIENT_SECRET` are set once with
+  `wrangler secret put`; every other secret is then managed from the portal.
+
+### Security
+
+| Threat | Mitigation |
+|---|---|
+| Portal compromise reads secrets | No read route in the API; the client secret lives only as a Worker secret and is rotated before expiry |
+| CI token misuse from a PR branch | The federated credential trusts only `refs/heads/main` |
+| Accidental deletion | Soft delete (90 days) and versioning |
+| Wider Azure access | Roles scoped to the single vault, not the subscription |
+
+### Milestone
+
+**MS — Secrets** (before M2): Key Vault and Entra apps (via `az`), renderer and CI switched to
+`${kv:…}`, portal Secrets page with the missing-secrets checklist. Done when the owner sets the
+node secrets and `sub-tokens` from a phone and the first real deploy publishes both links.
