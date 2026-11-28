@@ -35,7 +35,8 @@ jobs:
           BW_EMAIL: ${{ secrets.BW_EMAIL }}
           BW_PASSWORD: ${{ secrets.BW_PASSWORD }}
         run: |
-          npm install -g @bitwarden/cli@2026.11.0 >/dev/null
+          # Pinned before 2026.8: newer CLIs run a user-key-id backfill that Warden does not implement (404).
+          npm install -g @bitwarden/cli@2026.7.0 >/dev/null
           bw config server "$BW_SERVER" >/dev/null
           BW_SESSION="$(bw login "$BW_EMAIL" "$BW_PASSWORD" --raw)"
           echo "::add-mask::$BW_SESSION"
