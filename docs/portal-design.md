@@ -10,7 +10,7 @@ Bitwarden-compatible server on Cloudflare):
 | What | Where | Secrets |
 |---|---|---|
 | Proxy servers, groups, rules (`config/`, `base/`) | `stkevintan/sub-worker` | `${bw:…}` references, filled by CI from the Warden bot account |
-| Proxy secrets (passwords, tokens) | Azure Key Vault `divcat-kv` (§12) | managed from the portal |
+| Proxy secrets (passwords, tokens) | Warden bot account (§12) | managed from the portal |
 | Dotfiles, shell config | `stkevintan/dotfiles` (chezmoi, planned) | chezmoi `rbw` templates pointing at Warden |
 | SSH keys | Warden (personal account), used by an SSH agent | never in git |
 
@@ -230,63 +230,70 @@ conflict), renderer tests already exist; a Playwright smoke test at phone and de
 3. **Dotfiles**: no repo yet; the owner creates it later. The portal reads its repo list from
    configuration, so M4 is just adding the repo once it exists.
 
-## 12. Secrets on Azure Key Vault (added 2026-11-28)
+## 12. Secrets managed from the portal, stored in Warden (added 2026-11-29)
 
 ### Why
 
-The owner wants the service to manage secrets, without editing a vault by hand. Writing to the
-Warden bot vault from a Worker would mean reimplementing Bitwarden client crypto; Azure Key Vault
-is a managed secret store with a plain REST API, RBAC, versioning, soft delete and audit, and the
-owner already has an Azure subscription. **Warden stays the personal password manager and SSH key
-store; the bot account is retired.**
+The owner wants the service to manage secrets instead of editing a vault by hand, and keeps
+Warden (the self-hosted Bitwarden-compatible server at `vault.divcat.net`) as the store.
+Azure Key Vault was considered and dropped (owner's choice: one secret store, already running,
+free). Secrets live in the **bot account** `bot@divcat.net`; the owner's personal vault is a
+different account with different keys and is never touched.
 
 ### Requirements
 
 | ID | Requirement | Priority |
 |---|---|---|
-| S1 | Config refers to secrets as `${kv:NAME}` (Key Vault names: letters, digits, `-`) | must |
-| S2 | Portal **Secrets** page: list secret names with last-updated time; set (create or new version) a value; delete (soft) | must |
+| S1 | Config keeps referring to secrets as `${bw:ITEM}` / `${bw:ITEM#FIELD}` | must |
+| S2 | Portal **Secrets** page: list bot-vault items (name, fields, last updated); create an item; set or rotate its password or a custom field; delete (to trash) | must |
 | S3 | Values are **write-only** in the portal: never returned to the browser | must |
-| S4 | "Missing secrets" checklist: every `${kv:…}` the config uses that does not exist in the vault, with a one-tap "set" | must |
-| S5 | CI reads only the secrets the config references, without any stored password | must |
-| S6 | Agents can use the same store with `az keyvault secret …` when given a role | could |
+| S4 | "Missing secrets" checklist: every `${bw:…}` the config uses that is absent from the vault, with a one-tap "set" | must |
+| S5 | "Generate" button for tokens (e.g. `sub-tokens`), generated in the Worker so the value is never shown | should |
+| S6 | Items written by the portal are normal Bitwarden items: CI reads them with `bw`, and they open in any Bitwarden app | must |
 
-### Design
+### How a Worker writes to an end-to-end encrypted vault
 
-- **Vault**: `divcat-kv` (Standard tier, RBAC authorization, soft delete on), in its own resource
-  group. One secret per value, e.g. `node-home-password`, `node-home-method`,
-  `node-azure-password`, `sub-tokens` (comma-separated), `portal-github-token`.
-- **Portal → Key Vault**: Entra app `cfg-portal` (confidential client) with role
-  *Key Vault Secrets Officer* scoped to the vault only. The Worker gets a token with the
-  client-credentials grant (`scope=https://vault.azure.net/.default`, cached per isolate until
-  expiry) and calls the Key Vault REST API: list `/secrets`, `PUT /secrets/{name}`,
-  `DELETE /secrets/{name}`. Vars: `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `KEY_VAULT_URL`; secret:
-  `AZURE_CLIENT_SECRET`. The role could read values, but the portal API has no route that returns
-  them (S3).
-- **Portal API additions**: `GET /ui/api/secrets` (names, updated, enabled),
-  `PUT /ui/api/secrets/{name}` (body `{value}`), `DELETE /ui/api/secrets/{name}`. Mutations require
-  the `X-Portal: 1` header; names must match `^[A-Za-z0-9-]{1,127}$`; values ≤ 25 KB.
-- **CI → Key Vault**: Entra app `sub-worker-ci` with a **federated credential** for
-  `repo:stkevintan/sub-worker:ref:refs/heads/main` (GitHub OIDC; no client secret) and role
-  *Key Vault Secrets User* (read-only). The deploy job: `azure/login` → `npm run refs` →
-  `az keyvault secret show` for each name → a JSON map piped to the renderer. Only `main`
-  can read secrets.
-- **Renderer**: `${kv:NAME}` replaces `${bw:ITEM#FIELD}`; the lookup is a name → value map.
-  Missing names are listed in one error, as now.
-- **Bootstrap**: the portal's `GITHUB_TOKEN` and `AZURE_CLIENT_SECRET` are set once with
-  `wrangler secret put`; every other secret is then managed from the portal.
+Warden never sees plaintext; clients encrypt. So the portal Worker acts as a minimal Bitwarden
+client:
+
+- **Bootstrap (CI, once per bot password change)**: CI already has `BW_EMAIL`/`BW_PASSWORD`. A
+  `portal-bootstrap` step runs the expensive KDF (PBKDF2-SHA256, the account's iterations) off
+  the Worker, then sets two portal Worker secrets:
+  - `BW_LOGIN_HASH`: the master-password hash used by the `password` grant (lets the Worker log
+    in, but cannot decrypt anything);
+  - `BW_USER_KEY`: the account's 64-byte symmetric user key (32 B AES + 32 B HMAC), decrypted
+    from the account's protected key.
+  Free Workers have 10 ms CPU per request; with these two values the Worker never runs the KDF.
+- **Login**: `POST /identity/connect/token` with `grant_type=password` and `BW_LOGIN_HASH`;
+  the access token is cached per isolate until it expires (Warden rate-limits logins to 5/min).
+- **Write**: encrypt name, password and custom fields as Bitwarden *type 2* cipher strings
+  (`2.<iv>|<ct>|<mac>`: AES-256-CBC + HMAC-SHA256 with the user key; WebCrypto, microseconds)
+  and send `POST /api/ciphers` (create) or `PUT /api/ciphers/{id}` (update); delete =
+  `PUT /api/ciphers/{id}/delete` (soft, to trash).
+- **List**: `GET /api/sync?excludeDomains=true`, decrypt **names and field names only** for the
+  list; values are not decrypted except to update an item in place (the update re-sends the
+  whole item).
+- **CI** is unchanged: `bw` reads the same items.
+
+### Portal API additions
+
+`GET /ui/api/secrets` (items: id, name, field names, updated), `PUT /ui/api/secrets/{name}`
+(body `{field?: string, value?: string, generate?: {length}}`; creates the item if missing),
+`DELETE /ui/api/secrets/{name}`. Mutations require `X-Portal: 1`; item and field names
+`^[A-Za-z0-9._-]{1,64}$`; values ≤ 10 KB.
 
 ### Security
 
 | Threat | Mitigation |
 |---|---|
-| Portal compromise reads secrets | No read route in the API; the client secret lives only as a Worker secret and is rotated before expiry |
-| CI token misuse from a PR branch | The federated credential trusts only `refs/heads/main` |
-| Accidental deletion | Soft delete (90 days) and versioning |
-| Wider Azure access | Roles scoped to the single vault, not the subscription |
+| Portal compromise reads secrets | It can decrypt the **bot** vault (same exposure as CI today); no API route returns values; the personal vault is out of reach (different keys) |
+| `BW_USER_KEY` / `BW_LOGIN_HASH` leak | Worker secrets only, never in git or the browser; changing the bot master password invalidates both, then CI re-bootstraps |
+| Corrupting items | Updates re-encrypt the full item; tests round-trip against `bw`-compatible encryption vectors; Warden keeps deleted items in trash |
+| Warden API drift | Warden is the owner's own project; the client uses only create/update/delete/sync |
 
 ### Milestone
 
-**MS — Secrets** (before M2): Key Vault and Entra apps (via `az`), renderer and CI switched to
-`${kv:…}`, portal Secrets page with the missing-secrets checklist. Done when the owner sets the
-node secrets and `sub-tokens` from a phone and the first real deploy publishes both links.
+**MS — Secrets** (before M2): CI bootstrap step, Worker Bitwarden-lite client (login, cipher
+string encrypt/decrypt, create/update/delete/sync), Secrets page with the missing-secrets
+checklist and "generate". Done when the owner sets the node secrets and `sub-tokens` from a phone
+and the first real deploy publishes both subscription links.
