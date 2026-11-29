@@ -10,7 +10,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parse } from "yaml";
-import { render, type Sources } from "./render/index.js";
+import { NoNodesError, render, type Sources } from "./render/index.js";
 import { fakeLookup, listRefs, subTokens, vaultLookup, type VaultItem } from "./secrets.js";
 
 const root = process.cwd();
@@ -81,5 +81,6 @@ async function main() {
 
 main().catch((e) => {
   console.error((e as Error).message);
-  process.exit(1);
+  // 3 = nothing to publish (no nodes yet); deploy treats it as a skip, not a failure.
+  process.exit(e instanceof NoNodesError ? 3 : 1);
 });

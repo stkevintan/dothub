@@ -68,16 +68,26 @@ jobs:
           npx wrangler deploy
 
       - name: Render subscriptions
+        id: render
         run: |
           umask 077
           mkdir -p out
-          npm run -s render -- --out out < "$RUNNER_TEMP/vault.json"
+          code=0
+          npm run -s render -- --out out < "$RUNNER_TEMP/vault.json" || code=$?
+          if [ "$code" = 3 ]; then
+            echo "::notice::No nodes in the vault yet; the published subscriptions are left as they are."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          [ "$code" = 0 ] || exit "$code"
           npm run -s tokens < "$RUNNER_TEMP/vault.json" > out/sub-tokens
 
       - name: Validate rendered configs
+        if: steps.render.outputs.skip != 'true'
         run: scripts/verify.sh out
 
       - name: Publish subscriptions and tokens
+        if: steps.render.outputs.skip != 'true'
         run: |
           npx wrangler kv key put mihomo --path out/mihomo.yaml --binding SUBS --remote
           npx wrangler kv key put singbox --path out/singbox.json --binding SUBS --remote

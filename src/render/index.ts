@@ -36,6 +36,9 @@ export function vaultNodes(prefix: string, links: VaultLink[]) {
   return nodes;
 }
 
+/** Nothing to publish yet: not a failure, the current subscriptions stay as they are. */
+export class NoNodesError extends Error {}
+
 export interface Rendered {
   mihomo: string;
   singbox: string;
@@ -71,7 +74,7 @@ export function render(src: Sources, lookup: Lookup, links: VaultLink[] = []): R
   const fromVault = loaded.vault_nodes ? (fake ? [FAKE_VAULT_NODE] : vaultNodes(loaded.vault_nodes.prefix, links)) : [];
   const raw = { ...loaded, nodes: [...loaded.nodes, ...fromVault] };
   if (!raw.nodes.length && !raw.providers.length)
-    throw new Error(
+    throw new NoNodesError(
       loaded.vault_nodes
         ? `no nodes yet: add a share link as a bot-vault item named "${loaded.vault_nodes.prefix}…" (portal → Secrets → Add node)`
         : "no nodes: add some to config/nodes.yaml, or remove it to use the bot vault",

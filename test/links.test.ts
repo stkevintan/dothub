@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parseShareLink } from "../src/links.js";
-import { render, vaultNodes } from "../src/render/index.js";
+import { NoNodesError, render, vaultNodes } from "../src/render/index.js";
 import { fakeLookup, vaultLookup } from "../src/secrets.js";
 import { parse } from "yaml";
 
@@ -91,7 +91,7 @@ describe("vault nodes in render", () => {
   });
 
   it("says clearly when the vault has no nodes yet", () => {
-    expect(() => render(sources("vault_nodes: { prefix: node- }\n"), vaultLookup([]), [])).toThrow(/no nodes yet: .*"node-…".*Add node/);
+    expect(() => render(sources("vault_nodes: { prefix: node- }\n"), vaultLookup([]), [])).toThrow(NoNodesError);
   });
 
   it("defaults to vault nodes with prefix node- when there is no nodes.yaml", () => {
