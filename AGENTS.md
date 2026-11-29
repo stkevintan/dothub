@@ -17,7 +17,9 @@ This repo renders proxy subscriptions. Read `README.md` for the architecture.
 
 ## Common edits
 
-- Add a server: append to `config/nodes.yaml` `nodes`; groups with a matching `include` regex pick it up.
+- Add a server: servers live in the bot vault as share links (items `node-*`, see `config/nodes.yaml`
+  `vault_nodes`); the owner adds them in the portal (Secrets → Add node). Agents never handle the
+  links. Groups with a matching `include` regex pick new nodes up by name.
 - Route a site: add `{ domain_suffix: [example.com], target: GROUP }` to `config/rules.yaml` `rules`.
 - Add a rule set: add it under `rule_sets` with both a mihomo (`.mrs`) and a sing-box (`.srs`) URL,
   e.g. from `MetaCubeX/meta-rules-dat` branches `meta` and `sing`.

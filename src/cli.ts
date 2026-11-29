@@ -52,10 +52,10 @@ async function main() {
   if (cmd === "render") {
     const dir = arg("--out");
     if (!dir) throw new Error("render needs --out DIR");
-    const lookup = process.argv.includes("--fake")
-      ? fakeLookup
-      : vaultLookup(JSON.parse(await stdin()) as VaultItem[]);
-    const out = render(sources(), lookup);
+    const fake = process.argv.includes("--fake");
+    const items = fake ? [] : (JSON.parse(await stdin()) as VaultItem[]);
+    const links = items.filter((i) => i.login?.password).map((i) => ({ item: i.name, link: i.login!.password! }));
+    const out = render(sources(), fake ? fakeLookup : vaultLookup(items), links);
     for (const w of out.warnings) console.warn("warning: " + w);
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, "mihomo.yaml"), out.mihomo);

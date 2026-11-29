@@ -79,3 +79,17 @@ export const secretsApi = {
   remove: (name: string) => send<{ ok: true }>("DELETE", `/secrets/${encodeURIComponent(name)}`),
   links: () => get<{ links: Link[] }>("/links"),
 };
+
+export interface NodeSummary {
+  item: string;
+  name?: string;
+  type?: string;
+  server?: string;
+  port?: number;
+  error?: string;
+}
+
+export const nodesApi = {
+  list: () => get<{ prefix: string; nodes: NodeSummary[] }>("/nodes"),
+  add: (link: string, name?: string) => send<{ ok: true; created: boolean; item: string; node: NodeSummary }>("POST", "/nodes", { link, name }),
+};

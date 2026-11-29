@@ -27,7 +27,7 @@ Its GitHub token comes from the bot-vault item `portal-github-token`; Access set
 
 | Path | What |
 |---|---|
-| `config/nodes.yaml` | Servers (ss, vmess, vless incl. Reality, trojan, hysteria2, tuic) and airport subscriptions (mihomo only) |
+| `config/nodes.yaml` | `vault_nodes`: servers are bot-vault items `node-*` holding a share link (ss, vmess, vless incl. Reality, trojan, hysteria2, tuic), added from the portal; optional hand-written nodes and airport subscriptions (mihomo only) |
 | `config/rules.yaml` | Proxy groups (`select` / `url-test` / `fallback`, members + regex include/exclude), rule sets, rules, final |
 | `base/mihomo.yaml`, `base/singbox.json` | Everything else (DNS, inbounds, TUN, sniffing). Generated sections are merged in |
 | `src/` | Schema, validation, secret resolution, renderers, CLI |

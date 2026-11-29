@@ -28,6 +28,7 @@ BW_SERVER = "https://vault.divcat.net"
 BW_DEVICE_ID = "33cfa640-bc3c-4420-9076-c699ea888bf0"
 SECRET_REFS = '{"repo":"stkevintan/sub-worker","files":["config/nodes.yaml","config/rules.yaml"],"always":["sub-tokens","portal-github-token"]}'
 SUB_BASE_URL = "https://sub.divcat.net"
+NODE_PREFIX = "node-"
 
 # Secrets set by CI: GITHUB_TOKEN (bot-vault item "portal-github-token");
 # BW_EMAIL, BW_LOGIN_HASH, BW_USER_KEY (scripts/portal-bootstrap.ts).

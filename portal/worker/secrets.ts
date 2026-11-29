@@ -3,6 +3,7 @@
  */
 import { parse } from "yaml";
 import { BitwardenClient, BitwardenError, randomToken, type ItemSummary } from "@rustup/bitwarden-sdk";
+import { describeNode, parseShareLink } from "../../src/links.js";
 import { REF, listRefs } from "../../src/secrets.js";
 import type { GitHub } from "./github.js";
 
@@ -14,6 +15,8 @@ export interface SecretsEnv {
   BW_USER_KEY?: string;
   /** JSON: { repo, files: string[], always: string[] } — where the config's ${bw:…} refs live. */
   SECRET_REFS?: string;
+  /** Item-name prefix of share-link nodes (config/nodes.yaml vault_nodes.prefix). */
+  NODE_PREFIX?: string;
   /** Public base of the subscription links, e.g. https://sub.divcat.net */
   SUB_BASE_URL?: string;
 }
@@ -80,6 +83,40 @@ export async function secretsApi(req: Request, route: string, env: SecretsEnv, f
     if (route === "/secrets" && req.method === "GET") {
       const items = await vault.list();
       return json({ items, needs: await needs(env, gh, items) });
+    }
+    const prefix = env.NODE_PREFIX || "node-";
+    if (route === "/nodes" && req.method === "GET") {
+      // Summaries only (type, server, port): links are decrypted here and never returned.
+      const items = (await vault.list()).filter((i) => i.name.startsWith(prefix));
+      const nodes = [];
+      for (const i of items) {
+        const link = (await vault.get(i.id))?.login?.password;
+        try {
+          if (!link) throw new Error("no link in the password field");
+          nodes.push({ item: i.name, ...describeNode(parseShareLink(link, i.name.slice(prefix.length))) });
+        } catch (e) {
+          nodes.push({ item: i.name, error: (e as Error).message });
+        }
+      }
+      return json({ prefix, nodes });
+    }
+    if (route === "/nodes" && req.method === "POST") {
+      const body = (await req.json().catch(() => null)) as { link?: unknown; name?: unknown } | null;
+      if (!body || typeof body.link !== "string" || body.link.length > 4096) return json({ error: "link must be a string" }, 400);
+      const wanted = typeof body.name === "string" && body.name.trim() ? body.name.trim() : undefined;
+      let node;
+      try {
+        node = parseShareLink(body.link, wanted);
+      } catch (e) {
+        return json({ error: (e as Error).message }, 400);
+      }
+      const slug = (wanted ?? node.name).toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 64 - prefix.length);
+      if (!slug) return json({ error: "give the node a name" }, 400);
+      const item = prefix + slug;
+      // Keep the display name stable: the link's #fragment wins, so store one that matches.
+      const link = wanted && !body.link.includes("#") ? `${body.link.trim()}#${encodeURIComponent(wanted)}` : body.link.trim();
+      const r = await vault.setValue(item, link);
+      return json({ ok: true, created: r.created, item, node: describeNode(parseShareLink(link, slug)) });
     }
     if (route === "/links" && req.method === "GET") {
       // The one deliberate reveal: subscription links embed their tokens, and the owner needs them.

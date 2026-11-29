@@ -303,6 +303,35 @@ describe("portal secrets API", async () => {
     expect((await call("GET", "/ui/api/secrets", undefined, {}, { ...env, BW_USER_KEY: undefined })).status).toBe(503);
   });
 
+  it("adds nodes from share links and lists summaries without credentials", async () => {
+    const { call } = setup();
+    const link = `ss://${Buffer.from("aes-256-gcm:topsecret").toString("base64url")}@home.example:33851#Home-SS`;
+    const r = await call("POST", "/ui/api/nodes", { link });
+    const text = await r.text();
+    expect(r.status).toBe(200);
+    expect(JSON.parse(text)).toEqual({ ok: true, created: true, item: "node-home-ss", node: { name: "Home-SS", type: "ss", server: "home.example", port: 33851 } });
+    expect(text).not.toContain("topsecret");
+
+    const named = await call("POST", "/ui/api/nodes", { link: "trojan://pw2@azure.example:443", name: "Azure" });
+    expect(((await named.json()) as { item: string }).item).toBe("node-azure");
+
+    const list = await (await call("GET", "/ui/api/nodes")).text();
+    expect(JSON.parse(list)).toEqual({
+      prefix: "node-",
+      nodes: [
+        { item: "node-azure", name: "Azure", type: "trojan", server: "azure.example", port: 443 },
+        { item: "node-home-ss", name: "Home-SS", type: "ss", server: "home.example", port: 33851 },
+      ],
+    });
+    expect(list).not.toContain("topsecret");
+    expect(list).not.toContain("pw2");
+
+    const bad = await call("POST", "/ui/api/nodes", { link: "wireguard://topsecret@h:1" });
+    expect(bad.status).toBe(400);
+    expect(await bad.text()).not.toContain("topsecret");
+    expect((await call("POST", "/ui/api/nodes", { link }, {})).status).toBe(403);
+  });
+
   it("rejects secrets calls without a valid JWT", async () => {
     const { env } = setup();
     const r = await handle(new Request("https://sub.test/ui/api/secrets"), env, { fetchCerts, fetch: fetch, now: NOW });

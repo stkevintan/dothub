@@ -1,5 +1,6 @@
 import { parse, stringify } from "yaml";
 import { nodesFileSchema, rulesFileSchema, validate, type Config } from "../schema.js";
+import { parseShareLink } from "../links.js";
 import { fakeLookup, resolveSecrets, shapeFakes, type Lookup } from "../secrets.js";
 import { renderMihomo } from "./mihomo.js";
 import { renderSingbox } from "./singbox.js";
@@ -9,6 +10,30 @@ export interface Sources {
   rulesYaml: string;
   mihomoBaseYaml: string;
   singboxBaseJson: string;
+}
+
+/** Bot-vault items that may hold share links: name and password (the link). */
+export interface VaultLink {
+  item: string;
+  link: string;
+}
+
+/** Placeholder used when rendering without the vault (checks and CI on pull requests). */
+const FAKE_VAULT_NODE = { name: "vault-node", type: "ss" as const, server: "vault-node.example.com", port: 8388, method: "aes-256-gcm", password: "fake" };
+
+/** Nodes from vault_nodes; errors name the item, never the link. */
+export function vaultNodes(prefix: string, links: VaultLink[]) {
+  const errors: string[] = [];
+  const nodes = [];
+  for (const { item, link } of links.filter((l) => l.item.startsWith(prefix)).sort((a, b) => a.item.localeCompare(b.item))) {
+    try {
+      nodes.push(parseShareLink(link, item.slice(prefix.length)));
+    } catch (e) {
+      errors.push(`vault item "${item}": ${(e as Error).message}`);
+    }
+  }
+  if (errors.length) throw new Error("vault nodes are invalid:\n  - " + errors.join("\n  - "));
+  return nodes;
 }
 
 export interface Rendered {
@@ -39,9 +64,11 @@ function load(src: Sources): Config {
 }
 
 /** Parse, validate, fill in secrets and render both client formats. */
-export function render(src: Sources, lookup: Lookup): Rendered {
+export function render(src: Sources, lookup: Lookup, links: VaultLink[] = []): Rendered {
   const fake = lookup === fakeLookup;
-  const raw = load(src);
+  const loaded = load(src);
+  const fromVault = loaded.vault_nodes ? (fake ? [FAKE_VAULT_NODE] : vaultNodes(loaded.vault_nodes.prefix, links)) : [];
+  const raw = { ...loaded, nodes: [...loaded.nodes, ...fromVault] };
   const groups = validate(raw);
   // Secrets are resolved only after validation, so error messages never contain them.
   const resolved = resolveSecrets(raw, lookup);

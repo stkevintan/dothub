@@ -1,20 +1,15 @@
-# Proxy servers. Never put secrets here: use ${bw:ITEM} (login password of the bot-vault
-# item ITEM) or ${bw:ITEM#FIELD} (username, notes, uri, or a custom field).
-# Run `npm run refs` to list every vault item this config needs.
-nodes:
-  - name: Home-SS
-    type: ss
-    server: home.divcat.net
-    port: 33851
-    method: ${bw:node-home#method}
-    password: ${bw:node-home}
+# Proxy servers.
+#
+# Most nodes live in the Warden bot vault: every item whose name starts with the prefix below
+# holds one share link (ss://, trojan://, vless://, vmess://, hysteria2://, tuic://) in its
+# password field. Add them from the portal (Secrets → Add node). The node name is the link's
+# #fragment, or the item name without the prefix.
+vault_nodes:
+  prefix: node-
 
-  - name: Azure-Trojan
-    type: trojan
-    server: azure.xizao.tech
-    port: 443
-    password: ${bw:node-azure}
-    tls: { sni: azure.xizao.tech }
+# Nodes can also be written here; never put secrets in this file, use ${bw:ITEM} or
+# ${bw:ITEM#FIELD} references instead.
+nodes: []
 
 # Airport subscriptions (mihomo only; sing-box skips them).
 providers: []

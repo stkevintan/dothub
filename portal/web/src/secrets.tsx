@@ -1,5 +1,5 @@
 import { useEffect, useState } from "preact/hooks";
-import { secretsApi, type Link, type Need, type SecretItem } from "./api.js";
+import { nodesApi, secretsApi, type Link, type Need, type NodeSummary, type SecretItem } from "./api.js";
 
 interface Target {
   item: string;
@@ -64,16 +64,68 @@ function SetSheet({ target, close, done }: { target: Target; close: () => void; 
   );
 }
 
+/** Bottom sheet to paste a share link. The link is sent once and never shown again. */
+function AddNodeSheet({ close, done }: { close: () => void; done: (msg: string) => void }) {
+  const [link, setLink] = useState("");
+  const [name, setName] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  const submit = async () => {
+    setBusy(true);
+    setError(undefined);
+    try {
+      const r = await nodesApi.add(link.trim(), name.trim() || undefined);
+      setLink("");
+      done(`${r.created ? "Added" : "Updated"} ${r.node.name} (${r.node.type}, ${r.node.server}:${r.node.port}) as ${r.item}`);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div class="sheet-backdrop" onClick={close}>
+      <form class="sheet" onClick={(e) => e.stopPropagation()} onSubmit={(e) => { e.preventDefault(); if (link.trim()) submit(); }}>
+        <h2>Add node</h2>
+        <label>
+          Share link <span class="hint">(ss://, trojan://, vless://, vmess://, hysteria2://, tuic://)</span>
+          <textarea class="link-input" value={link} onInput={(e) => setLink((e.target as HTMLTextAreaElement).value)} rows={4} autocapitalize="off" autocorrect="off" spellcheck={false} />
+        </label>
+        <label>
+          Name <span class="hint">(used if the link has no #name)</span>
+          <input value={name} onInput={(e) => setName((e.target as HTMLInputElement).value)} autocapitalize="off" autocorrect="off" spellcheck={false} />
+        </label>
+        {error && <p class="error-text">{error}</p>}
+        <div class="actions">
+          <button type="button" onClick={close}>Cancel</button>
+          <button type="submit" class="primary" disabled={busy || !link.trim()}>Save</button>
+        </div>
+        <p class="hint">Checked here, then stored encrypted in the bot vault. Takes effect on the next deploy.</p>
+      </form>
+    </div>
+  );
+}
+
 export function Secrets() {
   const [items, setItems] = useState<SecretItem[]>();
+  const [nodes, setNodes] = useState<NodeSummary[]>();
+  const [prefix, setPrefix] = useState("node-");
+  const [adding, setAdding] = useState(false);
   const [needs, setNeeds] = useState<Need[]>([]);
   const [links, setLinks] = useState<Link[]>();
   const [target, setTarget] = useState<Target>();
   const [note, setNote] = useState<string>();
   const [error, setError] = useState<string>();
 
-  const load = () =>
-    secretsApi.list().then(
+  const load = () => {
+    nodesApi.list().then(
+      (r) => {
+        setNodes(r.nodes);
+        setPrefix(r.prefix);
+      },
+      (e) => setError((e as Error).message),
+    );
+    return secretsApi.list().then(
       (r) => {
         setItems(r.items);
         setNeeds(r.needs);
@@ -81,6 +133,7 @@ export function Secrets() {
       },
       (e) => setError((e as Error).message),
     );
+  };
   useEffect(() => {
     load();
   }, []);
@@ -127,6 +180,29 @@ export function Secrets() {
         )}
       </section>
 
+      <section>
+        <h2>
+          Nodes <button class="small" onClick={() => setAdding(true)}>+ Add node</button>
+        </h2>
+        {!nodes ? (
+          <p class="hint">Loading…</p>
+        ) : nodes.length ? (
+          <ul class="rows">
+            {nodes.map((n) => (
+              <li key={n.item} class={n.error ? "row missing" : "row"}>
+                <div class="grow">
+                  <strong>{n.name ?? n.item}</strong>
+                  <div class="hint">{n.error ? n.error : `${n.type} · ${n.server}:${n.port} · ${n.item}`}</div>
+                </div>
+                <button class="danger" onClick={() => remove(n.item)} aria-label={`Delete ${n.item}`}>✕</button>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p class="hint">No nodes yet. Add one by pasting its share link.</p>
+        )}
+      </section>
+
       {missing.length > 0 && (
         <section>
           <h2>Missing ({missing.length})</h2>
@@ -149,7 +225,7 @@ export function Secrets() {
           <p class="hint">Loading…</p>
         ) : (
           <ul class="rows">
-            {items.map((i) => (
+            {items.filter((i) => !i.name.startsWith(prefix)).map((i) => (
               <li key={i.id} class="row">
                 <div class="grow">
                   <code>{i.name}</code>
@@ -167,6 +243,17 @@ export function Secrets() {
           </ul>
         )}
       </section>
+
+      {adding && (
+        <AddNodeSheet
+          close={() => setAdding(false)}
+          done={(msg) => {
+            setAdding(false);
+            setNote(msg);
+            load();
+          }}
+        />
+      )}
 
       {target && (
         <SetSheet

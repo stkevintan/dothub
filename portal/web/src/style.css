@@ -167,3 +167,4 @@ button:disabled { opacity: 0.5; cursor: default; }
 .sheet input { min-height: 44px; font: inherit; font-size: 16px; padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--fg); }
 .sheet .actions { display: flex; gap: 8px; justify-content: flex-end; }
 @media (min-width: 768px) { .sheet-backdrop { align-items: center; } .sheet { border-radius: 16px; } }
+.link-input { min-height: 96px; font: inherit; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 14px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--fg); resize: vertical; word-break: break-all; }

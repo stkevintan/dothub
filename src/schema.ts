@@ -133,6 +133,8 @@ export const groupSchema = z
 export const nodesFileSchema = z
   .object({
     nodes: z.array(nodeSchema).default([]),
+    /** Also take every bot-vault item whose name starts with prefix: its password is a share link. */
+    vault_nodes: z.object({ prefix: z.string().min(1) }).strict().optional(),
     providers: z.array(providerSchema).default([]),
   })
   .strict();

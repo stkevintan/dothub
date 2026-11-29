@@ -297,3 +297,13 @@ client:
 string encrypt/decrypt, create/update/delete/sync), Secrets page with the missing-secrets
 checklist and "generate". Done when the owner sets the node secrets and `sub-tokens` from a phone
 and the first real deploy publishes both subscription links.
+
+### Nodes as share links (added 2026-11-29)
+
+Whole nodes live in the bot vault, not in git: every item named `node-*` holds one standard
+share link (`ss://`, `trojan://`, `vless://`, `vmess://`, `hysteria2://`, `tuic://`) in its
+password field; `config/nodes.yaml` only says `vault_nodes: { prefix: node- }`. The portal's
+**Add node** parses a pasted link (`src/links.ts`), shows type/server/port, and stores it;
+`GET /ui/api/nodes` lists summaries without credentials. Deploy collects the items, parses them,
+and validates the result with sing-box and mihomo as before. Trade-off: node changes have no git
+history or PR review (Bitwarden keeps password history).
