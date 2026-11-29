@@ -72,7 +72,13 @@ async function api(url: URL, env: Env, deps: Deps, who: Identity): Promise<Respo
     const files = (await gh.tree(cfg.repo, ref)).filter((f) => editable(cfg, f.path));
     return json({ ref, files });
   }
-  if (route === "/file") {
+  if (route === "/files") {
+    // Every editable file in one response, so switching files in the UI needs no request.
+    const files = (await gh.tree(cfg.repo, ref)).filter((f) => editable(cfg, f.path) && f.size <= 512 * 1024).slice(0, 100);
+    const contents = await Promise.all(files.map(async (f) => ({ path: f.path, sha: f.sha, content: await gh.blob(cfg.repo, f.sha) })));
+    return json({ ref, files: contents });
+  }
+    if (route === "/file") {
     const path = url.searchParams.get("path") ?? "";
     if (!editable(cfg, path)) return json({ error: "path not editable" }, 403);
     return json({ ref, path, ...(await gh.file(cfg.repo, path, ref)) });
@@ -84,6 +90,7 @@ export async function handle(req: Request, env: Env, deps: Deps = defaultDeps): 
   const url = new URL(req.url);
   if (url.pathname !== "/ui" && !url.pathname.startsWith("/ui/")) return new Response("not found", { status: 404 });
 
+  const t0 = Date.now();
   let who: Identity;
   try {
     who = await verifyAccess(
@@ -113,12 +120,16 @@ export async function handle(req: Request, env: Env, deps: Deps = defaultDeps): 
       return secretsApi(req, route, env, deps.fetch, gh);
     }
     if (req.method !== "GET") return json({ error: "method not allowed" }, 405);
+    const t1 = Date.now();
+    let res: Response;
     try {
-      return await api(url, env, deps, who);
+      res = await api(url, env, deps, who);
     } catch (e) {
-      if (e instanceof HttpError) return json({ error: e.message }, e.status);
-      return json({ error: "internal error" }, 500);
+      res = e instanceof HttpError ? json({ error: e.message }, e.status) : json({ error: "internal error" }, 500);
     }
+    // Where the time goes (visible in the browser's network panel).
+    res.headers.set("server-timing", `access;dur=${t1 - t0}, api;dur=${Date.now() - t1}`);
+    return res;
   }
 
   // Static SPA. /ui -> /ui/ so relative asset URLs resolve.

@@ -67,6 +67,8 @@ export function App() {
   const [repos, setRepos] = useState<Repo[]>([]);
   const [repo, setRepo] = useState<string>();
   const [files, setFiles] = useState<FileEntry[]>([]);
+  // All file contents of the current repo, loaded in one request: switching files is local.
+  const [contents, setContents] = useState<Map<string, FileContent>>(new Map());
   const [file, setFile] = useState<FileContent>();
   const [drawer, setDrawer] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -94,26 +96,29 @@ export function App() {
   useEffect(() => {
     if (!repo) return;
     setFiles([]);
-    api.tree(repo).then((t) => {
-      setFiles(t.files);
-      const last = JSON.parse(localStorage.getItem(LAST) ?? "null") as { repo: string; path: string } | null;
-      if (last?.repo === repo && t.files.some((f) => f.path === last.path)) open(last.path);
-    }, fail);
+    setLoading(true);
+    api
+      .files(repo)
+      .then((t) => {
+        const map = new Map(t.files.map((f) => [f.path, { path: f.path, ref: t.ref, sha: f.sha, content: f.content }]));
+        setContents(map);
+        setFiles(t.files.map((f) => ({ path: f.path, sha: f.sha, size: f.content.length })));
+        const last = JSON.parse(localStorage.getItem(LAST) ?? "null") as { repo: string; path: string } | null;
+        const f = last?.repo === repo ? map.get(last.path) : undefined;
+        if (f) setFile(f);
+      }, fail)
+      .finally(() => setLoading(false));
   }, [repo]);
 
   const open = (path: string) => {
     if (!repo) return;
-    setLoading(true);
+    const f = contents.get(path);
+    if (!f) return;
     setError(undefined);
-    api
-      .file(repo, path)
-      .then((f) => {
-        setFile(f);
-        setView("files");
-        setDrawer(false);
-        localStorage.setItem(LAST, JSON.stringify({ repo, path }));
-      }, fail)
-      .finally(() => setLoading(false));
+    setFile(f);
+    setView("files");
+    setDrawer(false);
+    localStorage.setItem(LAST, JSON.stringify({ repo, path }));
   };
 
   const tree = useMemo(() => buildTree(files), [files]);

@@ -37,6 +37,7 @@ export const api = {
   repos: () => get<Repo[]>("/repos"),
   tree: (repo: string) => get<{ ref: string; files: FileEntry[] }>("/tree", { repo }),
   file: (repo: string, path: string) => get<FileContent>("/file", { repo, path }),
+  files: (repo: string) => get<{ ref: string; files: { path: string; sha: string; content: string }[] }>("/files", { repo }),
 };
 
 export interface SecretItem {

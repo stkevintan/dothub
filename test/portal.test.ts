@@ -108,6 +108,7 @@ describe("portal worker", () => {
           { path: "src/cli.ts", type: "blob", sha: "s2", size: 10 },
         ],
       });
+    if (url.endsWith("/git/blobs/s1")) return Response.json({ encoding: "base64", content: Buffer.from("nodes: []\n").toString("base64") });
     if (url.includes("/contents/config/nodes.yaml"))
       return Response.json({ type: "file", encoding: "base64", content: Buffer.from("nodes: []\n").toString("base64"), sha: "s1" });
     return new Response("{}", { status: 404 });
@@ -155,6 +156,12 @@ describe("portal worker", () => {
     expect(tree.files.map((f) => f.path)).toEqual(["config/nodes.yaml"]);
     const file = (await (await call("/ui/api/file?repo=o/r&path=config/nodes.yaml")).json()) as { content: string; sha: string };
     expect(file).toMatchObject({ content: "nodes: []\n", sha: "s1" });
+  });
+
+  it("returns all editable files in one request, with server timing", async () => {
+    const r = await call("/ui/api/files?repo=o/r");
+    expect(r.headers.get("server-timing")).toMatch(/^access;dur=\d+, api;dur=\d+$/);
+    expect(await r.json()).toEqual({ ref: "main", files: [{ path: "config/nodes.yaml", sha: "s1", content: "nodes: []\n" }] });
   });
 
   it("refuses other repos, paths outside the allow-list and writes", async () => {
