@@ -7,7 +7,7 @@
  *   tsx src/cli.ts secret ITEM[#FIELD]           print one vault value (vault JSON on stdin); prints nothing if absent
  *   tsx src/cli.ts tokens                        print subscription tokens (comma-separated) from vault JSON on stdin
  */
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parse } from "yaml";
 import { render, type Sources } from "./render/index.js";
@@ -18,7 +18,8 @@ const read = (p: string) => readFileSync(join(root, p), "utf8");
 
 function sources(): Sources {
   return {
-    nodesYaml: read("config/nodes.yaml"),
+    // Optional: without it, every bot-vault item named node-* is a node (see render/index.ts).
+    nodesYaml: existsSync(join(root, "config/nodes.yaml")) ? read("config/nodes.yaml") : "",
     rulesYaml: read("config/rules.yaml"),
     mihomoBaseYaml: read("base/mihomo.yaml"),
     singboxBaseJson: read("base/singbox.json"),

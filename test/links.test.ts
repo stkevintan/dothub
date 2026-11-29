@@ -94,6 +94,11 @@ describe("vault nodes in render", () => {
     expect(() => render(sources("vault_nodes: { prefix: node- }\n"), vaultLookup([]), [])).toThrow(/no nodes yet: .*"node-…".*Add node/);
   });
 
+  it("defaults to vault nodes with prefix node- when there is no nodes.yaml", () => {
+    const out = render(sources(""), vaultLookup([]), [{ item: "node-azure", link: "trojan://pw@azure.example:443" }]);
+    expect(parse(out.mihomo).proxies.map((p: { name: string }) => p.name)).toEqual(["azure"]);
+  });
+
   it("uses a placeholder node with fake secrets", () => {
     const out = render(sources("vault_nodes: { prefix: node- }\n"), fakeLookup);
     expect(parse(out.mihomo).proxies.map((p: { name: string }) => p.name)).toEqual(["vault-node"]);

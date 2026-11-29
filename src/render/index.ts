@@ -51,7 +51,8 @@ function load(src: Sources): Config {
   };
   let nodes, rules;
   try {
-    nodes = nodesFileSchema.parse(parse(src.nodesYaml) ?? {});
+    // No config/nodes.yaml: nodes come from the bot vault (items named node-*).
+    nodes = nodesFileSchema.parse(src.nodesYaml.trim() ? (parse(src.nodesYaml) ?? {}) : { vault_nodes: { prefix: "node-" } });
   } catch (e) {
     throw where("config/nodes.yaml", e);
   }
@@ -73,7 +74,7 @@ export function render(src: Sources, lookup: Lookup, links: VaultLink[] = []): R
     throw new Error(
       loaded.vault_nodes
         ? `no nodes yet: add a share link as a bot-vault item named "${loaded.vault_nodes.prefix}…" (portal → Secrets → Add node)`
-        : "no nodes: add some to config/nodes.yaml",
+        : "no nodes: add some to config/nodes.yaml, or remove it to use the bot vault",
     );
   const groups = validate(raw);
   // Secrets are resolved only after validation, so error messages never contain them.
