@@ -1,5 +1,59 @@
 import { useEffect, useState } from "preact/hooks";
-import { nodesApi, secretsApi, type Link, type Need, type NodeSummary, type SecretItem } from "./api.js";
+import { nodesApi, publishApi, secretsApi, type Link, type Need, type NodeSummary, type Run, type SecretItem } from "./api.js";
+
+const ago = (iso: string) => {
+  const s = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 1000));
+  return s < 60 ? `${s}s ago` : s < 3600 ? `${Math.round(s / 60)} min ago` : `${Math.round(s / 3600)} h ago`;
+};
+
+/** Latest publish run: CI renders, checks with real sing-box/mihomo, then publishes. */
+function PublishStatus({ bump }: { bump: number }) {
+  const [run, setRun] = useState<Run | null>();
+  const [error, setError] = useState<string>();
+  useEffect(() => {
+    let stop = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const poll = async () => {
+      try {
+        const r = await publishApi.runs();
+        if (stop) return;
+        setRun(r.runs[0] ?? null);
+        setError(undefined);
+        // Poll while a run is queued or running (and briefly after a change, until it shows up).
+        if (r.runs[0]?.status !== "completed" || Date.now() - new Date(r.runs[0].created_at).getTime() < 20_000) timer = setTimeout(poll, 5000);
+      } catch (e) {
+        if (!stop) setError((e as Error).message);
+      }
+    };
+    timer = setTimeout(poll, bump ? 3000 : 0);
+    return () => {
+      stop = true;
+      clearTimeout(timer);
+    };
+  }, [bump]);
+
+  const start = () => publishApi.start().then(() => setRun((r) => (r ? { ...r, status: "queued", conclusion: null, created_at: new Date().toISOString() } : r)), (e) => setError((e as Error).message));
+  let text = "No publish yet";
+  let cls = "publish";
+  if (error) text = error;
+  else if (run === undefined) text = "Checking…";
+  else if (run && run.status !== "completed") [text, cls] = [`Publishing… (${run.status}, started ${ago(run.created_at)})`, "publish busy"];
+  else if (run?.conclusion === "success") [text, cls] = [`Published ${ago(run.updated_at)} ✓`, "publish ok"];
+  else if (run) [text, cls] = [`Last publish failed (${run.conclusion}) ${ago(run.updated_at)}`, "publish bad"];
+  return (
+    <div class={cls} role="status">
+      <span class="grow">{text}</span>
+      {run?.html_url && (
+        <a href={run.html_url} target="_blank" rel="noopener noreferrer">
+          details
+        </a>
+      )}
+      <button class="small" onClick={start}>
+        Publish now
+      </button>
+    </div>
+  );
+}
 
 interface Target {
   item: string;
@@ -111,6 +165,7 @@ export function Secrets() {
   const [nodes, setNodes] = useState<NodeSummary[]>();
   const [prefix, setPrefix] = useState("node-");
   const [adding, setAdding] = useState(false);
+  const [bump, setBump] = useState(0);
   const [needs, setNeeds] = useState<Need[]>([]);
   const [links, setLinks] = useState<Link[]>();
   const [target, setTarget] = useState<Target>();
@@ -144,6 +199,7 @@ export function Secrets() {
     try {
       await secretsApi.remove(name);
       setNote(`Deleted ${name}`);
+      setBump((b) => b + 1);
       load();
     } catch (e) {
       setError((e as Error).message);
@@ -152,6 +208,7 @@ export function Secrets() {
 
   return (
     <div class="secrets">
+      <PublishStatus bump={bump} />
       {error && <div class="error" role="alert">{error}</div>}
       {note && (
         <div class="note" role="status">
@@ -250,6 +307,7 @@ export function Secrets() {
           done={(msg) => {
             setAdding(false);
             setNote(msg);
+            setBump((b) => b + 1);
             load();
           }}
         />
@@ -263,6 +321,7 @@ export function Secrets() {
             setTarget(undefined);
             setNote(msg);
             setLinks(undefined);
+            setBump((b) => b + 1);
             load();
           }}
         />

@@ -307,3 +307,11 @@ password field; `config/nodes.yaml` only says `vault_nodes: { prefix: node- }`. 
 `GET /ui/api/nodes` lists summaries without credentials. Deploy collects the items, parses them,
 and validates the result with sing-box and mihomo as before. Trade-off: node changes have no git
 history or PR review (Bitwarden keeps password history).
+
+### Publishing (added 2026-11-29)
+
+Every change in the Secrets page (node added or removed, value set or deleted) starts the
+`deploy` workflow on `main` (`workflow_dispatch`; the portal token needs **Actions: read and
+write**). The portal checks format when saving (share links parse, names valid); CI renders and
+checks with real sing-box and mihomo before publishing, so a bad change leaves the live
+subscriptions as they were. The Secrets page shows the latest run and has **Publish now**.

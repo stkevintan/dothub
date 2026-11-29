@@ -7,6 +7,16 @@ export interface RepoConfig {
   branch?: string;
 }
 
+export interface Run {
+  id: number;
+  status: string;
+  conclusion: string | null;
+  event: string;
+  created_at: string;
+  updated_at: string;
+  html_url: string;
+}
+
 export class HttpError extends Error {
   constructor(
     public status: number,
@@ -24,8 +34,10 @@ export class GitHub {
     private fetchImpl: Fetch = fetch,
   ) {}
 
-  private async get<T>(path: string): Promise<T> {
+  private async get<T>(path: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
     const r = await this.fetchImpl(`https://api.github.com${path}`, {
+      method: init.method ?? "GET",
+      body: init.body === undefined ? undefined : JSON.stringify(init.body),
       headers: {
         authorization: `Bearer ${this.token}`,
         accept: "application/vnd.github+json",
@@ -35,7 +47,21 @@ export class GitHub {
     });
     if (r.status === 404) throw new HttpError(404, "not found");
     if (!r.ok) throw new HttpError(502, `GitHub answered ${r.status}`);
-    return (await r.json()) as T;
+    const text = await r.text();
+    return (text ? JSON.parse(text) : undefined) as T;
+  }
+
+  /** Start a workflow run (workflow_dispatch). Needs Actions: write. */
+  async dispatch(repo: string, workflow: string, ref: string): Promise<void> {
+    await this.get(`/repos/${repo}/actions/workflows/${encodeURIComponent(workflow)}/dispatches`, { method: "POST", body: { ref } });
+  }
+
+  /** Most recent runs of a workflow on a branch. */
+  async runs(repo: string, workflow: string, branch: string, n = 5): Promise<Run[]> {
+    const r = await this.get<{ workflow_runs: Run[] }>(
+      `/repos/${repo}/actions/workflows/${encodeURIComponent(workflow)}/runs?branch=${encodeURIComponent(branch)}&per_page=${n}`,
+    );
+    return r.workflow_runs.map(({ id, status, conclusion, event, created_at, updated_at, html_url }) => ({ id, status, conclusion, event, created_at, updated_at, html_url }));
   }
 
   async tree(repo: string, ref: string): Promise<{ path: string; sha: string; size: number }[]> {

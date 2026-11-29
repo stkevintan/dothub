@@ -106,7 +106,7 @@ export async function handle(req: Request, env: Env, deps: Deps = defaultDeps): 
 
   if (url.pathname.startsWith("/ui/api/")) {
     const route = url.pathname.slice("/ui/api".length);
-    if (route === "/links" || route === "/nodes" || route === "/secrets" || route.startsWith("/secrets/")) {
+    if (route === "/links" || route === "/nodes" || route === "/publish" || route === "/secrets" || route.startsWith("/secrets/")) {
       // Mutations need a header a cross-site form cannot send.
       if (req.method !== "GET" && req.headers.get("x-portal") !== "1") return json({ error: "missing X-Portal header" }, 403);
       const gh = env.GITHUB_TOKEN ? new GitHub(env.GITHUB_TOKEN, deps.fetch) : undefined;

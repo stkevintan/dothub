@@ -168,3 +168,9 @@ button:disabled { opacity: 0.5; cursor: default; }
 .sheet .actions { display: flex; gap: 8px; justify-content: flex-end; }
 @media (min-width: 768px) { .sheet-backdrop { align-items: center; } .sheet { border-radius: 16px; } }
 .link-input { min-height: 96px; font: inherit; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 14px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--fg); resize: vertical; word-break: break-all; }
+.publish { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-radius: 10px; border: 1px solid var(--line); font-size: 14px; }
+.publish .grow { flex: 1; }
+.publish a { color: var(--accent); font-size: 13px; }
+.publish.ok { border-color: color-mix(in srgb, #1a7f37 50%, var(--line)); }
+.publish.busy { border-color: color-mix(in srgb, var(--accent) 50%, var(--line)); }
+.publish.bad { border-color: var(--danger); color: var(--danger); }

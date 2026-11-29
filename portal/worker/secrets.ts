@@ -17,6 +17,8 @@ export interface SecretsEnv {
   SECRET_REFS?: string;
   /** Item-name prefix of share-link nodes (config/nodes.yaml vault_nodes.prefix). */
   NODE_PREFIX?: string;
+  /** JSON: { repo, workflow, ref } — the deploy workflow that publishes subscriptions. */
+  PUBLISH?: string;
   /** Public base of the subscription links, e.g. https://sub.divcat.net */
   SUB_BASE_URL?: string;
 }
@@ -73,6 +75,29 @@ export async function needs(env: SecretsEnv, gh: GitHub | undefined, items: Item
   });
 }
 
+type PublishResult = "started" | "not configured" | `failed: ${string}`;
+
+function publishCfg(env: SecretsEnv): { repo: string; workflow: string; ref: string } | undefined {
+  try {
+    const c = JSON.parse(env.PUBLISH || "null") as { repo?: string; workflow?: string; ref?: string } | null;
+    return c?.repo && c.workflow && c.ref ? { repo: c.repo, workflow: c.workflow, ref: c.ref } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Ask CI to render, check with real clients and publish. Never throws. */
+async function publish(env: SecretsEnv, gh: GitHub | undefined): Promise<PublishResult> {
+  const c = publishCfg(env);
+  if (!c || !gh) return "not configured";
+  try {
+    await gh.dispatch(c.repo, c.workflow, c.ref);
+    return "started";
+  } catch (e) {
+    return `failed: ${(e as Error).message}`;
+  }
+}
+
 const json = (data: unknown, status = 200) =>
   new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
 
@@ -83,6 +108,15 @@ export async function secretsApi(req: Request, route: string, env: SecretsEnv, f
     if (route === "/secrets" && req.method === "GET") {
       const items = await vault.list();
       return json({ items, needs: await needs(env, gh, items) });
+    }
+    if (route === "/publish") {
+      const c = publishCfg(env);
+      if (!c || !gh) return json({ error: "publishing is not configured" }, 503);
+      if (req.method === "POST") {
+        const r = await publish(env, gh);
+        return r === "started" ? json({ ok: true }) : json({ error: r }, 502);
+      }
+      if (req.method === "GET") return json({ runs: await gh.runs(c.repo, c.workflow, c.ref) });
     }
     const prefix = env.NODE_PREFIX || "node-";
     if (route === "/nodes" && req.method === "GET") {
@@ -116,7 +150,7 @@ export async function secretsApi(req: Request, route: string, env: SecretsEnv, f
       // Keep the display name stable: the link's #fragment wins, so store one that matches.
       const link = wanted && !body.link.includes("#") ? `${body.link.trim()}#${encodeURIComponent(wanted)}` : body.link.trim();
       const r = await vault.setValue(item, link);
-      return json({ ok: true, created: r.created, item, node: describeNode(parseShareLink(link, slug)) });
+      return json({ ok: true, created: r.created, item, node: describeNode(parseShareLink(link, slug)), publish: await publish(env, gh) });
     }
     if (route === "/links" && req.method === "GET") {
       // The one deliberate reveal: subscription links embed their tokens, and the owner needs them.
@@ -152,10 +186,10 @@ export async function secretsApi(req: Request, route: string, env: SecretsEnv, f
       } else return json({ error: "value must be a non-empty string up to 10 KB" }, 400);
       const r = await vault.setValue(name, value, field);
       // The value itself is never echoed back, generated or not.
-      return json({ ok: true, created: r.created });
+      return json({ ok: true, created: r.created, publish: await publish(env, gh) });
     }
     if (req.method === "DELETE") {
-      return (await vault.delete(name)) ? json({ ok: true }) : json({ error: "no such item" }, 404);
+      return (await vault.delete(name)) ? json({ ok: true, publish: await publish(env, gh) }) : json({ error: "no such item" }, 404);
     }
     return json({ error: "method not allowed" }, 405);
   } catch (e) {

@@ -93,3 +93,18 @@ export const nodesApi = {
   list: () => get<{ prefix: string; nodes: NodeSummary[] }>("/nodes"),
   add: (link: string, name?: string) => send<{ ok: true; created: boolean; item: string; node: NodeSummary }>("POST", "/nodes", { link, name }),
 };
+
+export interface Run {
+  id: number;
+  status: string;
+  conclusion: string | null;
+  event: string;
+  created_at: string;
+  updated_at: string;
+  html_url: string;
+}
+
+export const publishApi = {
+  runs: () => get<{ runs: Run[] }>("/publish"),
+  start: () => send<{ ok: true }>("POST", "/publish"),
+};

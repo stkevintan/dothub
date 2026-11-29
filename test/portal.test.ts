@@ -198,11 +198,18 @@ describe("portal secrets API", async () => {
 
   function setup() {
     const ciphers = new Map<string, Record<string, unknown>>();
+    const dispatches: string[] = [];
     let n = 0;
     const fetchImpl = async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(String(input));
       const method = init?.method ?? "GET";
       if (url.host === "api.github.com") {
+        if (url.pathname === "/repos/o/r/actions/workflows/deploy.yml/dispatches" && method === "POST") {
+          dispatches.push(JSON.parse(String(init!.body)).ref);
+          return new Response(null, { status: 204 });
+        }
+        if (url.pathname === "/repos/o/r/actions/workflows/deploy.yml/runs")
+          return Response.json({ workflow_runs: [{ id: 1, status: "completed", conclusion: "success", event: "workflow_dispatch", created_at: "t", updated_at: "t", html_url: "https://github.com/run/1", extra: "x" }] });
         if (url.pathname.endsWith("/contents/config/nodes.yaml"))
           return Response.json({ type: "file", encoding: "base64", sha: "s", content: Buffer.from("nodes:\n  - password: ${bw:node-a}\n    method: ${bw:node-a#method}\n").toString("base64") });
         return new Response("{}", { status: 404 });
@@ -235,6 +242,7 @@ describe("portal secrets API", async () => {
       BW_USER_KEY: b64(keyBytes(userKey)),
       SECRET_REFS: JSON.stringify({ repo: "o/r", files: ["config/nodes.yaml"], always: ["sub-tokens"] }),
       SUB_BASE_URL: "https://sub.test/",
+      PUBLISH: JSON.stringify({ repo: "o/r", workflow: "deploy.yml", ref: "main" }),
     };
     const call = async (method: string, path: string, body?: unknown, headers: Record<string, string> = { "x-portal": "1" }, e = env) =>
       handle(
@@ -246,7 +254,7 @@ describe("portal secrets API", async () => {
         e,
         { fetchCerts, fetch: fetchImpl as typeof fetch, now: NOW },
       );
-    return { ciphers, call, env };
+    return { ciphers, call, env, dispatches };
   }
 
   it("lists items with the config's needs and what is missing", async () => {
@@ -265,7 +273,7 @@ describe("portal secrets API", async () => {
     const { call, ciphers } = setup();
     const r = await call("PUT", "/ui/api/secrets/sub-tokens", { generate: { length: 32 } });
     const text = await r.text();
-    expect(JSON.parse(text)).toEqual({ ok: true, created: true });
+    expect(JSON.parse(text)).toEqual({ ok: true, created: true, publish: "started" });
     const c = [...ciphers.values()][0] as { login: { password: string } };
     const token = await decryptString(c.login.password, userKey);
     expect(token).toMatch(/^[A-Za-z0-9]{32}$/);
@@ -309,7 +317,7 @@ describe("portal secrets API", async () => {
     const r = await call("POST", "/ui/api/nodes", { link });
     const text = await r.text();
     expect(r.status).toBe(200);
-    expect(JSON.parse(text)).toEqual({ ok: true, created: true, item: "node-home-ss", node: { name: "Home-SS", type: "ss", server: "home.example", port: 33851 } });
+    expect(JSON.parse(text)).toEqual({ ok: true, created: true, item: "node-home-ss", node: { name: "Home-SS", type: "ss", server: "home.example", port: 33851 }, publish: "started" });
     expect(text).not.toContain("topsecret");
 
     const named = await call("POST", "/ui/api/nodes", { link: "trojan://pw2@azure.example:443", name: "Azure" });
@@ -330,6 +338,22 @@ describe("portal secrets API", async () => {
     expect(bad.status).toBe(400);
     expect(await bad.text()).not.toContain("topsecret");
     expect((await call("POST", "/ui/api/nodes", { link }, {})).status).toBe(403);
+  });
+
+  it("starts the publish workflow after each change and reports runs", async () => {
+    const { call, dispatches, env } = setup();
+    const r = (await (await call("PUT", "/ui/api/secrets/sub-tokens", { generate: { length: 32 } })).json()) as { publish: string };
+    expect(r.publish).toBe("started");
+    await call("POST", "/ui/api/nodes", { link: "trojan://pw@a.example:443#A" });
+    await call("DELETE", "/ui/api/secrets/node-a");
+    expect(dispatches).toEqual(["main", "main", "main"]);
+    expect(await (await call("GET", "/ui/api/publish")).json()).toEqual({
+      runs: [{ id: 1, status: "completed", conclusion: "success", event: "workflow_dispatch", created_at: "t", updated_at: "t", html_url: "https://github.com/run/1" }],
+    });
+    expect((await call("POST", "/ui/api/publish")).status).toBe(200);
+    expect((await call("POST", "/ui/api/publish", undefined, {})).status).toBe(403);
+    const off = (await (await call("PUT", "/ui/api/secrets/x", { value: "v" }, { "x-portal": "1" }, { ...env, PUBLISH: undefined })).json()) as { publish: string };
+    expect(off.publish).toBe("not configured");
   });
 
   it("rejects secrets calls without a valid JWT", async () => {
