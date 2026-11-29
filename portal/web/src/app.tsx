@@ -2,9 +2,13 @@ import { useEffect, useMemo, useState } from "preact/hooks";
 import { api, type Space, type StoredFile } from "./api.js";
 import { Editor } from "./editor.js";
 import { Secrets } from "./secrets.js";
+import { Subscriptions } from "./subscriptions.js";
 import { HistorySheet, SaveSheet } from "./sheets.js";
 
 const LAST = "cfg-portal:last";
+
+const VIEWS = ["subscriptions", "files", "secrets"] as const;
+type View = (typeof VIEWS)[number];
 
 interface TreeNode {
   name: string;
@@ -79,10 +83,10 @@ export function App() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string>();
   const [note, setNote] = useState<string>();
-  const [view, setView] = useState<"files" | "secrets">(location.hash === "#secrets" ? "secrets" : "files");
-  const show = (v: "files" | "secrets") => {
+  const [view, setView] = useState<View>(VIEWS.includes(location.hash.slice(1) as View) ? (location.hash.slice(1) as View) : "subscriptions");
+  const show = (v: View) => {
     setView(v);
-    history.replaceState(null, "", v === "secrets" ? "#secrets" : "#");
+    history.replaceState(null, "", `#${v}`);
     setDrawer(false);
   };
   const fail = (e: unknown) => setError((e as Error).message);
@@ -150,7 +154,7 @@ export function App() {
           ☰
         </button>
         <span class="title">
-          {view === "secrets" ? "Secrets" : file ? file.path : "Config Portal"}
+          {view === "secrets" ? "Secrets" : view === "subscriptions" ? "Subscriptions" : file ? file.path : "Config Portal"}
           {view === "files" && dirty ? " ●" : ""}
         </span>
         {loading && <span class="spinner" aria-label="Loading" />}
@@ -164,8 +168,11 @@ export function App() {
 
       <nav class="side" aria-label="Files">
         <div class="tabs" role="tablist">
-          <button role="tab" aria-selected={view === "files"} class={view === "files" ? "tab on" : "tab"} onClick={() => show("files")}>Files</button>
-          <button role="tab" aria-selected={view === "secrets"} class={view === "secrets" ? "tab on" : "tab"} onClick={() => show("secrets")}>Secrets</button>
+          {VIEWS.map((v) => (
+            <button key={v} role="tab" aria-selected={view === v} class={view === v ? "tab on" : "tab"} onClick={() => show(v)}>
+              {v[0]!.toUpperCase() + v.slice(1)}
+            </button>
+          ))}
         </div>
         {spaces.length > 1 && (
           <select value={space} onChange={(e) => setSpace((e.target as HTMLSelectElement).value)}>
@@ -194,6 +201,8 @@ export function App() {
         )}
         {view === "secrets" ? (
           <Secrets />
+        ) : view === "subscriptions" ? (
+          <Subscriptions />
         ) : file ? (
           <Editor path={file.path} content={text} docKey={docKey} onChange={edit} />
         ) : (
@@ -204,6 +213,8 @@ export function App() {
       <footer class="status">
         {view === "secrets"
           ? "bot vault · values are write-only"
+          : view === "subscriptions"
+            ? "each subscription has its own link"
           : file
             ? `${space} · v${file.version} · ${new Date(file.updated_at).toLocaleString()} · ${file.updated_by}${dirty ? " · unsaved" : ""}`
             : (space ?? "")}

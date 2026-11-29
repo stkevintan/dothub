@@ -81,25 +81,30 @@ jobs:
           npx tsx scripts/d1-config.ts pull --space proxy --dir "$RUNNER_TEMP/config"
           export CONFIG_ROOT="$RUNNER_TEMP/config"
           code=0
-          npm run -s render -- --out out < "$RUNNER_TEMP/vault.json" || code=$?
+          npx tsx src/cli.ts render-all --out out < "$RUNNER_TEMP/vault.json" || code=$?
           if [ "$code" = 3 ]; then
-            echo "::notice::No nodes in the vault yet; the published subscriptions are left as they are."
+            echo "::notice::Nothing to publish yet (no subscriptions or no nodes); published subscriptions are left as they are."
             echo "skip=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          [ "$code" = 0 ] || exit "$code"
-          npm run -s tokens < "$RUNNER_TEMP/vault.json" > out/sub-tokens
+          exit "$code"
 
-      - name: Validate rendered configs
-        if: steps.render.outputs.skip != 'true'
-        run: scripts/verify.sh out
-
-      - name: Publish subscriptions and tokens
+      # Each subscription is checked on its own; one that fails keeps its previous version.
+      - name: Check each subscription with sing-box and mihomo
         if: steps.render.outputs.skip != 'true'
         run: |
-          npx wrangler kv key put mihomo --path out/mihomo.yaml --binding SUBS --remote
-          npx wrangler kv key put singbox --path out/singbox.json --binding SUBS --remote
-          npx wrangler secret put SUB_TOKENS < out/sub-tokens
+          : > out/check-failed
+          for d in out/*/; do
+            name=$(basename "$d")
+            if ! scripts/verify.sh "$d"; then
+              echo "::error::subscription $name failed the client check"
+              echo "$name" >> out/check-failed
+            fi
+          done
+
+      - name: Publish subscriptions
+        if: steps.render.outputs.skip != 'true'
+        run: npx tsx scripts/publish.ts out out/check-failed
 
       - name: Remove secrets
         if: always()

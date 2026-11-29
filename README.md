@@ -28,7 +28,9 @@ Its GitHub token comes from the bot-vault item `portal-github-token`; Access set
 | Path | What |
 |---|---|
 | *(bot vault)* | Servers: items `node-*`, each holding one share link (ss, vmess, vless incl. Reality, trojan, hysteria2, tuic), added from the portal. An optional `config/nodes.yaml` can instead list nodes, airport subscriptions (mihomo only) or another `vault_nodes.prefix` |
-| `defaults/config/rules.yaml` (seed; live copy in D1) | Proxy groups (`select` / `url-test` / `fallback`, members + regex include/exclude), rule sets, rules, final |
+| `defaults/rules/<name>.yaml` (seed; live copies in D1) | Rule sets. |
+| *(D1)* `subscriptions/<name>.yaml` | A subscription: rule set + node selection; its token is the bot-vault item `sub-<name>`; link `https://<domain>/<token>/mihomo` or `…/singbox` |
+| | Rule set contents: proxy groups (`select` / `url-test` / `fallback`, members + regex include/exclude), rule sets, rules, final |
 | `defaults/base/mihomo.yaml`, `defaults/base/singbox.json` (seed; live copy in D1) | Everything else (DNS, inbounds, TUN, sniffing). Generated sections are merged in |
 | `src/` | Schema, validation, secret resolution, renderers, CLI |
 | `worker/` | The Cloudflare Worker |

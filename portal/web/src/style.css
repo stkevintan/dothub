@@ -181,3 +181,12 @@ button:disabled { opacity: 0.5; cursor: default; }
 .diff { border: 1px solid var(--line); border-radius: 8px; max-height: 60dvh; overflow: auto; }
 .diff .cm-editor { font-size: 13px; }
 .main .note { margin: 8px; }
+.tab { font-size: 13px; }
+.badge { font-size: 12px; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 2px 8px; }
+.row.sub { align-items: flex-start; flex-wrap: wrap; }
+.link-buttons, .sub-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.sub-actions { margin-top: 0; }
+fieldset.nodes { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; display: flex; flex-wrap: wrap; gap: 4px 14px; }
+fieldset.nodes legend { font-size: 13px; color: var(--muted); }
+label.check { flex-direction: row !important; align-items: center; gap: 6px !important; min-height: 36px; color: var(--fg) !important; font-size: 15px !important; }
+.sheet select { min-height: 44px; font: inherit; padding: 0 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--fg); }

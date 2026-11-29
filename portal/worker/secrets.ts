@@ -52,18 +52,27 @@ export function vaultFrom(env: SecretsEnv, fetchImpl: typeof fetch): BitwardenCl
   return cached.vault;
 }
 
-/** Reads a config file of a space (the D1 store); undefined when missing. */
-export type ReadFile = (space: string, path: string) => Promise<string | undefined>;
+/** All config files of a space (the D1 store). */
+export type ListFiles = (space: string) => Promise<{ path: string; content: string }[]>;
+
+/**
+ * Items the portal manages itself: shown, never edited or deleted from the Secrets list.
+ * portal-github-token and portal-selftest belong to CI; sub-* are subscription tokens
+ * (managed on the Subscriptions page).
+ */
+export function isProtected(name: string): boolean {
+  return name === "portal-github-token" || name === "portal-selftest" || name.startsWith("sub-");
+}
 
 /** Every ${bw:…} the config uses, plus the always-needed items, with whether it exists. */
-export async function needs(env: SecretsEnv, read: ReadFile | undefined, items: ItemSummary[]): Promise<Need[]> {
-  const cfg = JSON.parse(env.SECRET_REFS || "{}") as { space?: string; files?: string[]; always?: string[] };
+export async function needs(env: SecretsEnv, list: ListFiles | undefined, items: ItemSummary[]): Promise<Need[]> {
+  const cfg = JSON.parse(env.SECRET_REFS || "{}") as { space?: string; prefixes?: string[]; always?: string[] };
   const refs = new Set<string>((cfg.always ?? []).map((i) => `\${bw:${i}}`));
-  if (read && cfg.space)
-    for (const f of cfg.files ?? []) {
+  if (list && cfg.space)
+    for (const f of await list(cfg.space)) {
+      if (!(cfg.prefixes ?? []).some((p) => f.path.startsWith(p))) continue;
       try {
-        const text = await read(cfg.space, f);
-        if (text !== undefined) for (const r of listRefs(parse(text))) refs.add(r);
+        for (const r of listRefs(parse(f.content))) refs.add(r);
       } catch {
         // A missing or unparsable file contributes no refs; the editor shows its errors.
       }
@@ -105,13 +114,13 @@ export async function publish(env: SecretsEnv, gh: GitHub | undefined): Promise<
 const json = (data: unknown, status = 200) =>
   new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
 
-export async function secretsApi(req: Request, route: string, env: SecretsEnv, fetchImpl: typeof fetch, gh?: GitHub, read?: ReadFile): Promise<Response> {
+export async function secretsApi(req: Request, route: string, env: SecretsEnv, fetchImpl: typeof fetch, gh?: GitHub, list?: ListFiles): Promise<Response> {
   const vault = vaultFrom(env, fetchImpl);
   if (!vault) return json({ error: "vault is not configured (run the deploy to bootstrap it)" }, 503);
   try {
     if (route === "/secrets" && req.method === "GET") {
       const items = await vault.list();
-      return json({ items, needs: await needs(env, read, items) });
+      return json({ items: items.map((i) => ({ ...i, protected: isProtected(i.name) })), needs: await needs(env, list, items) });
     }
     if (route === "/publish") {
       const c = publishCfg(env);
@@ -125,10 +134,9 @@ export async function secretsApi(req: Request, route: string, env: SecretsEnv, f
     const prefix = env.NODE_PREFIX || "node-";
     if (route === "/nodes" && req.method === "GET") {
       // Summaries only (type, server, port): links are decrypted here and never returned.
-      const items = (await vault.list()).filter((i) => i.name.startsWith(prefix));
       const nodes = [];
-      for (const i of items) {
-        const link = (await vault.get(i.id))?.login?.password;
+      for (const i of await vault.getAll((n) => n.startsWith(prefix))) {
+        const link = i.login?.password;
         try {
           if (!link) throw new Error("no link in the password field");
           nodes.push({ item: i.name, ...describeNode(parseShareLink(link, i.name.slice(prefix.length))) });
@@ -156,24 +164,11 @@ export async function secretsApi(req: Request, route: string, env: SecretsEnv, f
       const r = await vault.setValue(item, link);
       return json({ ok: true, created: r.created, item, node: describeNode(parseShareLink(link, slug)), publish: await publish(env, gh) });
     }
-    if (route === "/links" && req.method === "GET") {
-      // The one deliberate reveal: subscription links embed their tokens, and the owner needs them.
-      const t = await vault.get("sub-tokens");
-      const entries: [string, string][] = t ? [["default", t.login?.password ?? ""], ...t.fields.map((f): [string, string] => [f.name, f.value])] : [];
-      const base = (env.SUB_BASE_URL ?? "").replace(/\/+$/, "");
-      const links = entries.flatMap(([label, v]) =>
-        v
-          .split(",")
-          .map((x) => x.trim())
-          .filter((x) => x.length >= 16)
-          .map((tok) => ({ label, mihomo: `${base}/${tok}/mihomo`, singbox: `${base}/${tok}/singbox` })),
-      );
-      return json({ links });
-    }
     const m = route.match(/^\/secrets\/([^/]+)$/);
     if (!m) return json({ error: "not found" }, 404);
     const name = decodeURIComponent(m[1]!);
     if (!NAME.test(name)) return json({ error: "invalid item name" }, 400);
+    if (isProtected(name)) return json({ error: `"${name}" is managed by the portal and cannot be changed here` }, 403);
 
     if (req.method === "PUT") {
       const body = (await req.json().catch(() => null)) as { field?: unknown; value?: unknown; generate?: { length?: unknown } } | null;

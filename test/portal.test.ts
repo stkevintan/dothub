@@ -97,7 +97,7 @@ describe("editable", () => {
 });
 
 describe("portal worker", () => {
-  const RULES = readFileSync(new URL("../defaults/config/rules.yaml", import.meta.url), "utf8");
+  const RULES = readFileSync(new URL("../defaults/rules/default.yaml", import.meta.url), "utf8");
   const MIHOMO = readFileSync(new URL("../defaults/base/mihomo.yaml", import.meta.url), "utf8");
   const SINGBOX = readFileSync(new URL("../defaults/base/singbox.json", import.meta.url), "utf8");
   const dispatches: string[] = [];
@@ -116,7 +116,7 @@ describe("portal worker", () => {
     ACCESS_AUD: AUD,
     ALLOWED_EMAILS: "me@example.com",
     SPACES: JSON.stringify([
-      { name: "proxy", paths: ["config/", "base/"], validate: "proxy", publish: true },
+      { name: "proxy", paths: ["rules/", "base/", "subscriptions/", "config/"], validate: "proxy", publish: true },
       { name: "dotfiles", paths: [""], validate: "syntax" },
     ]),
     GITHUB_TOKEN: "ghp_test",
@@ -140,7 +140,7 @@ describe("portal worker", () => {
     const e = env();
     // The proxy space is validated as a whole, so seed the base files before rules.yaml.
     await e.DB.prepare("INSERT INTO files VALUES ('proxy','base/mihomo.yaml',?1,1,'t','seed'), ('proxy','base/singbox.json',?2,1,'t','seed')").bind(MIHOMO, SINGBOX).run();
-    expect((await put(e, "config/rules.yaml", RULES, 0)).status).toBe(200);
+    expect((await put(e, "rules/default.yaml", RULES, 0)).status).toBe(200);
     return e;
   };
 
@@ -163,7 +163,7 @@ describe("portal worker", () => {
     const e = await seeded();
     expect(await (await call("/ui/api/me", { env: e })).json()).toEqual({ email: "me@example.com" });
     expect(await (await call("/ui/api/spaces", { env: e })).json()).toEqual([
-      { name: "proxy", paths: ["config/", "base/"] },
+      { name: "proxy", paths: ["rules/", "base/", "subscriptions/", "config/"] },
       { name: "dotfiles", paths: [""] },
     ]);
     const r = await call("/ui/api/files?space=proxy", { env: e });
@@ -172,7 +172,7 @@ describe("portal worker", () => {
     expect(files.map((f) => [f.path, f.version, f.updated_by])).toEqual([
       ["base/mihomo.yaml", 1, "seed"],
       ["base/singbox.json", 1, "seed"],
-      ["config/rules.yaml", 1, "me@example.com"],
+      ["rules/default.yaml", 1, "me@example.com"],
     ]);
   });
 
@@ -180,26 +180,26 @@ describe("portal worker", () => {
     const e = await seeded();
     dispatches.length = 0;
     const edited = RULES.replace("final: Proxy", "final: DIRECT");
-    const ok = await put(e, "config/rules.yaml", edited, 1);
+    const ok = await put(e, "rules/default.yaml", edited, 1);
     expect(await ok.json()).toEqual({ ok: true, version: 2, publish: "started" });
     expect(dispatches).toHaveLength(1);
 
-    const stale = await put(e, "config/rules.yaml", RULES, 1);
+    const stale = await put(e, "rules/default.yaml", RULES, 1);
     expect(stale.status).toBe(409);
     expect(await stale.json()).toMatchObject({ version: 2 });
 
-    const h = (await (await call("/ui/api/history?space=proxy&path=config/rules.yaml", { env: e })).json()) as { versions: { version: number }[] };
+    const h = (await (await call("/ui/api/history?space=proxy&path=rules/default.yaml", { env: e })).json()) as { versions: { version: number }[] };
     expect(h.versions.map((v) => v.version)).toEqual([2, 1]);
-    const v1 = (await (await call("/ui/api/history?space=proxy&path=config/rules.yaml&version=1", { env: e })).json()) as { content: string };
+    const v1 = (await (await call("/ui/api/history?space=proxy&path=rules/default.yaml&version=1", { env: e })).json()) as { content: string };
     expect(v1.content).toBe(RULES);
 
     // Restore = save the old content on top of the latest version.
-    expect(await (await put(e, "config/rules.yaml", v1.content, 2)).json()).toMatchObject({ version: 3 });
+    expect(await (await put(e, "rules/default.yaml", v1.content, 2)).json()).toMatchObject({ version: 3 });
   });
 
   it("validates on save: proxy schema and plain syntax", async () => {
     const e = await seeded();
-    const bad = await put(e, "config/rules.yaml", RULES.replace("final: Proxy", "final: Nowhere"), 1);
+    const bad = await put(e, "rules/default.yaml", RULES.replace("final: Proxy", "final: Nowhere"), 1);
     expect(bad.status).toBe(422);
     expect(((await bad.json()) as { error: string }).error).toMatch(/final: unknown target "Nowhere"/);
     expect((await put(e, "base/singbox.json", "{ nope", 1)).status).toBe(422);
@@ -212,8 +212,8 @@ describe("portal worker", () => {
     expect((await put(e, "src/cli.ts", "x", 0)).status).toBe(403);
     expect((await put(e, "config/../src/cli.ts", "x", 0)).status).toBe(403);
     expect((await call("/ui/api/files?space=nope", { env: e })).status).toBe(404);
-    expect((await call("/ui/api/files?space=proxy&path=config/rules.yaml", { env: e, method: "PUT", body: { content: "x", baseVersion: 1 }, portal: false })).status).toBe(403);
-    expect((await call("/ui/api/files?space=proxy&path=config/rules.yaml", { env: e, method: "PUT", body: { content: "x" } })).status).toBe(400);
+    expect((await call("/ui/api/files?space=proxy&path=rules/default.yaml", { env: e, method: "PUT", body: { content: "x", baseVersion: 1 }, portal: false })).status).toBe(403);
+    expect((await call("/ui/api/files?space=proxy&path=rules/default.yaml", { env: e, method: "PUT", body: { content: "x" } })).status).toBe(400);
 
     await put(e, ".vimrc", "set nu\n", 0, "dotfiles");
     const del = await call("/ui/api/files?space=dotfiles&path=.vimrc", { env: e, method: "DELETE", body: { baseVersion: 1 } });
@@ -292,13 +292,13 @@ describe("portal secrets API", async () => {
       ACCESS_AUD: AUD,
       ALLOWED_EMAILS: "me@example.com",
       DB: memoryD1(),
-      SPACES: "[]",
+      SPACES: JSON.stringify([{ name: "proxy", paths: ["rules/", "base/", "subscriptions/", "config/"], validate: "proxy", publish: true }]),
       GITHUB_TOKEN: "ghp",
       BW_SERVER: "https://vault.test",
       BW_EMAIL: "bot@x",
       BW_LOGIN_HASH: "H",
       BW_USER_KEY: b64(keyBytes(userKey)),
-      SECRET_REFS: JSON.stringify({ space: "proxy", files: ["config/nodes.yaml"], always: ["sub-tokens"] }),
+      SECRET_REFS: JSON.stringify({ space: "proxy", prefixes: ["config/", "rules/"], always: ["portal-github-token"] }),
       SUB_BASE_URL: "https://sub.test/",
       PUBLISH: JSON.stringify({ repo: "o/r", workflow: "deploy.yml", ref: "main" }),
     };
@@ -312,9 +312,12 @@ describe("portal secrets API", async () => {
         e,
         { fetchCerts, fetch: fetchImpl as typeof fetch, now: NOW },
       );
-    void env.DB.prepare("INSERT INTO files VALUES ('proxy', 'config/nodes.yaml', ?1, 1, 't', 'seed')")
-      .bind("nodes:\n  - password: ${bw:node-a}\n    method: ${bw:node-a#method}\n")
-      .run();
+    const seed = (path: string, content: string) => env.DB.prepare("INSERT INTO files VALUES ('proxy', ?1, ?2, 1, 't', 'seed')").bind(path, content).run();
+    void seed("config/nodes.yaml", "nodes:\n  - password: ${bw:node-a}\n    method: ${bw:node-a#method}\n");
+    const read = (f: string) => readFileSync(new URL(`../defaults/${f}`, import.meta.url), "utf8");
+    void seed("rules/default.yaml", read("rules/default.yaml"));
+    void seed("base/mihomo.yaml", read("base/mihomo.yaml"));
+    void seed("base/singbox.json", read("base/singbox.json"));
     return { ciphers, call, env, dispatches };
   }
 
@@ -324,7 +327,7 @@ describe("portal secrets API", async () => {
     const r = (await (await call("GET", "/ui/api/secrets")).json()) as { items: { name: string }[]; needs: { ref: string; present: boolean }[] };
     expect(r.items.map((i) => i.name)).toEqual(["node-a"]);
     expect(r.needs).toEqual([
-      { ref: "${bw:sub-tokens}", item: "sub-tokens", present: false },
+      { ref: "${bw:portal-github-token}", item: "portal-github-token", present: false },
       { ref: "${bw:node-a}", item: "node-a", present: true },
       { ref: "${bw:node-a#method}", item: "node-a", field: "method", present: false },
     ]);
@@ -332,7 +335,7 @@ describe("portal secrets API", async () => {
 
   it("sets and generates values without ever returning them", async () => {
     const { call, ciphers } = setup();
-    const r = await call("PUT", "/ui/api/secrets/sub-tokens", { generate: { length: 32 } });
+    const r = await call("PUT", "/ui/api/secrets/api-key", { generate: { length: 32 } });
     const text = await r.text();
     expect(JSON.parse(text)).toEqual({ ok: true, created: true, publish: "started" });
     const c = [...ciphers.values()][0] as { login: { password: string } };
@@ -346,15 +349,46 @@ describe("portal secrets API", async () => {
     expect(JSON.stringify(list)).not.toContain(token);
   });
 
-  it("reveals only subscription links, built from sub-tokens", async () => {
+  it("protects items the portal manages", async () => {
     const { call } = setup();
-    await call("PUT", "/ui/api/secrets/sub-tokens", { value: "A".repeat(20) + ",short" });
-    await call("PUT", "/ui/api/secrets/sub-tokens", { field: "phone", value: "B".repeat(20) });
-    const r = (await (await call("GET", "/ui/api/links")).json()) as { links: unknown[] };
-    expect(r.links).toEqual([
-      { label: "default", mihomo: `https://sub.test/${"A".repeat(20)}/mihomo`, singbox: `https://sub.test/${"A".repeat(20)}/singbox` },
-      { label: "phone", mihomo: `https://sub.test/${"B".repeat(20)}/mihomo`, singbox: `https://sub.test/${"B".repeat(20)}/singbox` },
-    ]);
+    for (const name of ["portal-github-token", "portal-selftest", "sub-phone"]) {
+      expect((await call("PUT", `/ui/api/secrets/${name}`, { value: "x" })).status, name).toBe(403);
+      expect((await call("DELETE", `/ui/api/secrets/${name}`)).status, name).toBe(403);
+    }
+  });
+
+  it("creates subscriptions with generated tokens, lists links and matched nodes", async () => {
+    const { call, ciphers } = setup();
+    await call("POST", "/ui/api/nodes", { link: "trojan://pw@hk.example:443#HK" });
+    await call("POST", "/ui/api/nodes", { link: "trojan://pw@jp.example:443#JP" });
+    const created = await call("POST", "/ui/api/subscriptions", { name: "phone", rules: "default", nodes: { names: ["HK"] } });
+    expect(await created.json()).toMatchObject({ ok: true, name: "phone", version: 1, publish: "started" });
+    expect((await call("POST", "/ui/api/subscriptions", { name: "phone" })).status).toBe(409);
+    expect((await call("POST", "/ui/api/subscriptions", { name: "Bad Name" })).status).toBe(400);
+    expect((await call("POST", "/ui/api/subscriptions", { name: "x", rules: "nope" })).status).toBe(422);
+    expect((await call("POST", "/ui/api/subscriptions", { name: "x", nodes: { include: "(" } })).status).toBe(422);
+
+    const list = (await (await call("GET", "/ui/api/subscriptions")).json()) as {
+      rules: string[];
+      nodes: string[];
+      subscriptions: { name: string; matched: string[]; links: { mihomo: string } }[];
+    };
+    expect(list.rules).toEqual(["default"]);
+    expect(list.nodes).toEqual(["HK", "JP"]);
+    expect(list.subscriptions.map((x) => [x.name, x.matched])).toEqual([["phone", ["HK"]]]);
+    const token = list.subscriptions[0]!.links.mihomo.match(/^https:\/\/sub\.test\/([A-Za-z0-9]{32})\/mihomo$/)![1]!;
+
+    // Regenerate: a new token replaces the old one in the vault.
+    await call("POST", "/ui/api/subscriptions/phone/token");
+    const again = (await (await call("GET", "/ui/api/subscriptions")).json()) as { subscriptions: { links: { mihomo: string } }[] };
+    expect(again.subscriptions[0]!.links.mihomo).not.toContain(token);
+
+    // Edit, conflict, then delete: the file goes to history, the token item to the trash.
+    expect(await (await call("PUT", "/ui/api/subscriptions/phone", { rules: "default", nodes: { include: "JP" }, baseVersion: 1 })).json()).toMatchObject({ version: 2 });
+    expect((await call("PUT", "/ui/api/subscriptions/phone", { rules: "default", baseVersion: 1 })).status).toBe(409);
+    expect((await call("DELETE", "/ui/api/subscriptions/phone")).status).toBe(200);
+    expect(((await (await call("GET", "/ui/api/subscriptions")).json()) as { subscriptions: unknown[] }).subscriptions).toEqual([]);
+    for (const c of [...ciphers.values()].filter((c) => !c.deletedDate)) expect(await decryptString(c.name as string, userKey)).not.toBe("sub-phone");
   });
 
   it("validates input, requires the X-Portal header, deletes to trash", async () => {
@@ -403,7 +437,7 @@ describe("portal secrets API", async () => {
 
   it("starts the publish workflow after each change and reports runs", async () => {
     const { call, dispatches, env } = setup();
-    const r = (await (await call("PUT", "/ui/api/secrets/sub-tokens", { generate: { length: 32 } })).json()) as { publish: string };
+    const r = (await (await call("PUT", "/ui/api/secrets/api-key", { generate: { length: 32 } })).json()) as { publish: string };
     expect(r.publish).toBe("started");
     await call("POST", "/ui/api/nodes", { link: "trojan://pw@a.example:443#A" });
     await call("DELETE", "/ui/api/secrets/node-a");

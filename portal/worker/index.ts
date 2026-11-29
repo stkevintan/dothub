@@ -9,7 +9,9 @@
  */
 import { AccessError, verifyAccess, type FetchCerts, type Identity } from "./access.js";
 import { GitHub, HttpError, editable, type Fetch } from "./github.js";
-import { publish, secretsApi, type SecretsEnv } from "./secrets.js";
+import { BitwardenError } from "@rustup/bitwarden-sdk";
+import { publish, secretsApi, vaultFrom, type SecretsEnv } from "./secrets.js";
+import { subscriptionsApi } from "./subscriptions.js";
 import { ConflictError, FileStore } from "./store.js";
 import { validateSpace, type Validator } from "./validate.js";
 
@@ -150,11 +152,21 @@ export async function handle(req: Request, env: Env, deps: Deps = defaultDeps): 
   if (url.pathname.startsWith("/ui/api/")) {
     const route = url.pathname.slice("/ui/api".length);
     const gh = env.GITHUB_TOKEN ? new GitHub(env.GITHUB_TOKEN, deps.fetch) : undefined;
-    const read = async (space: string, path: string) => (await new FileStore(env.DB).get(space, path))?.content;
-    if (route === "/links" || route === "/nodes" || route === "/publish" || route === "/secrets" || route.startsWith("/secrets/")) {
+    const list = (space: string) => new FileStore(env.DB).list(space);
+    if (route === "/subscriptions" || route.startsWith("/subscriptions/")) {
+      if (req.method !== "GET" && req.headers.get("x-portal") !== "1") return json({ error: "missing X-Portal header" }, 403);
+      const vault = vaultFrom(env, deps.fetch);
+      if (!vault) return json({ error: "vault is not configured (run the deploy to bootstrap it)" }, 503);
+      try {
+        return await subscriptionsApi(req, route, env, new FileStore(env.DB), vault, gh, who.email);
+      } catch (e) {
+        return json({ error: e instanceof BitwardenError ? e.message : "internal error" }, 502);
+      }
+    }
+    if (route === "/nodes" || route === "/publish" || route === "/secrets" || route.startsWith("/secrets/")) {
       // Mutations need a header a cross-site form cannot send.
       if (req.method !== "GET" && req.headers.get("x-portal") !== "1") return json({ error: "missing X-Portal header" }, 403);
-      return secretsApi(req, route, env, deps.fetch, gh, read);
+      return secretsApi(req, route, env, deps.fetch, gh, list);
     }
     if (req.method !== "GET" && req.headers.get("x-portal") !== "1") return json({ error: "missing X-Portal header" }, 403);
     const t1 = Date.now();

@@ -52,7 +52,9 @@ export interface SecretItem {
   name: string;
   hasPassword: boolean;
   fieldNames: string[];
-  updated?: string;
+  revisionDate?: string;
+  /** Managed by the portal/CI: shown but not editable here. */
+  protected?: boolean;
 }
 
 export interface Need {
@@ -60,12 +62,6 @@ export interface Need {
   item: string;
   field?: string;
   present: boolean;
-}
-
-export interface Link {
-  label: string;
-  mihomo: string;
-  singbox: string;
 }
 
 async function send<T>(method: string, path: string, body?: unknown): Promise<T> {
@@ -85,7 +81,6 @@ export const secretsApi = {
   set: (name: string, body: { field?: string; value?: string; generate?: { length: number } }) =>
     send<{ ok: true; created: boolean }>("PUT", `/secrets/${encodeURIComponent(name)}`, body),
   remove: (name: string) => send<{ ok: true }>("DELETE", `/secrets/${encodeURIComponent(name)}`),
-  links: () => get<{ links: Link[] }>("/links"),
 };
 
 export interface NodeSummary {
@@ -115,4 +110,30 @@ export interface Run {
 export const publishApi = {
   runs: () => get<{ runs: Run[] }>("/publish"),
   start: () => send<{ ok: true }>("POST", "/publish"),
+};
+
+export interface SubSelection {
+  names?: string[];
+  include?: string;
+  exclude?: string;
+}
+
+export interface SubscriptionView {
+  name: string;
+  version: number;
+  rules: string;
+  nodes?: SubSelection;
+  matched: string[];
+  unknown: string[];
+  links?: { mihomo: string; singbox: string };
+  error?: string;
+}
+
+export const subsApi = {
+  list: () => get<{ rules: string[]; nodes: string[]; subscriptions: SubscriptionView[] }>("/subscriptions"),
+  create: (name: string, rules: string, nodes?: SubSelection) => send<{ ok: true; publish: string }>("POST", "/subscriptions", { name, rules, nodes }),
+  update: (name: string, rules: string, nodes: SubSelection | undefined, baseVersion: number) =>
+    send<{ ok: true; publish: string }>("PUT", `/subscriptions/${encodeURIComponent(name)}`, { rules, nodes, baseVersion }),
+  regenerate: (name: string) => send<{ ok: true }>("POST", `/subscriptions/${encodeURIComponent(name)}/token`),
+  remove: (name: string) => send<{ ok: true }>("DELETE", `/subscriptions/${encodeURIComponent(name)}`),
 };

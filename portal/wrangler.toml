@@ -28,12 +28,12 @@ ACCESS_AUD = "a52043f69ae6eb5df44545c83cc23cbd9f932f6028cbf3670b8b7ff48ca2c56f"
 # Comma-separated emails allowed in (also enforced by the Access policy).
 ALLOWED_EMAILS = "stkevintan@hotmail.com"
 # Config spaces stored in D1 (design section 13).
-SPACES = '[{"name":"proxy","paths":["config/","base/"],"validate":"proxy","publish":true}]'
+SPACES = '[{"name":"proxy","paths":["rules/","base/","subscriptions/","config/"],"validate":"proxy","publish":true}]'
 
 # Warden bot vault managed from the Secrets page (design §12).
 BW_SERVER = "https://vault.divcat.net"
 BW_DEVICE_ID = "33cfa640-bc3c-4420-9076-c699ea888bf0"
-SECRET_REFS = '{"space":"proxy","files":["config/rules.yaml","config/nodes.yaml"],"always":["sub-tokens","portal-github-token"]}'
+SECRET_REFS = '{"space":"proxy","prefixes":["rules/","config/"],"always":["portal-github-token"]}'
 SUB_BASE_URL = "https://sub.divcat.net"
 NODE_PREFIX = "node-"
 # Changes made in the Secrets page start this workflow (render, check with real clients, publish).

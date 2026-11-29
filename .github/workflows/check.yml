@@ -22,5 +22,5 @@ jobs:
       - run: npm test
       - run: npm run build:portal
       # Render with fake secrets and validate with the real clients. No vault access.
-      - run: npm run -s render -- --out out --fake
-      - run: scripts/verify.sh out
+      - run: npx tsx src/cli.ts check --out out
+      - run: for d in out/*/; do scripts/verify.sh "$d"; done

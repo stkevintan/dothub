@@ -1,20 +1,20 @@
 /**
- * Serves pre-rendered subscriptions from KV. It never sees the vault: CI renders the
- * configs (with secrets) and writes them to KV under the keys "mihomo" and "singbox".
+ * Serves pre-rendered subscriptions from KV (design section 14). It never sees the vault or
+ * a plain token: CI writes, per subscription,
+ *   t:<sha256(token)>     -> subscription name
+ *   s:<name>:mihomo       -> rendered mihomo YAML
+ *   s:<name>:singbox      -> rendered sing-box JSON
  *
  *   GET /<token>/mihomo    (alias: /<token>/clash)
  *   GET /<token>/singbox
  *
- * SUB_TOKENS is a Worker secret, set by CI from the bot-vault item "sub-tokens":
- * comma-separated tokens, one per device/person, so a leaked link can be revoked by removing its token. Anything else answers 404.
+ * The token alone selects the subscription. Anything else answers 404.
+ * /ui and /ui/* go to the config portal (service binding).
  */
 export interface Env {
   SUBS: KVNamespace;
   /** Service binding to cfg-portal, which serves /ui (see portal/). */
   PORTAL?: Fetcher;
-  SUB_TOKENS: string;
-  /** Profile name shown in clients. */
-  PROFILE_NAME?: string;
 }
 
 const FORMATS: Record<string, { key: string; type: string; ext: string }> = {
@@ -25,28 +25,9 @@ const FORMATS: Record<string, { key: string; type: string; ext: string }> = {
 
 const notFound = () => new Response("not found", { status: 404 });
 
-/** Constant-time comparison so response timing doesn't leak token prefixes. */
-async function same(a: string, b: string): Promise<boolean> {
-  const enc = new TextEncoder();
-  const [ha, hb] = await Promise.all([
-    crypto.subtle.digest("SHA-256", enc.encode(a)),
-    crypto.subtle.digest("SHA-256", enc.encode(b)),
-  ]);
-  const x = new Uint8Array(ha);
-  const y = new Uint8Array(hb);
-  let diff = 0;
-  for (let i = 0; i < x.length; i++) diff |= x[i]! ^ y[i]!;
-  return diff === 0;
-}
-
-export async function tokenOk(token: string, configured: string | undefined): Promise<boolean> {
-  const tokens = (configured ?? "")
-    .split(",")
-    .map((t) => t.trim())
-    .filter((t) => t.length >= 16);
-  let ok = false;
-  for (const t of tokens) if (await same(token, t)) ok = true;
-  return ok;
+export async function tokenHash(token: string): Promise<string> {
+  const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
+  return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
 export default {
@@ -60,12 +41,13 @@ export default {
     if (parts.length !== 2) return notFound();
     const [token, format] = parts as [string, string];
     const f = FORMATS[format];
-    if (!f || !(await tokenOk(token, env.SUB_TOKENS))) return notFound();
+    if (!f || token.length < 16 || token.length > 128) return notFound();
 
-    const body = await env.SUBS.get(f.key);
+    const name = await env.SUBS.get(`t:${await tokenHash(token)}`);
+    if (!name) return notFound();
+    const body = await env.SUBS.get(`s:${name}:${f.key}`);
     if (body === null) return new Response("not rendered yet", { status: 503 });
 
-    const name = env.PROFILE_NAME ?? "sub";
     return new Response(req.method === "HEAD" ? null : body, {
       headers: {
         "content-type": f.type,
