@@ -412,3 +412,61 @@ The deploy workflow gets the config from D1 instead of the checkout:
 ### Decision
 
 Backups go to the `config-backup` branch of this (private) repository.
+
+## 14. Multiple subscriptions (2026-11-29)
+
+### Why
+
+One rule set and one node list produce one subscription. The owner wants several: each picks a
+rule set and a selection of nodes, and gets its own link. Tokens are not a setting: a token is
+generated when a subscription is created.
+
+### Model
+
+| Thing | Where | Example |
+|---|---|---|
+| Rule sets | D1 `rules/<name>.yaml` (was `config/rules.yaml`) | `rules/default.yaml`, `rules/global.yaml` |
+| Base client configs | D1 `base/mihomo.yaml`, `base/singbox.json` (shared) | |
+| Subscriptions | D1 `subscriptions/<name>.yaml` | see below |
+| Subscription tokens | Warden bot vault item `sub-<name>` (password) | generated, 32 letters/digits |
+| Nodes | Warden items `node-*` (unchanged) | |
+
+```yaml
+# subscriptions/phone.yaml
+rules: default          # rules/default.yaml
+nodes:                  # optional; default = all nodes
+  names: [Home, Azure]  # explicit picks
+  include: "HK|JP"      # and/or a regex
+  exclude: "test"
+```
+
+Groups in the rule set (`include: ".*"` etc.) match only the subscription's selected nodes.
+
+### Links and access
+
+`https://sub.divcat.net/<token>/mihomo` (alias `/clash`) and `/<token>/singbox`. The token alone
+selects the subscription. The subscription Worker keeps only `sha256(token) → name` in KV
+(`t:<hash>`) and the rendered configs (`s:<name>:mihomo`, `s:<name>:singbox`); no token is
+stored in plain text on Cloudflare, in D1 or in backups. Regenerating a token (portal) replaces
+the vault item; the next publish replaces the mapping, so the old link stops working.
+
+### Publishing
+
+CI renders every subscription that has a token, checks each with real sing-box and mihomo,
+then publishes the ones that pass (a failing one keeps its previous version and the run is
+marked failed with its name). Mappings for deleted subscriptions or old tokens are removed.
+
+### Portal
+
+- **Subscriptions** list: name, rule set, matched nodes, the two links (copy), Edit,
+  Regenerate token, Delete; **New subscription** form (name, rule set, node checkboxes, optional
+  regex) with a live preview of the matched nodes.
+- API: `GET /ui/api/subscriptions`, `POST /ui/api/subscriptions` (create: writes the D1 file and
+  the vault token), `PUT /ui/api/subscriptions/<name>`, `DELETE …/<name>`,
+  `POST …/<name>/token` (regenerate). Every change starts a publish.
+- The `sub-tokens` item and its "Missing" entry are gone.
+
+### Migration
+
+D1 migration renames `config/rules.yaml` → `rules/default.yaml` (files and history). Existing
+links (`SUB_TOKENS`) stop working; nothing was published with them yet.

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "preact/hooks";
-import { nodesApi, publishApi, secretsApi, type Link, type Need, type NodeSummary, type Run, type SecretItem } from "./api.js";
+import { nodesApi, publishApi, secretsApi, type Need, type NodeSummary, type Run, type SecretItem } from "./api.js";
 
 const ago = (iso: string) => {
   const s = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 1000));
@@ -7,7 +7,7 @@ const ago = (iso: string) => {
 };
 
 /** Latest publish run: CI renders, checks with real sing-box/mihomo, then publishes. */
-function PublishStatus({ bump }: { bump: number }) {
+export function PublishStatus({ bump }: { bump: number }) {
   const [run, setRun] = useState<Run | null>();
   const [error, setError] = useState<string>();
   useEffect(() => {
@@ -167,7 +167,6 @@ export function Secrets() {
   const [adding, setAdding] = useState(false);
   const [bump, setBump] = useState(0);
   const [needs, setNeeds] = useState<Need[]>([]);
-  const [links, setLinks] = useState<Link[]>();
   const [target, setTarget] = useState<Target>();
   const [note, setNote] = useState<string>();
   const [error, setError] = useState<string>();
@@ -217,27 +216,6 @@ export function Secrets() {
       )}
 
       <section>
-        <h2>Subscription links</h2>
-        {links ? (
-          links.length ? (
-            <ul class="links">
-              {links.map((l) => (
-                <li key={l.mihomo}>
-                  <span class="label">{l.label}</span>
-                  <button onClick={() => navigator.clipboard.writeText(l.mihomo).then(() => setNote("Copied mihomo link"))}>Copy mihomo</button>
-                  <button onClick={() => navigator.clipboard.writeText(l.singbox).then(() => setNote("Copied sing-box link"))}>Copy sing-box</button>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p class="hint">No tokens yet: set <code>sub-tokens</code> below (Generate).</p>
-          )
-        ) : (
-          <button onClick={() => secretsApi.links().then((r) => setLinks(r.links), (e) => setError((e as Error).message))}>Show links</button>
-        )}
-      </section>
-
-      <section>
         <h2>
           Nodes <button class="small" onClick={() => setAdding(true)}>+ Add node</button>
         </h2>
@@ -282,19 +260,25 @@ export function Secrets() {
           <p class="hint">Loading…</p>
         ) : (
           <ul class="rows">
-            {items.filter((i) => !i.name.startsWith(prefix)).map((i) => (
+            {items.filter((i) => !i.name.startsWith(prefix) && !i.name.startsWith("sub-")).map((i) => (
               <li key={i.id} class="row">
                 <div class="grow">
                   <code>{i.name}</code>
                   <div class="hint">
                     {[i.hasPassword ? "password" : null, ...i.fieldNames].filter(Boolean).join(" · ") || "empty"}
-                    {i.updated ? ` · ${new Date(i.updated).toLocaleDateString()}` : ""}
+                    {i.revisionDate ? ` · ${new Date(i.revisionDate).toLocaleDateString()}` : ""}
                   </div>
                 </div>
-                <button onClick={() => setTarget({ item: i.name, isNew: false })}>Set</button>
-                <button class="danger" onClick={() => remove(i.name)} aria-label={`Delete ${i.name}`}>
-                  ✕
-                </button>
+                {i.protected ? (
+                  <span class="badge" title="Managed by the portal and CI">managed</span>
+                ) : (
+                  <>
+                    <button onClick={() => setTarget({ item: i.name, isNew: false })}>Set</button>
+                    <button class="danger" onClick={() => remove(i.name)} aria-label={`Delete ${i.name}`}>
+                      ✕
+                    </button>
+                  </>
+                )}
               </li>
             ))}
           </ul>
@@ -320,7 +304,6 @@ export function Secrets() {
           done={(msg) => {
             setTarget(undefined);
             setNote(msg);
-            setLinks(undefined);
             setBump((b) => b + 1);
             load();
           }}

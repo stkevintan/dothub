@@ -2,6 +2,7 @@ import { parse, stringify } from "yaml";
 import { nodesFileSchema, rulesFileSchema, validate, type Config } from "../schema.js";
 import { parseShareLink } from "../links.js";
 import { fakeLookup, resolveSecrets, shapeFakes, type Lookup } from "../secrets.js";
+import { selectNodes, type Selection } from "../subscriptions.js";
 import { renderMihomo } from "./mihomo.js";
 import { renderSingbox } from "./singbox.js";
 
@@ -68,11 +69,13 @@ function load(src: Sources): Config {
 }
 
 /** Parse, validate, fill in secrets and render both client formats. */
-export function render(src: Sources, lookup: Lookup, links: VaultLink[] = []): Rendered {
+export function render(src: Sources, lookup: Lookup, links: VaultLink[] = [], selection?: Selection): Rendered {
   const fake = lookup === fakeLookup;
   const loaded = load(src);
   const fromVault = loaded.vault_nodes ? (fake ? [FAKE_VAULT_NODE] : vaultNodes(loaded.vault_nodes.prefix, links)) : [];
-  const raw = { ...loaded, nodes: [...loaded.nodes, ...fromVault] };
+  const all = [...loaded.nodes, ...fromVault];
+  // With fake secrets the real node names are unknown: keep the placeholder.
+  const raw = { ...loaded, nodes: fake ? all : selectNodes(all, selection).nodes };
   if (!raw.nodes.length && !raw.providers.length)
     throw new NoNodesError(
       loaded.vault_nodes

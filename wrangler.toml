@@ -18,4 +18,3 @@ id = "ebca8d3253f645dabfa988c3f620b9d2"
 [vars]
 PROFILE_NAME = "sub"
 
-# Secret (set by CI from the bot-vault item "sub-tokens"): SUB_TOKENS
