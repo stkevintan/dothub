@@ -1,0 +1,33 @@
+{
+  "log": { "level": "warn", "timestamp": true },
+  "dns": {
+    "servers": [
+      { "type": "https", "tag": "remote", "server": "1.1.1.1", "detour": "Proxy" },
+      { "type": "https", "tag": "local", "server": "223.5.5.5" },
+      { "type": "fakeip", "tag": "fakeip", "inet4_range": "198.18.0.0/15" }
+    ],
+    "rules": [
+      { "rule_set": ["geosite-cn"], "server": "local" },
+      { "query_type": ["A"], "server": "fakeip" }
+    ],
+    "final": "remote",
+    "strategy": "ipv4_only"
+  },
+  "inbounds": [
+    { "type": "tun", "tag": "tun-in", "address": ["172.19.0.1/30"], "auto_route": true, "strict_route": true },
+    { "type": "mixed", "tag": "mixed-in", "listen": "127.0.0.1", "listen_port": 7890 }
+  ],
+  "outbounds": [],
+  "route": {
+    "rules": [
+      { "action": "sniff" },
+      { "protocol": "dns", "action": "hijack-dns" },
+      { "ip_is_private": true, "outbound": "DIRECT" }
+    ],
+    "auto_detect_interface": true,
+    "default_domain_resolver": "local"
+  },
+  "experimental": {
+    "cache_file": { "enabled": true, "store_fakeip": true }
+  }
+}
