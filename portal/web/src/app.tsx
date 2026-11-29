@@ -144,6 +144,35 @@ export function App() {
     setDrafts((d) => new Map(d).set(path, t));
   };
 
+  // New file: optionally a copy of the open one (e.g. a new rule set from rules/default.yaml).
+  const newFile = async () => {
+    if (!space) return;
+    const hint = space === "ssh" ? "keys/servers.keys" : space === "proxy" ? "rules/global.yaml" : "dot_zshrc";
+    const p = prompt(`New file in "${space}" (path)`, hint)?.trim();
+    if (!p) return;
+    if (stored.has(p)) return setError(`${p} already exists`);
+    const copy = file && confirm(`Start as a copy of ${file.path}?`) ? text : space === "ssh" ? "# ssh-ed25519 AAAA… comment\n" : "";
+    try {
+      const r = await api.save(space, p, copy, 0);
+      setNote(`Created ${p} (v${r.version})`);
+      await reload(p);
+      open(p);
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+  const deleteFile = async () => {
+    if (!space || !file || !confirm(`Delete ${file.path}? It stays in History.`)) return;
+    try {
+      await api.remove(space, file.path, file.version);
+      setNote(`Deleted ${file.path}`);
+      setPath(undefined);
+      await reload();
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+
   const files = useMemo(() => [...stored.values()].map((f) => ({ path: f.path, sha: String(f.version), size: f.content.length })), [stored]);
   const tree = useMemo(() => buildTree(files), [files]);
 
@@ -160,6 +189,9 @@ export function App() {
         {loading && <span class="spinner" aria-label="Loading" />}
         {view === "files" && file && (
           <>
+            <button class="bar-btn" onClick={deleteFile} aria-label="Delete file">
+              🗑
+            </button>
             <button class="bar-btn" onClick={() => setSheet("history")}>History</button>
             <button class="bar-btn primary" disabled={!dirty} onClick={() => setSheet("save")}>Save</button>
           </>
@@ -183,7 +215,14 @@ export function App() {
             ))}
           </select>
         )}
+        {view === "files" && (
+          <button class="small new-file" onClick={newFile}>
+            + New file
+          </button>
+        )}
         <Tree nodes={tree} current={path} open={open} dirty={new Set([...drafts].filter(([p, t]) => stored.get(p)?.content !== t).map(([p]) => p))} />
+        {view === "files" && space === "ssh" && <p class="hint">Each keys/&lt;group&gt;.keys is published at {location.origin}/keys/&lt;group&gt;</p>}
+        {view === "files" && space === "dotfiles" && <p class="hint">chezmoi source names (dot_zshrc, private_dot_ssh/config.tmpl). Machines apply them with machine/cfg.</p>}
         <footer class="who">{me ?? ""}</footer>
       </nav>
       <div class="scrim" onClick={() => setDrawer(false)} />

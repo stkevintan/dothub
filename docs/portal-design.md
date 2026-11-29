@@ -470,3 +470,49 @@ marked failed with its name). Mappings for deleted subscriptions or old tokens a
 
 D1 migration renames `config/rules.yaml` → `rules/default.yaml` (files and history). Existing
 links (`SUB_TOKENS`) stop working; nothing was published with them yet.
+
+## 15. Dotfiles and SSH keys (2026-11-29)
+
+### Dotfiles
+
+- **Storage**: a `dotfiles` space in D1 (versions, history, validation by syntax, backups to
+  `config-backup` under `dotfiles/`), edited in the portal like the proxy config. Files use
+  **chezmoi** source names (`dot_zshrc`, `private_dot_ssh/config.tmpl`, `run_once_*.sh`, …).
+- **Applying on machines**: chezmoi does the work (templates per OS/host, permissions, diff,
+  secrets). A small script `cfg` (in this repo, `machine/cfg`) installs once per machine:
+  - `cfg sync`: download the dotfiles space as a tar archive from the portal into chezmoi's
+    source directory, then `chezmoi apply`; `cfg diff`: download and `chezmoi diff` only.
+  - Machine identity: a Cloudflare Access **service token** per machine (Access policy
+    "Service Auth"), sent as `CF-Access-Client-Id/Secret`. The portal accepts service tokens on
+    `GET /ui/api/export/dotfiles` only. Revoke one machine by deleting its service token.
+- **Secrets in dotfiles**: templates read them on the machine from the owner's **personal**
+  Warden (`{{ (rbw "github-token").data.password }}`); the portal, D1 and backups never hold them.
+- Portal: the Files page gets a space switcher (proxy / dotfiles), **New file** and **Delete**.
+
+### SSH keys
+
+- **Private keys** live in the owner's personal Warden as SSH-key items (Warden supports item
+  type 5; Bitwarden apps generate and import them). They never reach the portal, D1 or git.
+- **Public keys** are managed in the portal (D1 `ssh/<group>.keys`, authorized_keys format with
+  comments) and published at `https://sub.divcat.net/keys/<group>` (plain text, like
+  github.com/<user>.keys) for `AuthorizedKeysCommand` or a dotfiles template.
+- **`warden-ssh-agent`** (in the bitwarden-sdk repository, using the SDK; the SDK gains SSH-key
+  item support): an ssh-agent that unlocks the personal vault locally and keeps keys in memory.
+  - **Personal socket**: all SSH keys; optional confirmation per signature on the terminal/desktop;
+    locks after idle time.
+  - **Agent socket**: only keys whose item has custom field `agent = true`; per key a host
+    allow-list (field `agent_hosts`, host-key fingerprints or names), enforced with the
+    `session-bind@openssh.com` extension (OpenSSH ≥ 8.9); optional approval per signature; every
+    signature logged (key, host, time). Closing the socket or removing the field revokes access.
+- **Skill** `warden-ssh` (workspace skill, after the agent exists): how agents use the agent
+  socket (`SSH_AUTH_SOCK`, `ssh-add -L`), allowed hosts, and the rules (never export keys, report
+  refusals instead of retrying around them).
+
+### Milestones
+
+| M | Scope |
+|---|---|
+| D1 | Dotfiles space, New/Delete file in the portal, export endpoint with service tokens, `cfg` script |
+| S1 | Public keys page and `/keys/<group>` |
+| S2 | SDK SSH-key items; `warden-ssh-agent` with personal and agent sockets, host allow-list, log |
+| S3 | `warden-ssh` skill |

@@ -55,6 +55,11 @@ beforeEach(() => {
 });
 
 describe("verifyAccess", () => {
+  it("recognises service tokens (machines) by common_name", async () => {
+    const t = await sign({ aud: [AUD], iss: TEAM, exp: NOW / 1000 + 600, common_name: "abc.access" });
+    expect(await verifyAccess(t, cfg, fetchCerts, NOW)).toEqual({ email: "", service: "abc.access" });
+  });
+
   it("accepts a valid token and caches the certs", async () => {
     expect(await verifyAccess(await sign(claims()), cfg, fetchCerts, NOW)).toEqual({ email: "me@example.com" });
     await verifyAccess(await sign(claims()), cfg, fetchCerts, NOW + 1000);
@@ -205,6 +210,19 @@ describe("portal worker", () => {
     expect((await put(e, "base/singbox.json", "{ nope", 1)).status).toBe(422);
     expect((await put(e, ".zshrc", "alias ll='ls -l'\n", 0, "dotfiles")).status).toBe(200);
     expect((await put(e, "x.yaml", "a: [", 0, "dotfiles")).status).toBe(422);
+  });
+
+  it("lets machines (service tokens) download exports and nothing else", async () => {
+    const e = await seeded();
+    const ex = { ...e, EXPORT_SPACES: "dotfiles" };
+    await put(ex, "dot_zshrc", "alias ll='ls -l'\n", 0, "dotfiles");
+    const machine = await sign({ aud: [AUD], iss: TEAM, exp: NOW / 1000 + 600, common_name: "laptop.access" });
+    const tarRes = await call("/ui/api/export/dotfiles.tar", { env: ex, token: machine });
+    expect(tarRes.status).toBe(200);
+    expect(tarRes.headers.get("content-type")).toBe("application/x-tar");
+    expect(new TextDecoder().decode(await tarRes.arrayBuffer())).toContain("alias ll='ls -l'");
+    expect((await call("/ui/api/export/proxy.tar", { env: ex, token: machine })).status).toBe(404);
+    for (const p of ["/ui/api/files?space=dotfiles", "/ui/api/secrets", "/ui/"]) expect((await call(p, { env: ex, token: machine })).status, p).toBe(403);
   });
 
   it("deletes into history and enforces paths, headers and versions", async () => {

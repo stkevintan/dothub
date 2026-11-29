@@ -8,11 +8,14 @@
  *   GET /<token>/mihomo    (alias: /<token>/clash)
  *   GET /<token>/singbox
  *
- * The token alone selects the subscription. Anything else answers 404.
+ * The token alone selects the subscription. GET /keys/<group> serves public SSH keys.
+ * Anything else answers 404.
  * /ui and /ui/* go to the config portal (service binding).
  */
 export interface Env {
   SUBS: KVNamespace;
+  /** The config store (portal D1); only public keys are read from it (space "ssh"). */
+  DB?: D1Database;
   /** Service binding to cfg-portal, which serves /ui (see portal/). */
   PORTAL?: Fetcher;
 }
@@ -37,6 +40,19 @@ export default {
     if (pathname === "/ui" || pathname.startsWith("/ui/")) return env.PORTAL ? env.PORTAL.fetch(req) : notFound();
 
     if (req.method !== "GET" && req.method !== "HEAD") return new Response("method not allowed", { status: 405 });
+
+    // Public SSH keys, like github.com/<user>.keys: /keys/<group>
+    const keys = pathname.match(/^\/keys\/([a-z0-9][a-z0-9-]{0,39})$/);
+    if (keys && env.DB) {
+      const row = await env.DB.prepare("SELECT content FROM files WHERE space = 'ssh' AND path = ?1").bind(`keys/${keys[1]}.keys`).first<{ content: string }>();
+      if (!row) return notFound();
+      const body = row.content
+        .split("\n")
+        .map((l) => l.trim())
+        .filter((l) => l && !l.startsWith("#"))
+        .join("\n");
+      return new Response(req.method === "HEAD" ? null : body + "\n", { headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "max-age=60" } });
+    }
     const parts = pathname.split("/").filter(Boolean);
     if (parts.length !== 2) return notFound();
     const [token, format] = parts as [string, string];
