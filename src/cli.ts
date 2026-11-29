@@ -4,19 +4,22 @@
  *   tsx src/cli.ts check                         validate config, render with fake secrets
  *   tsx src/cli.ts refs                          list the vault items the config needs
  *   tsx src/cli.ts render --out DIR [--fake]     render; real secrets come as `bw list items` JSON on stdin
+ *   tsx src/cli.ts secret ITEM[#FIELD]           print one vault value (vault JSON on stdin); prints nothing if absent
+ *   tsx src/cli.ts tokens                        print subscription tokens (comma-separated) from vault JSON on stdin
  */
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parse } from "yaml";
-import { render, type Sources } from "./render/index.js";
-import { fakeLookup, listRefs, vaultLookup, type VaultItem } from "./secrets.js";
+import { NoNodesError, render, type Sources } from "./render/index.js";
+import { fakeLookup, listRefs, subTokens, vaultLookup, type VaultItem } from "./secrets.js";
 
 const root = process.cwd();
 const read = (p: string) => readFileSync(join(root, p), "utf8");
 
 function sources(): Sources {
   return {
-    nodesYaml: read("config/nodes.yaml"),
+    // Optional: without it, every bot-vault item named node-* is a node (see render/index.ts).
+    nodesYaml: existsSync(join(root, "config/nodes.yaml")) ? read("config/nodes.yaml") : "",
     rulesYaml: read("config/rules.yaml"),
     mihomoBaseYaml: read("base/mihomo.yaml"),
     singboxBaseJson: read("base/singbox.json"),
@@ -50,10 +53,10 @@ async function main() {
   if (cmd === "render") {
     const dir = arg("--out");
     if (!dir) throw new Error("render needs --out DIR");
-    const lookup = process.argv.includes("--fake")
-      ? fakeLookup
-      : vaultLookup(JSON.parse(await stdin()) as VaultItem[]);
-    const out = render(sources(), lookup);
+    const fake = process.argv.includes("--fake");
+    const items = fake ? [] : (JSON.parse(await stdin()) as VaultItem[]);
+    const links = items.filter((i) => i.login?.password).map((i) => ({ item: i.name, link: i.login!.password! }));
+    const out = render(sources(), fake ? fakeLookup : vaultLookup(items), links);
     for (const w of out.warnings) console.warn("warning: " + w);
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, "mihomo.yaml"), out.mihomo);
@@ -61,11 +64,23 @@ async function main() {
     console.log(`wrote ${dir}/mihomo.yaml and ${dir}/singbox.json`);
     return;
   }
-  console.error("usage: cli.ts check | refs | render --out DIR [--fake]");
+  if (cmd === "secret") {
+    const ref = process.argv[3];
+    if (!ref) throw new Error("secret needs ITEM[#FIELD]");
+    const [item, field] = ref.split("#") as [string, string | undefined];
+    process.stdout.write(vaultLookup(JSON.parse(await stdin()) as VaultItem[])(item, field) ?? "");
+    return;
+  }
+  if (cmd === "tokens") {
+    process.stdout.write(subTokens(JSON.parse(await stdin()) as VaultItem[]).join(","));
+    return;
+  }
+  console.error("usage: cli.ts check | refs | render --out DIR [--fake] | secret ITEM[#FIELD] | tokens");
   process.exit(2);
 }
 
 main().catch((e) => {
   console.error((e as Error).message);
-  process.exit(1);
+  // 3 = nothing to publish (no nodes yet); deploy treats it as a skip, not a failure.
+  process.exit(e instanceof NoNodesError ? 3 : 1);
 });

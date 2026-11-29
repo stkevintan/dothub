@@ -1,0 +1,317 @@
+# Config Portal — PRD and design
+
+Status: **decisions recorded (§11)**, awaiting approval to start M1.
+
+## 1. Background
+
+Personal configuration is being moved into git with secrets kept in Warden (a self-hosted
+Bitwarden-compatible server on Cloudflare):
+
+| What | Where | Secrets |
+|---|---|---|
+| Proxy servers, groups, rules (`config/`, `base/`) | `stkevintan/sub-worker` | `${bw:…}` references, filled by CI from the Warden bot account |
+| Proxy secrets (passwords, tokens) | Warden bot account (§12) | managed from the portal |
+| Dotfiles, shell config | `stkevintan/dotfiles` (chezmoi, planned) | chezmoi `rbw` templates pointing at Warden |
+| SSH keys | Warden (personal account), used by an SSH agent | never in git |
+
+Today these files can only be changed by cloning the repos, using GitHub's web editor, or asking
+an agent. None of these is pleasant on a phone.
+
+## 2. Goals
+
+1. **One place to view and edit** every config file above, from a desktop or a phone browser.
+2. **Sign in with a Microsoft account**; nobody else gets in.
+3. **Syntax highlighting and immediate feedback**: YAML/JSON/shell highlighting, and for proxy
+   config the same validation CI runs, plus a preview of the rendered mihomo and sing-box output.
+4. **Same safety as today**: every change is a git commit, reviewable and revertible; merging to
+   `main` remains the only way to deploy.
+5. **Never expose a secret**: the portal shows and writes only `${bw:…}` references.
+
+### Non-goals (v1)
+
+- Editing secret values: done in the Bitwarden apps against Warden.
+- Managing SSH keys: they stay in Warden and the SSH agent.
+- Real-time collaboration, offline editing, arbitrary repos, creating new repos.
+- Replacing GitHub for code review: the portal opens a PR and links to it.
+
+## 3. Users and use cases
+
+Single owner (you), possibly a second account later. Agents keep using git directly; the portal's
+API can be reused by agents later (see §10).
+
+| # | Use case | Device |
+|---|---|---|
+| U1 | Add a new proxy server from a phone, check it renders, open a PR | phone |
+| U2 | Route a site through a different group (`rules.yaml`) | phone/desktop |
+| U3 | Look at the exact mihomo / sing-box config clients receive (secrets masked) | either |
+| U4 | Edit `.zshrc` or another dotfile, commit | desktop/phone |
+| U5 | See what is pending: open PRs from the portal or agents, their CI status | phone |
+
+## 4. Requirements
+
+### Functional
+
+| ID | Requirement | Priority |
+|---|---|---|
+| F1 | Sign in with a Microsoft account; only allow-listed emails get in | must |
+| F2 | File tree of the configured repos and paths (`sub-worker`: `config/`, `base/`; `dotfiles`: all) | must |
+| F3 | Editor with highlighting for YAML, JSON/JSONC, shell, TOML, plain text; chezmoi `*.tmpl` highlighted by the underlying file type | must |
+| F4 | Proxy config: live validation (schema + cross-references) with errors listed and, where the YAML position is known, marked on the line | must |
+| F5 | Proxy config: live preview of rendered mihomo YAML and sing-box JSON with fake secrets | must |
+| F6 | Secret lint: block saving `config/` files that contain raw-looking secrets (UUIDs, Reality keys, `password:` values not written as `${bw:…}`) | must |
+| F7 | Save: review a diff of every changed file, enter a message, then **commit to a new branch and open a PR** (default) or commit directly to `main` (per-repo setting) | must |
+| F8 | Edit several files and save them as one commit | should |
+| F9 | Conflict detection: refuse to save if the file changed on the base branch since it was opened; offer reload | must |
+| F10 | List open PRs with CI status and a link to GitHub; continue editing a PR's branch | should |
+| F11 | Show which `${bw:…}` items the config needs (`npm run refs`) so they can be added in Warden | should |
+| F12 | Local drafts survive a page reload (browser storage) | could |
+
+### Non-functional
+
+- **Mobile first**: usable at 360 px width; touch selection works; on-screen keyboard does not
+  cover the toolbar; files open in ≤ 2 taps.
+- **Fast**: first load ≤ 300 KB gzipped JS; opening a file ≤ 1 s on 4G.
+- **Free**: runs on Cloudflare free tier (Workers, Access ≤ 50 users) and GitHub free.
+- **Secure**: see §7.
+
+## 5. UX
+
+```
+Phone                                   Desktop
+┌──────────────────────────┐            ┌────────────┬─────────────────────────┬──────────────┐
+│ ☰  config/nodes.yaml  ●  │            │ Files      │ Editor (tabs)           │ Problems /   │
+├──────────────────────────┤            │ sub-worker │                         │ Preview      │
+│                          │            │  config/   │                         │ (mihomo |    │
+│   editor                 │            │  base/     │                         │  sing-box)   │
+│                          │            │ dotfiles   │                         │              │
+├──────────────────────────┤            │  …         │                         │              │
+│ ⚠ 2 problems   Preview   │            ├────────────┴─────────────────────────┴──────────────┤
+│ [ Undo ] [ Find ] [Save] │            │ status: branch main · 1 changed file · ✓ valid      │
+└──────────────────────────┘            └─────────────────────────────────────────────────────┘
+```
+
+- Phone: file tree in a drawer (☰); Problems and Preview as bottom sheets; a fixed toolbar above
+  the keyboard (Undo, Redo, Find, Indent/Outdent — hard to type on phones — and Save).
+- `●` marks unsaved changes. Save opens a full-screen diff (side by side on desktop, unified on
+  phone), a message field and "Open PR" / "Commit to main".
+- After a PR is opened: link to it and its CI status; the edited files stay open on that branch.
+- Dark/light follows the system.
+
+## 6. Architecture
+
+```
+Browser (SPA)                            Cloudflare (sub.divcat.net)                               GitHub
+┌───────────────────────────┐   HTTPS    ┌──────────────────────────────┐  REST   ┌──────────────┐
+│ Preact + CodeMirror 6     │──────────▶ │ Access (Microsoft login)     │         │ sub-worker   │
+│ renderer (shared TS) runs │            │   ↓ signed JWT               │────────▶│ dotfiles     │
+│ validation + preview      │◀────────── │ sub-worker ─/ui→ cfg-portal  │         │ (PRs, CI)    │
+└───────────────────────────┘            │  static assets + /api/*      │         └──────────────┘
+                                         │  secret: GITHUB_TOKEN        │
+                                         └──────────────────────────────┘
+```
+
+### 6.1 Hosting
+
+- **One hostname**: the portal lives at **`https://sub.divcat.net/ui`**, next to the subscription
+  links `https://sub.divcat.net/<token>/…`.
+- Code stays in a **separate Worker `cfg-portal`** (this repo, `portal/`, deployed by the same CI)
+  with no KV binding, so a portal bug cannot read rendered subscriptions.
+- `sub-worker` keeps the custom domain and forwards every request under `/ui` to `cfg-portal`
+  through a **service binding** (a few lines; no network hop, `cfg-portal` has no public route of
+  its own). Tokens are ≥ 16 characters, so `/ui` can never collide with a subscription path.
+- Static assets via Workers Static Assets under `/ui/`; API routes under `/ui/api/*`.
+
+### 6.2 Authentication — Cloudflare Access
+
+- An Access application covers the **path** `sub.divcat.net/ui` (and everything below it); policy:
+  allow the listed emails. Subscription paths stay outside Access, because clients cannot sign in.
+- Identity provider: **Microsoft** (§11.1):
+  **Generic OIDC** against the consumer endpoint
+  (`https://login.microsoftonline.com/consumers/v2.0`) for a personal Microsoft account, with an
+  app registration in the Azure portal (free). (The Entra ID connector would be for work/school
+  accounts; not used.)
+- Defense in depth: the Worker verifies the `Cf-Access-Jwt-Assertion` JWT (signature from the
+  team's `/cdn-cgi/access/certs`, `aud` = the application's tag, expiry) and re-checks the email
+  against `ALLOWED_EMAILS`. Requests without a valid JWT get 403 even if Access were misconfigured.
+- No sessions, passwords or OAuth code of our own.
+
+### 6.3 GitHub access
+
+- A **fine-grained personal access token** limited to `sub-worker` and `dotfiles`, permissions
+  *Contents: read/write*, *Pull requests: read/write*, *Metadata: read*, *Commit statuses / Checks:
+  read*. Stored as Worker secret `GITHUB_TOKEN`; never sent to the browser.
+- Later option: a GitHub App (short-lived installation tokens, no expiry to manage).
+- Commits: author = the signed-in user's name/email from Access; committer = the token owner.
+  The PR body records "via cfg-portal".
+
+### 6.4 API (Worker)
+
+All JSON; all mutating requests require header `X-Portal: 1` (blocks cross-site form posts) and a
+valid Access JWT.
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/ui/api/repos` | configured repos, editable paths, default save mode |
+| GET | `/ui/api/tree?repo&ref` | file list (filtered to editable paths) |
+| GET | `/ui/api/file?repo&path&ref` | content + blob sha |
+| POST | `/ui/api/commit` | `{repo, base, files:[{path, content, sha}], message, mode: "pr" \| "direct"}` → creates one commit via the Git Data API (blobs → tree → commit), then a branch `portal/<date>-<slug>` + PR, or fast-forwards `main`. 409 if any `sha` no longer matches (F9) |
+| GET | `/ui/api/prs?repo` | open PRs with check status |
+
+Server-side checks on `/ui/api/commit`: path is inside an editable path; size ≤ 256 KB per file;
+for `sub-worker` `config/`, the secret lint (F6) runs again on the server.
+
+### 6.5 Validation and preview in the browser
+
+- The existing renderer (`src/schema.ts`, `src/secrets.ts`, `src/render/*`) is shared with the
+  SPA. Needed refactor: remove the Node `Buffer` use in `shapeFakes` (use `btoa`/`Uint8Array`).
+- On each edit (debounced 300 ms) the SPA renders with fake secrets: errors go to Problems; the
+  outputs go to Preview. Zod paths are mapped to YAML line numbers via the `yaml` library's
+  document positions so errors can be marked in the editor.
+- The real check (with secrets, plus `sing-box check` / `mihomo -t`) remains CI's job; the PR shows
+  its status.
+
+### 6.6 Editor
+
+- **CodeMirror 6** rather than Monaco: Monaco does not support mobile browsers officially (touch
+  selection and IME are unreliable); CodeMirror 6 is built for touch and is ~5× smaller.
+- Packages: `@codemirror/lang-yaml`, `lang-json`, `legacy-modes` (shell, TOML), `lint`, `search`,
+  `merge` (diff view).
+- UI framework: **Preact** + Vite (small bundle).
+
+## 7. Security
+
+| Threat | Mitigation |
+|---|---|
+| Someone else reaches the portal | Access in front; Worker re-verifies JWT and email allowlist |
+| A path variant (`/UI`, `//ui`, `/ui%2F…`) slips past the path-scoped Access app | `sub-worker` forwards only exact `/ui` or `/ui/…`; everything else is the subscription handler (404 without a token). `cfg-portal` rejects any request without a valid JWT regardless of path |
+| Portal leaks proxy secrets | It never has them: repos contain only references; the Worker has no vault or KV access |
+| Secret pasted into a config by mistake | Secret lint in the browser and on the server (F6); CI also fails on unknown refs |
+| GitHub token theft | Token only in a Worker secret, scoped to two repos; rotate in GitHub; option to move to a GitHub App |
+| CSRF | Access cookie is SameSite; mutating API requires custom header; JSON-only |
+| Bad config reaches clients | Default save mode is PR; deploy only on merge after CI renders and checks with real clients |
+| Lost history | Every change is a git commit |
+
+## 8. Repository layout (planned)
+
+```
+portal/
+  worker/        # API + JWT verification
+  web/           # Preact SPA, CodeMirror setup
+  wrangler.toml  # cfg-portal: assets, no public route (reached via sub-worker service binding)
+src/             # shared renderer (made browser-safe)
+docs/portal-design.md
+```
+
+## 9. Milestones
+
+| M | Scope | Done when |
+|---|---|---|
+| M1 | Access + Microsoft login, `/ui` forwarding, Worker with JWT check, read-only tree and editor | you can open `sub.divcat.net/ui` on the phone and read `nodes.yaml` |
+| M2 | Live validation + preview for proxy config, secret lint | errors and rendered output update as you type |
+| M3 | Diff, save as PR or direct commit, conflict detection, PR list | U1, U2 work end to end from a phone |
+| M4 | Add the dotfiles repo once the owner has created it | U4 works |
+
+Tests: unit tests for the API (JWT verification with test keys, path filtering, commit building,
+conflict), renderer tests already exist; a Playwright smoke test at phone and desktop sizes.
+
+## 10. Future
+
+- **MCP / agent access**: expose the same API to agents through an Access *service token*, so an
+  agent can read files, validate and open PRs without a GitHub token of its own.
+- GitHub App instead of a PAT.
+- Show which nodes are reachable (health) next to `nodes.yaml`.
+
+## 11. Decisions
+
+1. **Microsoft account**: personal → Access *generic OIDC* identity provider against the consumer
+   endpoint, with an app registration in the Azure portal.
+2. **Save mode**: default **PR**; direct commit to `main` stays available as an explicit choice
+   in the save dialog.
+3. **Dotfiles**: no repo yet; the owner creates it later. The portal reads its repo list from
+   configuration, so M4 is just adding the repo once it exists.
+
+## 12. Secrets managed from the portal, stored in Warden (added 2026-11-29)
+
+### Why
+
+The owner wants the service to manage secrets instead of editing a vault by hand, and keeps
+Warden (the self-hosted Bitwarden-compatible server at `vault.divcat.net`) as the store.
+Azure Key Vault was considered and dropped (owner's choice: one secret store, already running,
+free). Secrets live in the **bot account** `bot@divcat.net`; the owner's personal vault is a
+different account with different keys and is never touched.
+
+### Requirements
+
+| ID | Requirement | Priority |
+|---|---|---|
+| S1 | Config keeps referring to secrets as `${bw:ITEM}` / `${bw:ITEM#FIELD}` | must |
+| S2 | Portal **Secrets** page: list bot-vault items (name, fields, last updated); create an item; set or rotate its password or a custom field; delete (to trash) | must |
+| S3 | Values are **write-only** in the portal: never returned to the browser | must |
+| S4 | "Missing secrets" checklist: every `${bw:…}` the config uses that is absent from the vault, with a one-tap "set" | must |
+| S5 | "Generate" button for tokens (e.g. `sub-tokens`), generated in the Worker so the value is never shown | should |
+| S6 | Items written by the portal are normal Bitwarden items: CI reads them with `bw`, and they open in any Bitwarden app | must |
+
+### How a Worker writes to an end-to-end encrypted vault
+
+Warden never sees plaintext; clients encrypt. So the portal Worker acts as a minimal Bitwarden
+client:
+
+- **Bootstrap (CI, once per bot password change)**: CI already has `BW_EMAIL`/`BW_PASSWORD`. A
+  `portal-bootstrap` step runs the expensive KDF (PBKDF2-SHA256, the account's iterations) off
+  the Worker, then sets two portal Worker secrets:
+  - `BW_LOGIN_HASH`: the master-password hash used by the `password` grant (lets the Worker log
+    in, but cannot decrypt anything);
+  - `BW_USER_KEY`: the account's 64-byte symmetric user key (32 B AES + 32 B HMAC), decrypted
+    from the account's protected key.
+  Free Workers have 10 ms CPU per request; with these two values the Worker never runs the KDF.
+- **Login**: `POST /identity/connect/token` with `grant_type=password` and `BW_LOGIN_HASH`;
+  the access token is cached per isolate until it expires (Warden rate-limits logins to 5/min).
+- **Write**: encrypt name, password and custom fields as Bitwarden *type 2* cipher strings
+  (`2.<iv>|<ct>|<mac>`: AES-256-CBC + HMAC-SHA256 with the user key; WebCrypto, microseconds)
+  and send `POST /api/ciphers` (create) or `PUT /api/ciphers/{id}` (update); delete =
+  `PUT /api/ciphers/{id}/delete` (soft, to trash).
+- **List**: `GET /api/sync?excludeDomains=true`, decrypt **names and field names only** for the
+  list; values are not decrypted except to update an item in place (the update re-sends the
+  whole item).
+- **CI** is unchanged: `bw` reads the same items.
+
+### Portal API additions
+
+`GET /ui/api/secrets` (items: id, name, field names, updated), `PUT /ui/api/secrets/{name}`
+(body `{field?: string, value?: string, generate?: {length}}`; creates the item if missing),
+`DELETE /ui/api/secrets/{name}`. Mutations require `X-Portal: 1`; item and field names
+`^[A-Za-z0-9._-]{1,64}$`; values ≤ 10 KB.
+
+### Security
+
+| Threat | Mitigation |
+|---|---|
+| Portal compromise reads secrets | It can decrypt the **bot** vault (same exposure as CI today); no API route returns values; the personal vault is out of reach (different keys) |
+| `BW_USER_KEY` / `BW_LOGIN_HASH` leak | Worker secrets only, never in git or the browser; changing the bot master password invalidates both, then CI re-bootstraps |
+| Corrupting items | Updates re-encrypt the full item; tests round-trip against `bw`-compatible encryption vectors; Warden keeps deleted items in trash |
+| Warden API drift | Warden is the owner's own project; the client uses only create/update/delete/sync |
+
+### Milestone
+
+**MS — Secrets** (before M2): CI bootstrap step, Worker Bitwarden-lite client (login, cipher
+string encrypt/decrypt, create/update/delete/sync), Secrets page with the missing-secrets
+checklist and "generate". Done when the owner sets the node secrets and `sub-tokens` from a phone
+and the first real deploy publishes both subscription links.
+
+### Nodes as share links (added 2026-11-29)
+
+Whole nodes live in the bot vault, not in git: every item named `node-*` holds one standard
+share link (`ss://`, `trojan://`, `vless://`, `vmess://`, `hysteria2://`, `tuic://`) in its
+password field; `config/nodes.yaml` only says `vault_nodes: { prefix: node- }`. The portal's
+**Add node** parses a pasted link (`src/links.ts`), shows type/server/port, and stores it;
+`GET /ui/api/nodes` lists summaries without credentials. Deploy collects the items, parses them,
+and validates the result with sing-box and mihomo as before. Trade-off: node changes have no git
+history or PR review (Bitwarden keeps password history).
+
+### Publishing (added 2026-11-29)
+
+Every change in the Secrets page (node added or removed, value set or deleted) starts the
+`deploy` workflow on `main` (`workflow_dispatch`; the portal token needs **Actions: read and
+write**). The portal checks format when saving (share links parse, names valid); CI renders and
+checks with real sing-box and mihomo before publishing, so a bad change leaves the live
+subscriptions as they were. The Secrets page shows the latest run and has **Publish now**.

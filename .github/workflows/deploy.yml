@@ -29,30 +29,70 @@ jobs:
       - run: npm ci
       - run: npm test
 
-      - name: Render with secrets from the bot vault
+      - name: Fetch the bot vault
         env:
           BW_SERVER: ${{ vars.BW_SERVER }}
           BW_EMAIL: ${{ secrets.BW_EMAIL }}
           BW_PASSWORD: ${{ secrets.BW_PASSWORD }}
         run: |
-          npm install -g @bitwarden/cli@2026.11.0 >/dev/null
+          # Pinned before 2026.8: newer CLIs run a user-key-id backfill that Warden does not implement (404).
+          npm install -g @bitwarden/cli@2026.7.0 >/dev/null
           bw config server "$BW_SERVER" >/dev/null
           BW_SESSION="$(bw login "$BW_EMAIL" "$BW_PASSWORD" --raw)"
           echo "::add-mask::$BW_SESSION"
           export BW_SESSION
           bw sync >/dev/null
-          bw list items | npm run -s render -- --out out
+          umask 077
+          bw list items > "$RUNNER_TEMP/vault.json"
+          # Portal vault client: derive its login hash and user key here (KDF is too slow
+          # for a Worker), then prove it interoperates with bw before deploying it.
+          npx tsx scripts/portal-bootstrap.ts > "$RUNNER_TEMP/bootstrap.json"
+          npx tsx scripts/bw-selftest.ts < "$RUNNER_TEMP/bootstrap.json"
           bw logout >/dev/null
 
+      # Code goes first and does not depend on the proxy config, so a broken config can
+      # still be fixed from the portal. cfg-portal before sub-worker (service binding).
+      - name: Deploy the Workers (cfg-portal, sub-worker)
+        run: |
+          npm run -s build:portal
+          npx wrangler deploy -c portal/wrangler.toml
+          npx wrangler secret bulk "$RUNNER_TEMP/bootstrap.json" -c portal/wrangler.toml
+          umask 077
+          npm run -s secret portal-github-token < "$RUNNER_TEMP/vault.json" > "$RUNNER_TEMP/gh-token"
+          if [ -s "$RUNNER_TEMP/gh-token" ]; then
+            npx wrangler secret put GITHUB_TOKEN -c portal/wrangler.toml < "$RUNNER_TEMP/gh-token"
+          else
+            echo "::warning::bot vault has no item portal-github-token; the portal cannot read GitHub"
+          fi
+          rm -f "$RUNNER_TEMP/gh-token"
+          npx wrangler deploy
+
+      - name: Render subscriptions
+        id: render
+        run: |
+          umask 077
+          mkdir -p out
+          code=0
+          npm run -s render -- --out out < "$RUNNER_TEMP/vault.json" || code=$?
+          if [ "$code" = 3 ]; then
+            echo "::notice::No nodes in the vault yet; the published subscriptions are left as they are."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          [ "$code" = 0 ] || exit "$code"
+          npm run -s tokens < "$RUNNER_TEMP/vault.json" > out/sub-tokens
+
       - name: Validate rendered configs
+        if: steps.render.outputs.skip != 'true'
         run: scripts/verify.sh out
 
-      - name: Publish to KV and deploy the Worker
+      - name: Publish subscriptions and tokens
+        if: steps.render.outputs.skip != 'true'
         run: |
           npx wrangler kv key put mihomo --path out/mihomo.yaml --binding SUBS --remote
           npx wrangler kv key put singbox --path out/singbox.json --binding SUBS --remote
-          npx wrangler deploy
+          npx wrangler secret put SUB_TOKENS < out/sub-tokens
 
-      - name: Remove rendered secrets
+      - name: Remove secrets
         if: always()
-        run: rm -rf out
+        run: rm -rf out "$RUNNER_TEMP/vault.json" "$RUNNER_TEMP/gh-token" "$RUNNER_TEMP/bootstrap.json"

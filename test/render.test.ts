@@ -136,7 +136,7 @@ describe("render", () => {
     const read = (p: string) => readFileSync(new URL("../" + p, import.meta.url), "utf8");
     const r = render(
       {
-        nodesYaml: read("config/nodes.yaml"),
+        nodesYaml: "",
         rulesYaml: read("config/rules.yaml"),
         mihomoBaseYaml: read("base/mihomo.yaml"),
         singboxBaseJson: read("base/singbox.json"),
@@ -187,5 +187,24 @@ describe("secrets", () => {
     expect(listRefs({ a: "${bw:x}", b: ["${bw:y#f} and ${bw:x}"] })).toEqual(["${bw:x}", "${bw:y#f}"]);
     const dup = vaultLookup([{ name: "x" }, { name: "x" }]);
     expect(() => resolveSecrets("${bw:x}", dup)).toThrow(/2 items named "x"/);
+  });
+});
+
+describe("subTokens", () => {
+  const long = (c: string) => c.repeat(16);
+  it("collects password and custom fields, split on commas, de-duplicated", async () => {
+    const { subTokens } = await import("../src/secrets.js");
+    const items = [
+      { name: "other", login: { password: long("x") } },
+      { name: "sub-tokens", login: { password: `${long("a")}, ${long("b")}` }, fields: [{ name: "phone", value: long("c") }, { name: "dup", value: long("a") }] },
+    ];
+    expect(subTokens(items)).toEqual([long("a"), long("b"), long("c")]);
+  });
+  it("fails when the item is missing, duplicated, empty or has short tokens", async () => {
+    const { subTokens } = await import("../src/secrets.js");
+    expect(() => subTokens([])).toThrow(/exactly one item named "sub-tokens"/);
+    expect(() => subTokens([{ name: "sub-tokens" }, { name: "sub-tokens" }])).toThrow(/found 2/);
+    expect(() => subTokens([{ name: "sub-tokens" }])).toThrow(/has no tokens/);
+    expect(() => subTokens([{ name: "sub-tokens", login: { password: "short" } }])).toThrow(/shorter than 16/);
   });
 });

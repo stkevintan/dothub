@@ -20,6 +20,7 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
+      - run: npm run build:portal
       # Render with fake secrets and validate with the real clients. No vault access.
       - run: npm run -s render -- --out out --fake
       - run: scripts/verify.sh out

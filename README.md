@@ -15,11 +15,19 @@ config/*.yaml + base/*  ──(GitHub Actions: bw → render → verify)──�
   checks them with the real `sing-box check` and `mihomo -t`, writes them to KV and deploys.
 - **The Worker** only serves KV content to holders of a token. It never sees the vault.
 
+## Config portal
+
+`https://sub.divcat.net/ui` is a mobile-friendly editor for this repo (and later the dotfiles repo),
+behind Cloudflare Access with Microsoft login. Code in `portal/` (Worker `cfg-portal`, reached via a
+service binding from `sub-worker`); design in [`docs/portal-design.md`](docs/portal-design.md).
+Its GitHub token comes from the bot-vault item `portal-github-token`; Access settings are the
+`[vars]` in `portal/wrangler.toml`.
+
 ## Files
 
 | Path | What |
 |---|---|
-| `config/nodes.yaml` | Servers (ss, vmess, vless incl. Reality, trojan, hysteria2, tuic) and airport subscriptions (mihomo only) |
+| *(bot vault)* | Servers: items `node-*`, each holding one share link (ss, vmess, vless incl. Reality, trojan, hysteria2, tuic), added from the portal. An optional `config/nodes.yaml` can instead list nodes, airport subscriptions (mihomo only) or another `vault_nodes.prefix` |
 | `config/rules.yaml` | Proxy groups (`select` / `url-test` / `fallback`, members + regex include/exclude), rule sets, rules, final |
 | `base/mihomo.yaml`, `base/singbox.json` | Everything else (DNS, inbounds, TUN, sniffing). Generated sections are merged in |
 | `src/` | Schema, validation, secret resolution, renderers, CLI |
@@ -46,11 +54,12 @@ npm test
 
 ## First-time setup
 
-1. **Bot vault account**: register a separate account on your Warden for automation; add the items `npm run refs` lists.
+1. **Bot vault account**: register a separate account on your Warden for automation; add the items `npm run refs` lists,
+   and an item `sub-tokens` whose password (and any custom field values) are the subscription tokens
+   (≥ 16 chars each, comma-separated allowed; one per device). Each deploy sets them on the Worker as `SUB_TOKENS`.
 2. **Cloudflare** (`npx wrangler login`):
    - `npx wrangler kv namespace create SUBS` → put the id in `wrangler.toml`
    - set the custom domain in `wrangler.toml` `routes`
-   - `npx wrangler secret put SUB_TOKENS` → comma-separated random tokens (≥ 16 chars), one per device
    - create an API token with *Workers Scripts: Edit*, *Workers KV Storage: Edit* and *Workers Routes / Zone: Edit* for the zone
 3. **GitHub** (repository settings → Actions secrets and variables):
    - variable `BW_SERVER` (your Warden URL)
@@ -58,4 +67,4 @@ npm test
 4. Push to `main` (or run the *deploy* workflow). Subscribe clients to
    `https://<domain>/<token>/mihomo` or `https://<domain>/<token>/singbox`.
 
-To revoke a link, remove its token from `SUB_TOKENS`. Secret-only changes (rotated password in the vault) need a manual *deploy* run.
+To revoke a link, remove its token from the `sub-tokens` vault item and run *deploy*. Secret-only changes (rotated password in the vault) need a manual *deploy* run.
