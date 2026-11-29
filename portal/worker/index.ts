@@ -3,21 +3,35 @@
  *
  * It has no public route: sub-worker forwards /ui and /ui/* here through a service
  * binding. Every request, static files included, must carry a valid Cloudflare Access
- * JWT for an allowed email (see access.ts). Files are read-only (M1); secrets in the
- * Warden bot vault can be set and deleted but never read back (secrets.ts).
+ * JWT for an allowed email (see access.ts). Config files live in D1 (store.ts, design
+ * section 13); secrets in the Warden bot vault can be set and deleted but never read back
+ * (secrets.ts).
  */
 import { AccessError, verifyAccess, type FetchCerts, type Identity } from "./access.js";
-import { GitHub, HttpError, editable, type Fetch, type RepoConfig } from "./github.js";
-import { secretsApi, type SecretsEnv } from "./secrets.js";
+import { GitHub, HttpError, editable, type Fetch } from "./github.js";
+import { publish, secretsApi, type SecretsEnv } from "./secrets.js";
+import { ConflictError, FileStore } from "./store.js";
+import { validateSpace, type Validator } from "./validate.js";
 
 export interface Env extends SecretsEnv {
   ASSETS: Fetcher;
+  DB: D1Database;
   ACCESS_TEAM_DOMAIN: string;
   ACCESS_AUD: string;
   ALLOWED_EMAILS: string;
-  /** JSON: RepoConfig[] */
-  REPOS: string;
+  /** JSON: Space[] */
+  SPACES: string;
+  /** Used only to start and watch the publish workflow. */
   GITHUB_TOKEN?: string;
+}
+
+export interface Space {
+  name: string;
+  /** Editable path prefixes ("" = anything). */
+  paths: string[];
+  validate: Validator;
+  /** Start the publish workflow after a change. */
+  publish?: boolean;
 }
 
 /** Injected in tests. */
@@ -46,36 +60,64 @@ const SECURITY_HEADERS: Record<string, string> = {
 const json = (data: unknown, status = 200) =>
   new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json; charset=utf-8", ...SECURITY_HEADERS } });
 
-function repos(env: Env): RepoConfig[] {
+function spaces(env: Env): Space[] {
   try {
-    const list = JSON.parse(env.REPOS || "[]") as RepoConfig[];
-    return list.filter((r) => typeof r.repo === "string" && Array.isArray(r.paths));
+    return (JSON.parse(env.SPACES || "[]") as Space[]).filter((s) => typeof s.name === "string" && Array.isArray(s.paths));
   } catch {
     return [];
   }
 }
 
-async function api(url: URL, env: Env, deps: Deps, who: Identity): Promise<Response> {
+const MAX_FILE = 256 * 1024;
+
+async function api(req: Request, url: URL, env: Env, deps: Deps, who: Identity, gh: GitHub | undefined): Promise<Response> {
   const route = url.pathname.slice("/ui/api".length);
-  const list = repos(env);
-
+  const list = spaces(env);
   if (route === "/me") return json({ email: who.email });
-  if (route === "/repos") return json(list.map((r) => ({ repo: r.repo, paths: r.paths, branch: r.branch ?? "main" })));
+  if (route === "/spaces") return json(list.map(({ name, paths }) => ({ name, paths })));
 
-  const cfg = list.find((r) => r.repo === url.searchParams.get("repo"));
-  if (!cfg) return json({ error: "unknown repo" }, 404);
-  if (!env.GITHUB_TOKEN) return json({ error: "GITHUB_TOKEN is not set" }, 503);
-  const gh = new GitHub(env.GITHUB_TOKEN, deps.fetch);
-  const ref = url.searchParams.get("ref") || cfg.branch || "main";
+  const space = list.find((s) => s.name === url.searchParams.get("space"));
+  if (!space) return json({ error: "unknown space" }, 404);
+  const store = new FileStore(env.DB);
+  const path = url.searchParams.get("path") ?? "";
+  const checkPath = () => editable({ repo: space.name, paths: space.paths }, path);
 
-  if (route === "/tree") {
-    const files = (await gh.tree(cfg.repo, ref)).filter((f) => editable(cfg, f.path));
-    return json({ ref, files });
+  if (route === "/files" && req.method === "GET") return json({ files: await store.list(space.name) });
+
+  if (route === "/files" && (req.method === "PUT" || req.method === "DELETE")) {
+    if (!checkPath()) return json({ error: "path not editable" }, 403);
+    const body = (await req.json().catch(() => null)) as { content?: unknown; baseVersion?: unknown } | null;
+    const base = Number(body?.baseVersion ?? -1);
+    if (!Number.isInteger(base) || base < 0) return json({ error: "baseVersion is required" }, 400);
+    const current = new Map((await store.list(space.name)).map((f) => [f.path, f.content]));
+    if (req.method === "PUT") {
+      if (typeof body?.content !== "string" || body.content.length > MAX_FILE) return json({ error: "content must be a string up to 256 KB" }, 400);
+      current.set(path, body.content);
+    } else current.delete(path);
+    try {
+      validateSpace(space.validate, current, path);
+    } catch (e) {
+      return json({ error: (e as Error).message }, 422);
+    }
+    try {
+      if (req.method === "PUT") {
+        const version = await store.put(space.name, path, body!.content as string, base, who.email);
+        return json({ ok: true, version, publish: space.publish ? await publish(env, gh) : "off" });
+      }
+      await store.delete(space.name, path, base, who.email);
+      return json({ ok: true, publish: space.publish ? await publish(env, gh) : "off" });
+    } catch (e) {
+      if (e instanceof ConflictError) return json({ error: e.message, version: e.current }, 409);
+      throw e;
+    }
   }
-  if (route === "/file") {
-    const path = url.searchParams.get("path") ?? "";
-    if (!editable(cfg, path)) return json({ error: "path not editable" }, 403);
-    return json({ ref, path, ...(await gh.file(cfg.repo, path, ref)) });
+
+  if (route === "/history" && req.method === "GET") {
+    if (!checkPath()) return json({ error: "path not editable" }, 403);
+    const v = url.searchParams.get("version");
+    if (v === null) return json({ versions: await store.history(space.name, path) });
+    const content = await store.version(space.name, path, Number(v));
+    return content === null ? json({ error: "no such version" }, 404) : json({ version: Number(v), content });
   }
   return json({ error: "not found" }, 404);
 }
@@ -84,6 +126,7 @@ export async function handle(req: Request, env: Env, deps: Deps = defaultDeps): 
   const url = new URL(req.url);
   if (url.pathname !== "/ui" && !url.pathname.startsWith("/ui/")) return new Response("not found", { status: 404 });
 
+  const t0 = Date.now();
   let who: Identity;
   try {
     who = await verifyAccess(
@@ -106,19 +149,24 @@ export async function handle(req: Request, env: Env, deps: Deps = defaultDeps): 
 
   if (url.pathname.startsWith("/ui/api/")) {
     const route = url.pathname.slice("/ui/api".length);
+    const gh = env.GITHUB_TOKEN ? new GitHub(env.GITHUB_TOKEN, deps.fetch) : undefined;
+    const read = async (space: string, path: string) => (await new FileStore(env.DB).get(space, path))?.content;
     if (route === "/links" || route === "/nodes" || route === "/publish" || route === "/secrets" || route.startsWith("/secrets/")) {
       // Mutations need a header a cross-site form cannot send.
       if (req.method !== "GET" && req.headers.get("x-portal") !== "1") return json({ error: "missing X-Portal header" }, 403);
-      const gh = env.GITHUB_TOKEN ? new GitHub(env.GITHUB_TOKEN, deps.fetch) : undefined;
-      return secretsApi(req, route, env, deps.fetch, gh);
+      return secretsApi(req, route, env, deps.fetch, gh, read);
     }
-    if (req.method !== "GET") return json({ error: "method not allowed" }, 405);
+    if (req.method !== "GET" && req.headers.get("x-portal") !== "1") return json({ error: "missing X-Portal header" }, 403);
+    const t1 = Date.now();
+    let res: Response;
     try {
-      return await api(url, env, deps, who);
+      res = await api(req, url, env, deps, who, gh);
     } catch (e) {
-      if (e instanceof HttpError) return json({ error: e.message }, e.status);
-      return json({ error: "internal error" }, 500);
+      res = e instanceof HttpError ? json({ error: e.message }, e.status) : json({ error: "internal error" }, 500);
     }
+    // Where the time goes (visible in the browser's network panel).
+    res.headers.set("server-timing", `access;dur=${t1 - t0}, api;dur=${Date.now() - t1}`);
+    return res;
   }
 
   // Static SPA. /ui -> /ui/ so relative asset URLs resolve.

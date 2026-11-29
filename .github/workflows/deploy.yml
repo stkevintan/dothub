@@ -52,6 +52,11 @@ jobs:
 
       # Code goes first and does not depend on the proxy config, so a broken config can
       # still be fixed from the portal. cfg-portal before sub-worker (service binding).
+      - name: Config store (D1) migrations and first-run seed
+        run: |
+          npx wrangler d1 migrations apply cfg-portal --remote -c portal/wrangler.toml
+          npx tsx scripts/d1-config.ts push --space proxy --dir defaults --if-empty --by seed
+
       - name: Deploy the Workers (cfg-portal, sub-worker)
         run: |
           npm run -s build:portal
@@ -72,6 +77,9 @@ jobs:
         run: |
           umask 077
           mkdir -p out
+          # The config lives in D1 (design section 13); render from a fresh copy of it.
+          npx tsx scripts/d1-config.ts pull --space proxy --dir "$RUNNER_TEMP/config"
+          export CONFIG_ROOT="$RUNNER_TEMP/config"
           code=0
           npm run -s render -- --out out < "$RUNNER_TEMP/vault.json" || code=$?
           if [ "$code" = 3 ]; then

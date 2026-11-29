@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from "preact/hooks";
-import { api, type FileContent, type FileEntry, type Repo } from "./api.js";
+import { api, type Space, type StoredFile } from "./api.js";
 import { Editor } from "./editor.js";
 import { Secrets } from "./secrets.js";
+import { HistorySheet, SaveSheet } from "./sheets.js";
 
 const LAST = "cfg-portal:last";
 
@@ -12,7 +13,7 @@ interface TreeNode {
 }
 
 /** Turn flat paths into a sorted folder tree (folders first). */
-export function buildTree(files: FileEntry[]): TreeNode[] {
+export function buildTree(files: { path: string }[]): TreeNode[] {
   const root: TreeNode = { name: "", path: "", children: [] };
   for (const f of files) {
     const parts = f.path.split("/");
@@ -39,7 +40,7 @@ export function buildTree(files: FileEntry[]): TreeNode[] {
   return root.children!;
 }
 
-function Tree({ nodes, current, open }: { nodes: TreeNode[]; current?: string; open: (path: string) => void }) {
+function Tree({ nodes, current, open, dirty }: { nodes: TreeNode[]; current?: string; open: (path: string) => void; dirty: Set<string> }) {
   return (
     <ul class="tree">
       {nodes.map((n) =>
@@ -47,13 +48,14 @@ function Tree({ nodes, current, open }: { nodes: TreeNode[]; current?: string; o
           <li key={n.path}>
             <details open>
               <summary>{n.name}/</summary>
-              <Tree nodes={n.children} current={current} open={open} />
+              <Tree nodes={n.children} current={current} open={open} dirty={dirty} />
             </details>
           </li>
         ) : (
           <li key={n.path}>
             <button class={n.path === current ? "file current" : "file"} onClick={() => open(n.path)}>
               {n.name}
+              {dirty.has(n.path) ? " ●" : ""}
             </button>
           </li>
         ),
@@ -64,58 +66,81 @@ function Tree({ nodes, current, open }: { nodes: TreeNode[]; current?: string; o
 
 export function App() {
   const [me, setMe] = useState<string>();
-  const [repos, setRepos] = useState<Repo[]>([]);
-  const [repo, setRepo] = useState<string>();
-  const [files, setFiles] = useState<FileEntry[]>([]);
-  const [file, setFile] = useState<FileContent>();
+  const [spaces, setSpaces] = useState<Space[]>([]);
+  const [space, setSpace] = useState<string>();
+  // All files of the space, loaded in one request: switching files is local.
+  const [stored, setStored] = useState<Map<string, StoredFile>>(new Map());
+  // Unsaved editor text per path.
+  const [drafts, setDrafts] = useState<Map<string, string>>(new Map());
+  const [path, setPath] = useState<string>();
+  const [docKey, setDocKey] = useState("");
+  const [sheet, setSheet] = useState<"save" | "history">();
   const [drawer, setDrawer] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string>();
+  const [note, setNote] = useState<string>();
   const [view, setView] = useState<"files" | "secrets">(location.hash === "#secrets" ? "secrets" : "files");
   const show = (v: "files" | "secrets") => {
     setView(v);
     history.replaceState(null, "", v === "secrets" ? "#secrets" : "#");
     setDrawer(false);
   };
-
   const fail = (e: unknown) => setError((e as Error).message);
 
   useEffect(() => {
     api.me().then((m) => setMe(m.email), fail);
-    api.repos().then((rs) => {
-      setRepos(rs);
-      const last = JSON.parse(localStorage.getItem(LAST) ?? "null") as { repo: string; path: string } | null;
-      const start = rs.find((r) => r.repo === last?.repo) ?? rs[0];
-      if (start) setRepo(start.repo);
-      if (!last?.path || start?.repo !== last.repo) setDrawer(true);
+    api.spaces().then((ss) => {
+      setSpaces(ss);
+      const last = JSON.parse(localStorage.getItem(LAST) ?? "null") as { space: string; path: string } | null;
+      const start = ss.find((x) => x.name === last?.space) ?? ss[0];
+      if (start) setSpace(start.name);
+      if (!last?.path || start?.name !== last.space) setDrawer(true);
     }, fail);
   }, []);
 
-  useEffect(() => {
-    if (!repo) return;
-    setFiles([]);
-    api.tree(repo).then((t) => {
-      setFiles(t.files);
-      const last = JSON.parse(localStorage.getItem(LAST) ?? "null") as { repo: string; path: string } | null;
-      if (last?.repo === repo && t.files.some((f) => f.path === last.path)) open(last.path);
-    }, fail);
-  }, [repo]);
-
-  const open = (path: string) => {
-    if (!repo) return;
+  const reload = (keepPath?: string) => {
+    if (!space) return;
     setLoading(true);
-    setError(undefined);
-    api
-      .file(repo, path)
-      .then((f) => {
-        setFile(f);
-        setView("files");
-        setDrawer(false);
-        localStorage.setItem(LAST, JSON.stringify({ repo, path }));
+    return api
+      .files(space)
+      .then((r) => {
+        const map = new Map(r.files.map((f) => [f.path, f]));
+        setStored(map);
+        const last = JSON.parse(localStorage.getItem(LAST) ?? "null") as { space: string; path: string } | null;
+        const p = keepPath ?? (last?.space === space ? last.path : undefined);
+        if (p && map.has(p)) {
+          setPath(p);
+          setDocKey(`${p}@${map.get(p)!.version}@${Date.now()}`);
+        }
       }, fail)
       .finally(() => setLoading(false));
   };
+  useEffect(() => {
+    setStored(new Map());
+    setDrafts(new Map());
+    setPath(undefined);
+    reload();
+  }, [space]);
 
+  const file = path ? stored.get(path) : undefined;
+  const text = path ? (drafts.get(path) ?? file?.content ?? "") : "";
+  const dirty = !!file && drafts.has(file.path) && drafts.get(file.path) !== file.content;
+
+  const open = (p: string) => {
+    if (!stored.has(p)) return;
+    setError(undefined);
+    setPath(p);
+    setDocKey(`${p}@${stored.get(p)!.version}@${Date.now()}`);
+    setView("files");
+    setDrawer(false);
+    localStorage.setItem(LAST, JSON.stringify({ space, path: p }));
+  };
+  const edit = (t: string) => {
+    if (!path) return;
+    setDrafts((d) => new Map(d).set(path, t));
+  };
+
+  const files = useMemo(() => [...stored.values()].map((f) => ({ path: f.path, sha: String(f.version), size: f.content.length })), [stored]);
   const tree = useMemo(() => buildTree(files), [files]);
 
   return (
@@ -124,8 +149,17 @@ export function App() {
         <button class="icon" aria-label="Files" onClick={() => setDrawer(!drawer)}>
           ☰
         </button>
-        <span class="title">{view === "secrets" ? "Secrets" : file ? file.path : "Config Portal"}</span>
+        <span class="title">
+          {view === "secrets" ? "Secrets" : file ? file.path : "Config Portal"}
+          {view === "files" && dirty ? " ●" : ""}
+        </span>
         {loading && <span class="spinner" aria-label="Loading" />}
+        {view === "files" && file && (
+          <>
+            <button class="bar-btn" onClick={() => setSheet("history")}>History</button>
+            <button class="bar-btn primary" disabled={!dirty} onClick={() => setSheet("save")}>Save</button>
+          </>
+        )}
       </header>
 
       <nav class="side" aria-label="Files">
@@ -133,14 +167,16 @@ export function App() {
           <button role="tab" aria-selected={view === "files"} class={view === "files" ? "tab on" : "tab"} onClick={() => show("files")}>Files</button>
           <button role="tab" aria-selected={view === "secrets"} class={view === "secrets" ? "tab on" : "tab"} onClick={() => show("secrets")}>Secrets</button>
         </div>
-        <select value={repo} onChange={(e) => setRepo((e.target as HTMLSelectElement).value)}>
-          {repos.map((r) => (
-            <option key={r.repo} value={r.repo}>
-              {r.repo}
-            </option>
-          ))}
-        </select>
-        <Tree nodes={tree} current={file?.path} open={open} />
+        {spaces.length > 1 && (
+          <select value={space} onChange={(e) => setSpace((e.target as HTMLSelectElement).value)}>
+            {spaces.map((x) => (
+              <option key={x.name} value={x.name}>
+                {x.name}
+              </option>
+            ))}
+          </select>
+        )}
+        <Tree nodes={tree} current={path} open={open} dirty={new Set([...drafts].filter(([p, t]) => stored.get(p)?.content !== t).map(([p]) => p))} />
         <footer class="who">{me ?? ""}</footer>
       </nav>
       <div class="scrim" onClick={() => setDrawer(false)} />
@@ -151,18 +187,60 @@ export function App() {
             {error} <button onClick={() => setError(undefined)}>×</button>
           </div>
         )}
+        {note && (
+          <div class="note" role="status">
+            {note} <button onClick={() => setNote(undefined)}>×</button>
+          </div>
+        )}
         {view === "secrets" ? (
           <Secrets />
         ) : file ? (
-          <Editor path={file.path} content={file.content} readOnly />
+          <Editor path={file.path} content={text} docKey={docKey} onChange={edit} />
         ) : (
           <p class="empty">Choose a file.</p>
         )}
       </main>
 
       <footer class="status">
-        {view === "secrets" ? "bot vault · values are write-only" : file ? `${repo} · ${file.ref} · read-only` : repo ?? ""}
+        {view === "secrets"
+          ? "bot vault · values are write-only"
+          : file
+            ? `${space} · v${file.version} · ${new Date(file.updated_at).toLocaleString()} · ${file.updated_by}${dirty ? " · unsaved" : ""}`
+            : (space ?? "")}
       </footer>
+
+      {sheet === "save" && file && space && (
+        <SaveSheet
+          space={space}
+          file={file}
+          text={text}
+          close={() => setSheet(undefined)}
+          saved={(version, publish) => {
+            setSheet(undefined);
+            setStored((m) => new Map(m).set(file.path, { ...file, content: text, version, updated_at: new Date().toISOString(), updated_by: me ?? "" }));
+            setDrafts((d) => {
+              const n = new Map(d);
+              n.delete(file.path);
+              return n;
+            });
+            setNote(`Saved v${version}${publish === "started" ? " · publishing (see Secrets → status)" : ""}`);
+          }}
+        />
+      )}
+      {sheet === "history" && file && space && (
+        <HistorySheet
+          space={space}
+          path={file.path}
+          current={text}
+          close={() => setSheet(undefined)}
+          load={(content, v) => {
+            setSheet(undefined);
+            setDrafts((d) => new Map(d).set(file.path, content));
+            setDocKey(`${file.path}@restore${v}@${Date.now()}`);
+            setNote(`Loaded v${v} into the editor; review and Save to make it current`);
+          }}
+        />
+      )}
     </div>
   );
 }

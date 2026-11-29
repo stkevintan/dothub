@@ -1,4 +1,4 @@
-/** Minimal read-only GitHub client for the portal (M1). */
+/** Minimal GitHub client for the portal: start and watch the publish workflow. */
 export interface RepoConfig {
   /** owner/name */
   repo: string;
@@ -64,21 +64,6 @@ export class GitHub {
     return r.workflow_runs.map(({ id, status, conclusion, event, created_at, updated_at, html_url }) => ({ id, status, conclusion, event, created_at, updated_at, html_url }));
   }
 
-  async tree(repo: string, ref: string): Promise<{ path: string; sha: string; size: number }[]> {
-    const t = await this.get<{ tree: { path: string; type: string; sha: string; size?: number }[]; truncated: boolean }>(
-      `/repos/${repo}/git/trees/${encodeURIComponent(ref)}?recursive=1`,
-    );
-    return t.tree.filter((e) => e.type === "blob").map((e) => ({ path: e.path, sha: e.sha, size: e.size ?? 0 }));
-  }
-
-  async file(repo: string, path: string, ref: string): Promise<{ content: string; sha: string }> {
-    const f = await this.get<{ type: string; content?: string; encoding?: string; sha: string }>(
-      `/repos/${repo}/contents/${path.split("/").map(encodeURIComponent).join("/")}?ref=${encodeURIComponent(ref)}`,
-    );
-    if (f.type !== "file" || f.encoding !== "base64" || f.content === undefined) throw new HttpError(400, "not a text file");
-    const bytes = Uint8Array.from(atob(f.content.replace(/\n/g, "")), (c) => c.charCodeAt(0));
-    return { content: new TextDecoder("utf-8", { fatal: false }).decode(bytes), sha: f.sha };
-  }
 }
 
 /** True when `path` is a normal relative path inside one of the editable prefixes. */

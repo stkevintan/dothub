@@ -1,7 +1,9 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { resetCertCache, verifyAccess } from "../portal/worker/access.js";
 import { editable } from "../portal/worker/github.js";
+import { readFileSync } from "node:fs";
 import { handle, type Env } from "../portal/worker/index.js";
+import { memoryD1 } from "./d1.js";
 import subWorker from "../worker/index.js";
 
 const TEAM = "https://team.cloudflareaccess.com";
@@ -95,46 +97,55 @@ describe("editable", () => {
 });
 
 describe("portal worker", () => {
-  const gh: string[] = [];
-  const fakeGitHub = async (input: RequestInfo | URL) => {
+  const RULES = readFileSync(new URL("../defaults/config/rules.yaml", import.meta.url), "utf8");
+  const MIHOMO = readFileSync(new URL("../defaults/base/mihomo.yaml", import.meta.url), "utf8");
+  const SINGBOX = readFileSync(new URL("../defaults/base/singbox.json", import.meta.url), "utf8");
+  const dispatches: string[] = [];
+  const fakeGitHub = async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
-    gh.push(url);
-    if (url.includes("/git/trees/"))
-      return Response.json({
-        truncated: false,
-        tree: [
-          { path: "config", type: "tree", sha: "t" },
-          { path: "config/nodes.yaml", type: "blob", sha: "s1", size: 10 },
-          { path: "src/cli.ts", type: "blob", sha: "s2", size: 10 },
-        ],
-      });
-    if (url.includes("/contents/config/nodes.yaml"))
-      return Response.json({ type: "file", encoding: "base64", content: Buffer.from("nodes: []\n").toString("base64"), sha: "s1" });
+    if (url.endsWith("/dispatches") && init?.method === "POST") {
+      dispatches.push(url);
+      return new Response(null, { status: 204 });
+    }
     return new Response("{}", { status: 404 });
   };
   const env = (over: Partial<Env> = {}): Env => ({
     ASSETS: { fetch: async () => new Response("<html>", { headers: { "content-type": "text/html" } }) } as unknown as Fetcher,
+    DB: memoryD1(),
     ACCESS_TEAM_DOMAIN: TEAM,
     ACCESS_AUD: AUD,
     ALLOWED_EMAILS: "me@example.com",
-    REPOS: JSON.stringify([{ repo: "o/r", paths: ["config/"] }]),
+    SPACES: JSON.stringify([
+      { name: "proxy", paths: ["config/", "base/"], validate: "proxy", publish: true },
+      { name: "dotfiles", paths: [""], validate: "syntax" },
+    ]),
     GITHUB_TOKEN: "ghp_test",
+    PUBLISH: JSON.stringify({ repo: "o/r", workflow: "deploy.yml", ref: "main" }),
     ...over,
   });
-  const call = async (path: string, opts: { token?: string | null; env?: Env; method?: string } = {}) => {
+  const call = async (path: string, opts: { token?: string | null; env?: Env; method?: string; body?: unknown; portal?: boolean } = {}) => {
     const token = opts.token === undefined ? await sign(claims()) : opts.token;
     const headers: Record<string, string> = token ? { "cf-access-jwt-assertion": token } : {};
-    return handle(new Request("https://sub.test" + path, { method: opts.method ?? "GET", headers }), opts.env ?? env(), {
-      fetchCerts,
-      fetch: fakeGitHub as typeof fetch,
-      now: NOW,
-    });
+    if (opts.portal !== false && opts.method && opts.method !== "GET") headers["x-portal"] = "1";
+    if (opts.body !== undefined) headers["content-type"] = "application/json";
+    return handle(
+      new Request("https://sub.test" + path, { method: opts.method ?? "GET", headers, body: opts.body === undefined ? undefined : JSON.stringify(opts.body) }),
+      opts.env ?? env(),
+      { fetchCerts, fetch: fakeGitHub as typeof fetch, now: NOW },
+    );
+  };
+  const put = (e: Env, path: string, content: string, baseVersion: number, space = "proxy") =>
+    call(`/ui/api/files?space=${space}&path=${encodeURIComponent(path)}`, { env: e, method: "PUT", body: { content, baseVersion } });
+  const seeded = async () => {
+    const e = env();
+    // The proxy space is validated as a whole, so seed the base files before rules.yaml.
+    await e.DB.prepare("INSERT INTO files VALUES ('proxy','base/mihomo.yaml',?1,1,'t','seed'), ('proxy','base/singbox.json',?2,1,'t','seed')").bind(MIHOMO, SINGBOX).run();
+    expect((await put(e, "config/rules.yaml", RULES, 0)).status).toBe(200);
+    return e;
   };
 
   it("rejects requests without a valid JWT, static files included", async () => {
-    for (const p of ["/ui/", "/ui/assets/x.js", "/ui/api/repos"]) {
-      expect((await call(p, { token: null })).status, p).toBe(403);
-    }
+    for (const p of ["/ui/", "/ui/assets/x.js", "/ui/api/spaces"]) expect((await call(p, { token: null })).status, p).toBe(403);
     expect((await call("/ui/", { env: env({ ACCESS_AUD: "" }) })).status).toBe(403);
   });
 
@@ -148,23 +159,69 @@ describe("portal worker", () => {
     expect(redirect.headers.get("location")).toBe("https://sub.test/ui/");
   });
 
-  it("lists only editable files and reads them", async () => {
-    expect(await (await call("/ui/api/me")).json()).toEqual({ email: "me@example.com" });
-    expect(await (await call("/ui/api/repos")).json()).toEqual([{ repo: "o/r", paths: ["config/"], branch: "main" }]);
-    const tree = (await (await call("/ui/api/tree?repo=o/r")).json()) as { files: { path: string }[] };
-    expect(tree.files.map((f) => f.path)).toEqual(["config/nodes.yaml"]);
-    const file = (await (await call("/ui/api/file?repo=o/r&path=config/nodes.yaml")).json()) as { content: string; sha: string };
-    expect(file).toMatchObject({ content: "nodes: []\n", sha: "s1" });
+  it("lists spaces and all files of a space in one request, with server timing", async () => {
+    const e = await seeded();
+    expect(await (await call("/ui/api/me", { env: e })).json()).toEqual({ email: "me@example.com" });
+    expect(await (await call("/ui/api/spaces", { env: e })).json()).toEqual([
+      { name: "proxy", paths: ["config/", "base/"] },
+      { name: "dotfiles", paths: [""] },
+    ]);
+    const r = await call("/ui/api/files?space=proxy", { env: e });
+    expect(r.headers.get("server-timing")).toMatch(/^access;dur=\d+, api;dur=\d+$/);
+    const files = ((await r.json()) as { files: { path: string; version: number; updated_by: string }[] }).files;
+    expect(files.map((f) => [f.path, f.version, f.updated_by])).toEqual([
+      ["base/mihomo.yaml", 1, "seed"],
+      ["base/singbox.json", 1, "seed"],
+      ["config/rules.yaml", 1, "me@example.com"],
+    ]);
   });
 
-  it("refuses other repos, paths outside the allow-list and writes", async () => {
-    expect((await call("/ui/api/tree?repo=o/other")).status).toBe(404);
-    gh.length = 0;
-    expect((await call("/ui/api/file?repo=o/r&path=src/cli.ts")).status).toBe(403);
-    expect((await call("/ui/api/file?repo=o/r&path=config/../src/cli.ts")).status).toBe(403);
-    expect(gh).toEqual([]);
-    expect((await call("/ui/api/repos", { method: "POST" })).status).toBe(405);
-    expect((await call("/ui/api/tree?repo=o/r", { env: env({ GITHUB_TOKEN: undefined }) })).status).toBe(503);
+  it("saves with versions, refuses stale saves, keeps history and starts publishing", async () => {
+    const e = await seeded();
+    dispatches.length = 0;
+    const edited = RULES.replace("final: Proxy", "final: DIRECT");
+    const ok = await put(e, "config/rules.yaml", edited, 1);
+    expect(await ok.json()).toEqual({ ok: true, version: 2, publish: "started" });
+    expect(dispatches).toHaveLength(1);
+
+    const stale = await put(e, "config/rules.yaml", RULES, 1);
+    expect(stale.status).toBe(409);
+    expect(await stale.json()).toMatchObject({ version: 2 });
+
+    const h = (await (await call("/ui/api/history?space=proxy&path=config/rules.yaml", { env: e })).json()) as { versions: { version: number }[] };
+    expect(h.versions.map((v) => v.version)).toEqual([2, 1]);
+    const v1 = (await (await call("/ui/api/history?space=proxy&path=config/rules.yaml&version=1", { env: e })).json()) as { content: string };
+    expect(v1.content).toBe(RULES);
+
+    // Restore = save the old content on top of the latest version.
+    expect(await (await put(e, "config/rules.yaml", v1.content, 2)).json()).toMatchObject({ version: 3 });
+  });
+
+  it("validates on save: proxy schema and plain syntax", async () => {
+    const e = await seeded();
+    const bad = await put(e, "config/rules.yaml", RULES.replace("final: Proxy", "final: Nowhere"), 1);
+    expect(bad.status).toBe(422);
+    expect(((await bad.json()) as { error: string }).error).toMatch(/final: unknown target "Nowhere"/);
+    expect((await put(e, "base/singbox.json", "{ nope", 1)).status).toBe(422);
+    expect((await put(e, ".zshrc", "alias ll='ls -l'\n", 0, "dotfiles")).status).toBe(200);
+    expect((await put(e, "x.yaml", "a: [", 0, "dotfiles")).status).toBe(422);
+  });
+
+  it("deletes into history and enforces paths, headers and versions", async () => {
+    const e = await seeded();
+    expect((await put(e, "src/cli.ts", "x", 0)).status).toBe(403);
+    expect((await put(e, "config/../src/cli.ts", "x", 0)).status).toBe(403);
+    expect((await call("/ui/api/files?space=nope", { env: e })).status).toBe(404);
+    expect((await call("/ui/api/files?space=proxy&path=config/rules.yaml", { env: e, method: "PUT", body: { content: "x", baseVersion: 1 }, portal: false })).status).toBe(403);
+    expect((await call("/ui/api/files?space=proxy&path=config/rules.yaml", { env: e, method: "PUT", body: { content: "x" } })).status).toBe(400);
+
+    await put(e, ".vimrc", "set nu\n", 0, "dotfiles");
+    const del = await call("/ui/api/files?space=dotfiles&path=.vimrc", { env: e, method: "DELETE", body: { baseVersion: 1 } });
+    expect(await del.json()).toEqual({ ok: true, publish: "off" });
+    const h = (await (await call("/ui/api/history?space=dotfiles&path=.vimrc", { env: e })).json()) as { versions: { version: number; deleted: boolean }[] };
+    expect(h.versions.map((v) => [v.version, v.deleted])).toEqual([[2, true], [1, false]]);
+    // Recreating continues the numbering.
+    expect(await (await put(e, ".vimrc", "set nu rnu\n", 0, "dotfiles")).json()).toMatchObject({ version: 3 });
   });
 });
 
@@ -234,13 +291,14 @@ describe("portal secrets API", async () => {
       ACCESS_TEAM_DOMAIN: TEAM,
       ACCESS_AUD: AUD,
       ALLOWED_EMAILS: "me@example.com",
-      REPOS: "[]",
+      DB: memoryD1(),
+      SPACES: "[]",
       GITHUB_TOKEN: "ghp",
       BW_SERVER: "https://vault.test",
       BW_EMAIL: "bot@x",
       BW_LOGIN_HASH: "H",
       BW_USER_KEY: b64(keyBytes(userKey)),
-      SECRET_REFS: JSON.stringify({ repo: "o/r", files: ["config/nodes.yaml"], always: ["sub-tokens"] }),
+      SECRET_REFS: JSON.stringify({ space: "proxy", files: ["config/nodes.yaml"], always: ["sub-tokens"] }),
       SUB_BASE_URL: "https://sub.test/",
       PUBLISH: JSON.stringify({ repo: "o/r", workflow: "deploy.yml", ref: "main" }),
     };
@@ -254,6 +312,9 @@ describe("portal secrets API", async () => {
         e,
         { fetchCerts, fetch: fetchImpl as typeof fetch, now: NOW },
       );
+    void env.DB.prepare("INSERT INTO files VALUES ('proxy', 'config/nodes.yaml', ?1, 1, 't', 'seed')")
+      .bind("nodes:\n  - password: ${bw:node-a}\n    method: ${bw:node-a#method}\n")
+      .run();
     return { ciphers, call, env, dispatches };
   }
 

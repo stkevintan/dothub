@@ -1,0 +1,59 @@
+name: backup
+
+# Copies the config store (D1) to the config-backup branch: plain files, so history and
+# diffs come from git, plus a full SQL export. Daily, after each successful deploy, on demand.
+on:
+  schedule:
+    - cron: "0 4 * * *"
+  workflow_run:
+    workflows: [deploy]
+    types: [completed]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: backup
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Export
+        run: |
+          mkdir -p "$RUNNER_TEMP/backup"
+          npx tsx scripts/d1-config.ts pull --space proxy --dir "$RUNNER_TEMP/backup/proxy"
+          npx wrangler d1 export cfg-portal --remote -c portal/wrangler.toml --output "$RUNNER_TEMP/backup/d1.sql"
+      - name: Commit to config-backup
+        run: |
+          git config user.name "config-backup"
+          git config user.email "config-backup@users.noreply.github.com"
+          if git ls-remote --exit-code origin config-backup >/dev/null; then
+            git fetch -q origin config-backup
+            git worktree add -q "$RUNNER_TEMP/wt" config-backup
+          else
+            git worktree add -q --detach "$RUNNER_TEMP/wt"
+            git -C "$RUNNER_TEMP/wt" checkout -q --orphan config-backup
+            git -C "$RUNNER_TEMP/wt" rm -rqf .
+          fi
+          cd "$RUNNER_TEMP/wt"
+          find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          cp -r "$RUNNER_TEMP/backup/." .
+          git add -A
+          if git diff --cached --quiet; then echo "no changes"; exit 0; fi
+          git commit -qm "backup $(date -u +%Y-%m-%dT%H:%MZ)"
+          git push -q origin HEAD:config-backup
