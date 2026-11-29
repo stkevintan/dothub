@@ -38,6 +38,6 @@ jobs:
           [ "$REF" = config-backup ] && REF=origin/config-backup
           git fetch -q origin config-backup
           git worktree add -q --detach "$RUNNER_TEMP/wt" "$REF"
-          npx tsx scripts/d1-config.ts push --space proxy --dir "$RUNNER_TEMP/wt/proxy" --by "restore $REF"
+          for s in proxy dotfiles ssh; do if [ -d "$RUNNER_TEMP/wt/$s" ]; then npx tsx scripts/d1-config.ts push --space "$s" --dir "$RUNNER_TEMP/wt/$s" --by "restore $REF"; fi; done
       - name: Publish
         run: gh workflow run deploy.yml --ref main

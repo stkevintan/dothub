@@ -13,6 +13,7 @@ import { BitwardenError } from "@rustup/bitwarden-sdk";
 import { publish, secretsApi, vaultFrom, type SecretsEnv } from "./secrets.js";
 import { subscriptionsApi } from "./subscriptions.js";
 import { ConflictError, FileStore } from "./store.js";
+import { tar } from "./tar.js";
 import { validateSpace, type Validator } from "./validate.js";
 
 export interface Env extends SecretsEnv {
@@ -23,6 +24,8 @@ export interface Env extends SecretsEnv {
   ALLOWED_EMAILS: string;
   /** JSON: Space[] */
   SPACES: string;
+  /** Comma-separated spaces machines may download as tar (Access service tokens). */
+  EXPORT_SPACES?: string;
   /** Used only to start and watch the publish workflow. */
   GITHUB_TOKEN?: string;
 }
@@ -148,6 +151,19 @@ export async function handle(req: Request, env: Env, deps: Deps = defaultDeps): 
     const msg = e instanceof AccessError ? e.message : "access check failed";
     return new Response(`forbidden: ${msg}`, { status: 403, headers: SECURITY_HEADERS });
   }
+
+  // Exports (tar of a space) are what machines download, e.g. dotfiles for chezmoi.
+  const exp = url.pathname.match(/^\/ui\/api\/export\/([a-z0-9-]+)\.tar$/);
+  const exportable = (env.EXPORT_SPACES || "").split(",").map((x) => x.trim()).filter(Boolean);
+  if (exp && req.method === "GET") {
+    if (!exportable.includes(exp[1]!)) return json({ error: "space is not exportable" }, 404);
+    const files = await new FileStore(env.DB).list(exp[1]!);
+    return new Response(tar(files.map((f) => ({ path: f.path, content: f.content }))), {
+      headers: { "content-type": "application/x-tar", "content-disposition": `attachment; filename="${exp[1]}.tar"`, ...SECURITY_HEADERS },
+    });
+  }
+  // Machines (Access service tokens) may only download exports.
+  if (who.service) return json({ error: "machines may only download exports" }, 403);
 
   if (url.pathname.startsWith("/ui/api/")) {
     const route = url.pathname.slice("/ui/api".length);

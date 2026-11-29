@@ -11,6 +11,12 @@ routes = [{ pattern = "sub.divcat.net", custom_domain = true }]
 # The config portal at /ui (portal/wrangler.toml). Deploy cfg-portal first.
 services = [{ binding = "PORTAL", service = "cfg-portal" }]
 
+# Read-only use: public SSH keys (space "ssh") for /keys/<group>.
+[[d1_databases]]
+binding = "DB"
+database_name = "cfg-portal"
+database_id = "64f1c568-d255-4d5e-b132-4608c1180fe5"
+
 [[kv_namespaces]]
 binding = "SUBS"
 id = "ebca8d3253f645dabfa988c3f620b9d2"

@@ -70,3 +70,25 @@ npm test
    `https://<domain>/<token>/mihomo` or `https://<domain>/<token>/singbox`.
 
 To revoke a link, remove its token from the `sub-tokens` vault item and run *deploy*. Secret-only changes (rotated password in the vault) need a manual *deploy* run.
+
+## Dotfiles and SSH public keys
+
+Edited in the portal (Files → space `dotfiles` / `ssh`), stored in D1 with history and backups
+(design section 15).
+
+**Dotfiles on a machine** (chezmoi does the applying):
+
+1. Zero Trust → Access → Service credentials → **Service Tokens** → create one for the machine.
+2. On the portal's Access application add a policy: Action **Service Auth**, Include
+   **Service Token** = that token (a machine can only download `/ui/api/export/dotfiles.tar`).
+3. On the machine: install chezmoi, copy `machine/cfg` into `PATH`, run `cfg init` (paste the
+   token's id and secret), then `cfg diff` / `cfg sync`. Optionally run `cfg sync` from cron.
+
+Secrets in templates come from your own vault on that machine, e.g.
+`{{ (rbw "github-token").data.password }}`; they never pass through the portal.
+
+**SSH public keys**: `keys/<group>.keys` (authorized_keys format) is published at
+`https://<domain>/keys/<group>`. On a server:
+`AuthorizedKeysCommand /usr/bin/curl -fsS https://<domain>/keys/servers` (with
+`AuthorizedKeysCommandUser nobody`), or render `authorized_keys` from a dotfiles template.
+Private keys stay in your personal Warden (SSH-key items).

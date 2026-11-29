@@ -6,10 +6,24 @@ import { NoNodesError, render } from "../../src/render/index.js";
 import { fakeLookup } from "../../src/secrets.js";
 import { parseSubscription, selectNodes } from "../../src/subscriptions.js";
 
-export type Validator = "proxy" | "syntax";
+export type Validator = "proxy" | "syntax" | "keys";
+
+const KEY_LINE = /^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)|sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com) [A-Za-z0-9+/]+={0,3}( .*)?$/;
+
+/** authorized_keys-style public keys: one key per line, # comments and blank lines allowed. */
+function keys(path: string, content: string): void {
+  if (!path.endsWith(".keys")) throw new Error(`${path}: public key files must end in .keys`);
+  content.split("\n").forEach((line, i) => {
+    const t = line.trim();
+    if (!t || t.startsWith("#")) return;
+    if (!KEY_LINE.test(t)) throw new Error(`${path}:${i + 1}: not a public key (expected "ssh-ed25519 AAAA… comment")`);
+    if (/PRIVATE KEY/.test(t)) throw new Error(`${path}:${i + 1}: looks like a private key`);
+  });
+}
 
 function syntax(path: string, content: string): void {
-  if (/\.ya?ml(\.tmpl)?$/.test(path)) {
+  // Templates (*.tmpl) are not plain YAML/JSON until chezmoi renders them.
+  if (/\.ya?ml$/.test(path)) {
     try {
       parse(content);
     } catch (e) {
@@ -33,6 +47,7 @@ const inDir = (files: Map<string, string>, dir: string) =>
  */
 export function validateSpace(kind: Validator, files: Map<string, string>, changed: string): void {
   const content = files.get(changed);
+  if (content !== undefined && kind === "keys") return keys(changed, content);
   if (content !== undefined) syntax(changed, content);
   if (kind !== "proxy") return;
 

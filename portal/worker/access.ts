@@ -13,7 +13,10 @@ export interface AccessConfig {
 }
 
 export interface Identity {
+  /** A person (identity provider login), or "" for a machine. */
   email: string;
+  /** Set for a machine: the Access service token's client id. */
+  service?: string;
 }
 
 interface Jwk extends JsonWebKey {
@@ -68,7 +71,7 @@ export async function verifyAccess(
   const [h, p, sig] = parts as [string, string, string];
 
   let header: { alg?: string; kid?: string };
-  let payload: { aud?: string | string[]; exp?: number; nbf?: number; iss?: string; email?: string };
+  let payload: { aud?: string | string[]; exp?: number; nbf?: number; iss?: string; email?: string; common_name?: string };
   try {
     header = json(h);
     payload = json(p);
@@ -90,6 +93,10 @@ export async function verifyAccess(
   if (typeof payload.nbf === "number" && payload.nbf > sec + 60) throw new AccessError("token not yet valid");
   if (payload.iss !== team) throw new AccessError("wrong issuer");
   const email = payload.email?.toLowerCase();
+  // Service tokens (machines) carry common_name = client id and no email. Access already
+  // checked the token against the application's Service Auth policy; callers decide which
+  // routes a machine may use.
+  if (!email && payload.common_name) return { email: "", service: payload.common_name };
   if (!email || !cfg.allowed.includes(email)) throw new AccessError("email not allowed");
   return { email };
 }

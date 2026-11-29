@@ -1,0 +1,81 @@
+#!/bin/sh
+# cfg — apply the dotfiles kept in the config portal with chezmoi (design section 15).
+#
+#   cfg init     ask for this machine's Access service token and save it (once)
+#   cfg diff     download the dotfiles and show what chezmoi would change
+#   cfg sync     download the dotfiles and apply them (chezmoi apply)
+#
+# The token is a Cloudflare Access service token created for this machine only; it can
+# download the dotfiles export and nothing else. Revoke it in Zero Trust to cut the machine off.
+# Secrets inside templates come from your own vault on this machine (e.g. rbw), never from
+# the portal.
+set -eu
+
+CFG_URL="${CFG_URL:-https://sub.divcat.net}"
+CONF_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/cfg"
+DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/cfg"
+SOURCE="$DATA_DIR/dotfiles"
+
+die() { echo "cfg: $*" >&2; exit 1; }
+
+load_token() {
+  [ -f "$CONF_DIR/token" ] || die "no token yet: run 'cfg init'"
+  # shellcheck disable=SC1091
+  . "$CONF_DIR/token"
+  [ -n "${CF_ACCESS_CLIENT_ID:-}" ] && [ -n "${CF_ACCESS_CLIENT_SECRET:-}" ] || die "token file is incomplete: run 'cfg init'"
+}
+
+fetch() {
+  load_token
+  command -v curl >/dev/null || die "curl is required"
+  tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"' EXIT
+  code=$(curl -sS -o "$tmp/dotfiles.tar" -w '%{http_code}' \
+    -H "CF-Access-Client-Id: $CF_ACCESS_CLIENT_ID" \
+    -H "CF-Access-Client-Secret: $CF_ACCESS_CLIENT_SECRET" \
+    "$CFG_URL/ui/api/export/dotfiles.tar") || die "download failed"
+  [ "$code" = 200 ] || die "download failed (HTTP $code): check the token with 'cfg init'"
+  mkdir -p "$tmp/new"
+  tar -xf "$tmp/dotfiles.tar" -C "$tmp/new"
+  # Replace the whole source tree so files deleted in the portal disappear here too.
+  mkdir -p "$DATA_DIR"
+  rm -rf "$SOURCE.old"
+  [ -d "$SOURCE" ] && mv "$SOURCE" "$SOURCE.old"
+  mv "$tmp/new" "$SOURCE"
+  rm -rf "$SOURCE.old"
+}
+
+need_chezmoi() {
+  command -v chezmoi >/dev/null || die "chezmoi is required: https://www.chezmoi.io/install/"
+}
+
+case "${1:-}" in
+  init)
+    mkdir -p "$CONF_DIR"
+    printf "Access service token client id: "
+    read -r id
+    printf "Access service token client secret: "
+    stty -echo 2>/dev/null || true
+    read -r secret
+    stty echo 2>/dev/null || true
+    echo
+    umask 077
+    printf 'CF_ACCESS_CLIENT_ID=%s\nCF_ACCESS_CLIENT_SECRET=%s\n' "$id" "$secret" > "$CONF_DIR/token"
+    echo "saved to $CONF_DIR/token; try 'cfg diff'"
+    ;;
+  diff)
+    need_chezmoi
+    fetch
+    chezmoi diff --source "$SOURCE"
+    ;;
+  sync)
+    need_chezmoi
+    fetch
+    chezmoi apply --source "$SOURCE" ${CFG_FORCE:+--force}
+    echo "applied dotfiles from $CFG_URL"
+    ;;
+  *)
+    sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'
+    exit 2
+    ;;
+esac
