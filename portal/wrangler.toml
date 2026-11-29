@@ -23,4 +23,11 @@ ACCESS_AUD = "a52043f69ae6eb5df44545c83cc23cbd9f932f6028cbf3670b8b7ff48ca2c56f"
 ALLOWED_EMAILS = "stkevintan@hotmail.com"
 REPOS = '[{"repo":"stkevintan/sub-worker","paths":["config/","base/"],"branch":"main"}]'
 
-# Secret (set by CI from the bot-vault item "portal-github-token"): GITHUB_TOKEN
+# Warden bot vault managed from the Secrets page (design §12).
+BW_SERVER = "https://vault.divcat.net"
+BW_DEVICE_ID = "33cfa640-bc3c-4420-9076-c699ea888bf0"
+SECRET_REFS = '{"repo":"stkevintan/sub-worker","files":["config/nodes.yaml","config/rules.yaml"],"always":["sub-tokens","portal-github-token"]}'
+SUB_BASE_URL = "https://sub.divcat.net"
+
+# Secrets set by CI: GITHUB_TOKEN (bot-vault item "portal-github-token");
+# BW_EMAIL, BW_LOGIN_HASH, BW_USER_KEY (scripts/portal-bootstrap.ts).

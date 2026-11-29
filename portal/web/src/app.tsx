@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "preact/hooks";
 import { api, type FileContent, type FileEntry, type Repo } from "./api.js";
 import { Editor } from "./editor.js";
+import { Secrets } from "./secrets.js";
 
 const LAST = "cfg-portal:last";
 
@@ -70,6 +71,12 @@ export function App() {
   const [drawer, setDrawer] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string>();
+  const [view, setView] = useState<"files" | "secrets">(location.hash === "#secrets" ? "secrets" : "files");
+  const show = (v: "files" | "secrets") => {
+    setView(v);
+    history.replaceState(null, "", v === "secrets" ? "#secrets" : "#");
+    setDrawer(false);
+  };
 
   const fail = (e: unknown) => setError((e as Error).message);
 
@@ -102,6 +109,7 @@ export function App() {
       .file(repo, path)
       .then((f) => {
         setFile(f);
+        setView("files");
         setDrawer(false);
         localStorage.setItem(LAST, JSON.stringify({ repo, path }));
       }, fail)
@@ -116,11 +124,15 @@ export function App() {
         <button class="icon" aria-label="Files" onClick={() => setDrawer(!drawer)}>
           ☰
         </button>
-        <span class="title">{file ? file.path : "Config Portal"}</span>
+        <span class="title">{view === "secrets" ? "Secrets" : file ? file.path : "Config Portal"}</span>
         {loading && <span class="spinner" aria-label="Loading" />}
       </header>
 
       <nav class="side" aria-label="Files">
+        <div class="tabs" role="tablist">
+          <button role="tab" aria-selected={view === "files"} class={view === "files" ? "tab on" : "tab"} onClick={() => show("files")}>Files</button>
+          <button role="tab" aria-selected={view === "secrets"} class={view === "secrets" ? "tab on" : "tab"} onClick={() => show("secrets")}>Secrets</button>
+        </div>
         <select value={repo} onChange={(e) => setRepo((e.target as HTMLSelectElement).value)}>
           {repos.map((r) => (
             <option key={r.repo} value={r.repo}>
@@ -139,7 +151,9 @@ export function App() {
             {error} <button onClick={() => setError(undefined)}>×</button>
           </div>
         )}
-        {file ? (
+        {view === "secrets" ? (
+          <Secrets />
+        ) : file ? (
           <Editor path={file.path} content={file.content} readOnly />
         ) : (
           <p class="empty">Choose a file.</p>
@@ -147,7 +161,7 @@ export function App() {
       </main>
 
       <footer class="status">
-        {file ? `${repo} · ${file.ref} · read-only` : repo ?? ""}
+        {view === "secrets" ? "bot vault · values are write-only" : file ? `${repo} · ${file.ref} · read-only` : repo ?? ""}
       </footer>
     </div>
   );

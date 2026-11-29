@@ -3,12 +3,14 @@
  *
  * It has no public route: sub-worker forwards /ui and /ui/* here through a service
  * binding. Every request, static files included, must carry a valid Cloudflare Access
- * JWT for an allowed email (see access.ts). M1 is read-only.
+ * JWT for an allowed email (see access.ts). Files are read-only (M1); secrets in the
+ * Warden bot vault can be set and deleted but never read back (secrets.ts).
  */
 import { AccessError, verifyAccess, type FetchCerts, type Identity } from "./access.js";
 import { GitHub, HttpError, editable, type Fetch, type RepoConfig } from "./github.js";
+import { secretsApi, type SecretsEnv } from "./secrets.js";
 
-export interface Env {
+export interface Env extends SecretsEnv {
   ASSETS: Fetcher;
   ACCESS_TEAM_DOMAIN: string;
   ACCESS_AUD: string;
@@ -103,6 +105,13 @@ export async function handle(req: Request, env: Env, deps: Deps = defaultDeps): 
   }
 
   if (url.pathname.startsWith("/ui/api/")) {
+    const route = url.pathname.slice("/ui/api".length);
+    if (route === "/links" || route === "/secrets" || route.startsWith("/secrets/")) {
+      // Mutations need a header a cross-site form cannot send.
+      if (req.method !== "GET" && req.headers.get("x-portal") !== "1") return json({ error: "missing X-Portal header" }, 403);
+      const gh = env.GITHUB_TOKEN ? new GitHub(env.GITHUB_TOKEN, deps.fetch) : undefined;
+      return secretsApi(req, route, env, deps.fetch, gh);
+    }
     if (req.method !== "GET") return json({ error: "method not allowed" }, 405);
     try {
       return await api(url, env, deps, who);

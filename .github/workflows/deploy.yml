@@ -44,6 +44,10 @@ jobs:
           bw sync >/dev/null
           umask 077
           bw list items > "$RUNNER_TEMP/vault.json"
+          # Portal vault client: derive its login hash and user key here (KDF is too slow
+          # for a Worker), then prove it interoperates with bw before deploying it.
+          npx tsx scripts/portal-bootstrap.ts > "$RUNNER_TEMP/bootstrap.json"
+          npx tsx scripts/bw-selftest.ts < "$RUNNER_TEMP/bootstrap.json"
           bw logout >/dev/null
 
       # Code goes first and does not depend on the proxy config, so a broken config can
@@ -52,6 +56,7 @@ jobs:
         run: |
           npm run -s build:portal
           npx wrangler deploy -c portal/wrangler.toml
+          npx wrangler secret bulk "$RUNNER_TEMP/bootstrap.json" -c portal/wrangler.toml
           umask 077
           npm run -s secret portal-github-token < "$RUNNER_TEMP/vault.json" > "$RUNNER_TEMP/gh-token"
           if [ -s "$RUNNER_TEMP/gh-token" ]; then
@@ -80,4 +85,4 @@ jobs:
 
       - name: Remove secrets
         if: always()
-        run: rm -rf out "$RUNNER_TEMP/vault.json" "$RUNNER_TEMP/gh-token"
+        run: rm -rf out "$RUNNER_TEMP/vault.json" "$RUNNER_TEMP/gh-token" "$RUNNER_TEMP/bootstrap.json"

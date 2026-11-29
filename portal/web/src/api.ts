@@ -38,3 +38,44 @@ export const api = {
   tree: (repo: string) => get<{ ref: string; files: FileEntry[] }>("/tree", { repo }),
   file: (repo: string, path: string) => get<FileContent>("/file", { repo, path }),
 };
+
+export interface SecretItem {
+  id: string;
+  name: string;
+  hasPassword: boolean;
+  fields: string[];
+  updated?: string;
+}
+
+export interface Need {
+  ref: string;
+  item: string;
+  field?: string;
+  present: boolean;
+}
+
+export interface Link {
+  label: string;
+  mihomo: string;
+  singbox: string;
+}
+
+async function send<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const r = await fetch(`/ui/api${path}`, {
+    method,
+    credentials: "same-origin",
+    headers: { "content-type": "application/json", accept: "application/json", "x-portal": "1" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const j = (await r.json().catch(() => ({}))) as T & { error?: string };
+  if (!r.ok) throw new Error(j.error ?? String(r.status));
+  return j;
+}
+
+export const secretsApi = {
+  list: () => get<{ items: SecretItem[]; needs: Need[] }>("/secrets"),
+  set: (name: string, body: { field?: string; value?: string; generate?: { length: number } }) =>
+    send<{ ok: true; created: boolean }>("PUT", `/secrets/${encodeURIComponent(name)}`, body),
+  remove: (name: string) => send<{ ok: true }>("DELETE", `/secrets/${encodeURIComponent(name)}`),
+  links: () => get<{ links: Link[] }>("/links"),
+};

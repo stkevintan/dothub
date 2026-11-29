@@ -16,6 +16,7 @@
     "src",
     "worker",
     "test",
-    "portal/worker"
+    "portal/worker",
+    "scripts"
   ]
 }
