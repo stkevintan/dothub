@@ -154,7 +154,7 @@ export function Secrets() {
                 <div class="grow">
                   <code>{i.name}</code>
                   <div class="hint">
-                    {[i.hasPassword ? "password" : null, ...i.fields].filter(Boolean).join(" · ") || "empty"}
+                    {[i.hasPassword ? "password" : null, ...i.fieldNames].filter(Boolean).join(" · ") || "empty"}
                     {i.updated ? ` · ${new Date(i.updated).toLocaleDateString()}` : ""}
                   </div>
                 </div>

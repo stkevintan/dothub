@@ -2,8 +2,7 @@
  * /ui/api/secrets: manage the bot vault's items. Values are write-only: no route returns one.
  */
 import { parse } from "yaml";
-import { Vault, VaultError, type ItemSummary } from "../../src/bitwarden/client.js";
-import { randomToken, symKey, unb64 } from "../../src/bitwarden/crypto.js";
+import { BitwardenClient, BitwardenError, randomToken, type ItemSummary } from "@rustup/bitwarden-sdk";
 import { REF, listRefs } from "../../src/secrets.js";
 import type { GitHub } from "./github.js";
 
@@ -29,23 +28,19 @@ export interface Need {
   present: boolean;
 }
 
-let cached: { creds: string; vault: Vault } | undefined;
+let cached: { creds: string; vault: BitwardenClient } | undefined;
 
-export function vaultFrom(env: SecretsEnv, fetchImpl: typeof fetch): Vault | undefined {
+export function vaultFrom(env: SecretsEnv, fetchImpl: typeof fetch): BitwardenClient | undefined {
   if (!env.BW_SERVER || !env.BW_EMAIL || !env.BW_LOGIN_HASH || !env.BW_USER_KEY) return undefined;
   const creds = `${env.BW_SERVER}|${env.BW_EMAIL}|${env.BW_LOGIN_HASH}|${env.BW_USER_KEY}`;
   // Keep one client per isolate so its access token is reused (Warden rate-limits logins).
   if (cached?.creds !== creds || fetchImpl !== fetch) {
-    const vault = new Vault(
-      {
-        server: env.BW_SERVER,
-        email: env.BW_EMAIL,
-        loginHash: env.BW_LOGIN_HASH,
-        userKey: symKey(unb64(env.BW_USER_KEY)),
-        deviceId: env.BW_DEVICE_ID || "cfg-portal",
-      },
-      fetchImpl,
-    );
+    const vault = BitwardenClient.fromKeys({
+      server: env.BW_SERVER,
+      device: { id: env.BW_DEVICE_ID || "33cfa640-bc3c-4420-9076-c699ea888bf0", name: "cfg-portal" },
+      keys: { email: env.BW_EMAIL, loginHash: env.BW_LOGIN_HASH, userKey: env.BW_USER_KEY },
+      fetch: fetchImpl,
+    });
     if (fetchImpl !== fetch) return vault;
     cached = { creds, vault };
   }
@@ -70,7 +65,7 @@ export async function needs(env: SecretsEnv, gh: GitHub | undefined, items: Item
     const item = m[1]!.trim();
     const field = m[2]?.trim();
     const it = byName.get(item);
-    const present = !!it && (field && !["password", "username", "notes", "uri"].includes(field) ? it.fields.includes(field) : it.hasPassword);
+    const present = !!it && (field && !["password", "username", "notes", "uri"].includes(field) ? it.fieldNames.includes(field) : it.hasPassword);
     return { ref, item, field, present };
   });
 }
@@ -88,10 +83,8 @@ export async function secretsApi(req: Request, route: string, env: SecretsEnv, f
     }
     if (route === "/links" && req.method === "GET") {
       // The one deliberate reveal: subscription links embed their tokens, and the owner needs them.
-      const t = await vault.reveal("sub-tokens");
-      const entries: [string, string][] = t
-        ? [["default", t.password ?? ""], ...Object.entries(t.fields)]
-        : [];
+      const t = await vault.get("sub-tokens");
+      const entries: [string, string][] = t ? [["default", t.login?.password ?? ""], ...t.fields.map((f): [string, string] => [f.name, f.value])] : [];
       const base = (env.SUB_BASE_URL ?? "").replace(/\/+$/, "");
       const links = entries.flatMap(([label, v]) =>
         v
@@ -120,16 +113,16 @@ export async function secretsApi(req: Request, route: string, env: SecretsEnv, f
       } else if (typeof body.value === "string" && body.value.length > 0 && body.value.length <= MAX_VALUE) {
         value = body.value;
       } else return json({ error: "value must be a non-empty string up to 10 KB" }, 400);
-      const r = await vault.set(name, value, field);
+      const r = await vault.setValue(name, value, field);
       // The value itself is never echoed back, generated or not.
       return json({ ok: true, created: r.created });
     }
     if (req.method === "DELETE") {
-      return (await vault.remove(name)) ? json({ ok: true }) : json({ error: "no such item" }, 404);
+      return (await vault.delete(name)) ? json({ ok: true }) : json({ error: "no such item" }, 404);
     }
     return json({ error: "method not allowed" }, 405);
   } catch (e) {
-    if (e instanceof VaultError) return json({ error: e.message }, e.status);
+    if (e instanceof BitwardenError) return json({ error: e.message }, e.status === 404 || e.status === 409 ? e.status : 502);
     return json({ error: "vault error" }, 502);
   }
 }

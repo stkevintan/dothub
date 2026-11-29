@@ -43,7 +43,7 @@ export interface SecretItem {
   id: string;
   name: string;
   hasPassword: boolean;
-  fields: string[];
+  fieldNames: string[];
   updated?: string;
 }
 
