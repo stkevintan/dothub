@@ -315,3 +315,101 @@ Every change in the Secrets page (node added or removed, value set or deleted) s
 write**). The portal checks format when saving (share links parse, names valid); CI renders and
 checks with real sing-box and mihomo before publishing, so a bad change leaves the live
 subscriptions as they were. The Secrets page shows the latest run and has **Publish now**.
+
+## 13. Config stored on Cloudflare, backed up by GitHub Actions (proposed 2026-11-29)
+
+### Why
+
+Editing through GitHub (a contents API call per file, PRs per change) is slow and heavy for a
+personal config. Like warden-worker, the data should live in Cloudflare storage next to the
+Workers, with GitHub Actions only taking backups. **Code** (renderer, Workers, CI) stays in git;
+**config data** (rules, base configs, later dotfiles) moves to D1.
+
+### Requirements
+
+| ID | Requirement | Priority |
+|---|---|---|
+| C1 | Config files live in a D1 database; the portal reads and writes them directly (no GitHub on the edit path) | must |
+| C2 | Edit in the portal and save; format is checked on save (YAML/JSON parse; for the proxy space the full schema and cross-reference validation with fake secrets) | must |
+| C3 | Every save keeps a version: history per file, view any version, restore one | must |
+| C4 | Concurrent edits: saving over a newer version is refused (optimistic locking) | must |
+| C5 | Publishing is unchanged (§12): a save starts the deploy workflow, which reads the config from D1, renders, checks with real sing-box and mihomo, publishes | must |
+| C6 | Daily backup by GitHub Actions, plus one after every publish | must |
+| C7 | Restore from a backup with one workflow run | must |
+| C8 | Multiple "spaces": `proxy` now (rules.yaml, base/mihomo.yaml, base/singbox.json), `dotfiles` later | should |
+
+### Storage
+
+D1 database `cfg-portal` bound to the portal Worker:
+
+```sql
+CREATE TABLE files (
+  space TEXT NOT NULL, path TEXT NOT NULL,
+  content TEXT NOT NULL, version INTEGER NOT NULL,
+  updated_at TEXT NOT NULL, updated_by TEXT NOT NULL,
+  PRIMARY KEY (space, path)
+);
+CREATE TABLE file_versions (          -- append-only history (C3)
+  space TEXT NOT NULL, path TEXT NOT NULL, version INTEGER NOT NULL,
+  content TEXT, deleted INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL, updated_by TEXT NOT NULL,
+  PRIMARY KEY (space, path, version)
+);
+```
+
+Saves are one D1 batch (update `files` where `version = :base`, insert into `file_versions`).
+History is pruned to the last 100 versions per file. Free-tier limits (5 GB, 5M reads/day) are
+far above what this needs. Config files hold no secrets (§12: secrets and nodes are in Warden).
+
+### Portal API (replaces the GitHub-backed file routes)
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/ui/api/spaces` | spaces and their files' paths |
+| GET | `/ui/api/files?space=` | every file with content and version (one request) |
+| PUT | `/ui/api/files?space=&path=` | `{content, baseVersion}` → validate (C2) → save; 409 on version conflict; starts publish |
+| DELETE | `/ui/api/files?space=&path=` | delete (kept in history) |
+| GET | `/ui/api/history?space=&path=` | versions (who, when) |
+| GET | `/ui/api/history/content?space=&path=&version=` | one version |
+| POST | `/ui/api/restore?space=&path=&version=` | save that version as the newest |
+
+The editor becomes editable (this replaces M3's "save as PR"): Save shows a diff against the
+stored version, then saves.
+
+### Publishing (CI)
+
+The deploy workflow gets the config from D1 instead of the checkout:
+`wrangler d1 execute cfg-portal --remote --json --command "SELECT path, content FROM files WHERE space='proxy'"`
+→ writes `config/` and `base/` in the runner → renders and checks as today.
+
+### Backup and restore
+
+- **backup** workflow: daily 04:00 UTC, after each successful publish, and on demand. Exports
+  the `proxy` (and later `dotfiles`) space as plain files and commits them to a backup location
+  (see open question) with the message "backup <time>", so history and diffs come for free.
+  Also stores the full `wrangler d1 export` SQL dump next to them.
+- **restore** workflow (manual, input: backup commit or date): replays the SQL dump into D1.
+- D1 Time Travel (30 days on the free plan) remains the first line for "undo the last hour".
+- Like warden-worker notes: GitHub disables cron workflows after 60 days without commits; the
+  backup commits themselves keep the repository active.
+
+### Migration
+
+1. Create the D1 database and tables (migration in `portal/migrations/`).
+2. Seed it from the current `config/rules.yaml`, `base/mihomo.yaml`, `base/singbox.json`.
+3. Switch the portal and CI to D1; remove those files from the repository (kept as
+   `defaults/` only to seed a fresh install).
+
+### Security
+
+| Threat | Mitigation |
+|---|---|
+| Config tampering | Only the portal Worker (behind Access, JWT re-checked) and CI (API token) can write D1; every change records the Access email |
+| Bad config published | Unchanged: CI checks with real clients before publishing; the live subscription stays otherwise |
+| Data loss | D1 Time Travel + daily and per-publish backups outside Cloudflare (GitHub) |
+| Backup leaks | Backups contain no secrets (those live in Warden); stored in a private location |
+
+### Open questions
+
+1. Backup location: a `config-backup` branch of this private repository (simplest), a separate
+   private repository, or S3/WebDAV like warden-worker?
