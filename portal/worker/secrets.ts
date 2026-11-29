@@ -13,7 +13,7 @@ export interface SecretsEnv {
   BW_EMAIL?: string;
   BW_LOGIN_HASH?: string;
   BW_USER_KEY?: string;
-  /** JSON: { repo, files: string[], always: string[] } — where the config's ${bw:…} refs live. */
+  /** JSON: { space, files: string[], always: string[] } — where the config's ${bw:…} refs live. */
   SECRET_REFS?: string;
   /** Item-name prefix of share-link nodes (config/nodes.yaml vault_nodes.prefix). */
   NODE_PREFIX?: string;
@@ -33,33 +33,37 @@ export interface Need {
   present: boolean;
 }
 
-let cached: { creds: string; vault: BitwardenClient } | undefined;
+let cached: { creds: string; fetchImpl: typeof fetch; vault: BitwardenClient } | undefined;
 
 export function vaultFrom(env: SecretsEnv, fetchImpl: typeof fetch): BitwardenClient | undefined {
   if (!env.BW_SERVER || !env.BW_EMAIL || !env.BW_LOGIN_HASH || !env.BW_USER_KEY) return undefined;
   const creds = `${env.BW_SERVER}|${env.BW_EMAIL}|${env.BW_LOGIN_HASH}|${env.BW_USER_KEY}`;
-  // Keep one client per isolate so its access token is reused (Warden rate-limits logins).
-  if (cached?.creds !== creds || fetchImpl !== fetch) {
+  // One client per isolate, so its access token is reused across requests (logins are slow
+  // and Warden rate-limits them).
+  if (cached?.creds !== creds || cached.fetchImpl !== fetchImpl) {
     const vault = BitwardenClient.fromKeys({
       server: env.BW_SERVER,
       device: { id: env.BW_DEVICE_ID || "33cfa640-bc3c-4420-9076-c699ea888bf0", name: "cfg-portal" },
       keys: { email: env.BW_EMAIL, loginHash: env.BW_LOGIN_HASH, userKey: env.BW_USER_KEY },
       fetch: fetchImpl,
     });
-    if (fetchImpl !== fetch) return vault;
-    cached = { creds, vault };
+    cached = { creds, fetchImpl, vault };
   }
   return cached.vault;
 }
 
+/** Reads a config file of a space (the D1 store); undefined when missing. */
+export type ReadFile = (space: string, path: string) => Promise<string | undefined>;
+
 /** Every ${bw:…} the config uses, plus the always-needed items, with whether it exists. */
-export async function needs(env: SecretsEnv, gh: GitHub | undefined, items: ItemSummary[]): Promise<Need[]> {
-  const cfg = JSON.parse(env.SECRET_REFS || "{}") as { repo?: string; files?: string[]; always?: string[] };
+export async function needs(env: SecretsEnv, read: ReadFile | undefined, items: ItemSummary[]): Promise<Need[]> {
+  const cfg = JSON.parse(env.SECRET_REFS || "{}") as { space?: string; files?: string[]; always?: string[] };
   const refs = new Set<string>((cfg.always ?? []).map((i) => `\${bw:${i}}`));
-  if (gh && cfg.repo)
+  if (read && cfg.space)
     for (const f of cfg.files ?? []) {
       try {
-        for (const r of listRefs(parse((await gh.file(cfg.repo, f, "main")).content))) refs.add(r);
+        const text = await read(cfg.space, f);
+        if (text !== undefined) for (const r of listRefs(parse(text))) refs.add(r);
       } catch {
         // A missing or unparsable file contributes no refs; the editor shows its errors.
       }
@@ -87,7 +91,7 @@ function publishCfg(env: SecretsEnv): { repo: string; workflow: string; ref: str
 }
 
 /** Ask CI to render, check with real clients and publish. Never throws. */
-async function publish(env: SecretsEnv, gh: GitHub | undefined): Promise<PublishResult> {
+export async function publish(env: SecretsEnv, gh: GitHub | undefined): Promise<PublishResult> {
   const c = publishCfg(env);
   if (!c || !gh) return "not configured";
   try {
@@ -101,13 +105,13 @@ async function publish(env: SecretsEnv, gh: GitHub | undefined): Promise<Publish
 const json = (data: unknown, status = 200) =>
   new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
 
-export async function secretsApi(req: Request, route: string, env: SecretsEnv, fetchImpl: typeof fetch, gh?: GitHub): Promise<Response> {
+export async function secretsApi(req: Request, route: string, env: SecretsEnv, fetchImpl: typeof fetch, gh?: GitHub, read?: ReadFile): Promise<Response> {
   const vault = vaultFrom(env, fetchImpl);
   if (!vault) return json({ error: "vault is not configured (run the deploy to bootstrap it)" }, 503);
   try {
     if (route === "/secrets" && req.method === "GET") {
       const items = await vault.list();
-      return json({ items, needs: await needs(env, gh, items) });
+      return json({ items, needs: await needs(env, read, items) });
     }
     if (route === "/publish") {
       const c = publishCfg(env);

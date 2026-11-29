@@ -174,3 +174,10 @@ button:disabled { opacity: 0.5; cursor: default; }
 .publish.ok { border-color: color-mix(in srgb, #1a7f37 50%, var(--line)); }
 .publish.busy { border-color: color-mix(in srgb, var(--accent) 50%, var(--line)); }
 .publish.bad { border-color: var(--danger); color: var(--danger); }
+.bar-btn { min-height: 36px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); cursor: pointer; font-size: 14px; }
+.bar-btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.bar-btn:disabled { opacity: 0.45; cursor: default; }
+.sheet.wide { width: min(100%, 960px); max-height: 92dvh; overflow-y: auto; }
+.diff { border: 1px solid var(--line); border-radius: 8px; max-height: 60dvh; overflow: auto; }
+.diff .cm-editor { font-size: 13px; }
+.main .note { margin: 8px; }

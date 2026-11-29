@@ -1,4 +1,4 @@
-/** Minimal read-only GitHub client for the portal (M1). */
+/** Minimal GitHub client for the portal: start and watch the publish workflow. */
 export interface RepoConfig {
   /** owner/name */
   repo: string;
@@ -64,38 +64,6 @@ export class GitHub {
     return r.workflow_runs.map(({ id, status, conclusion, event, created_at, updated_at, html_url }) => ({ id, status, conclusion, event, created_at, updated_at, html_url }));
   }
 
-  async tree(repo: string, ref: string): Promise<{ path: string; sha: string; size: number }[]> {
-    const t = await this.get<{ tree: { path: string; type: string; sha: string; size?: number }[]; truncated: boolean }>(
-      `/repos/${repo}/git/trees/${encodeURIComponent(ref)}?recursive=1`,
-    );
-    return t.tree.filter((e) => e.type === "blob").map((e) => ({ path: e.path, sha: e.sha, size: e.size ?? 0 }));
-  }
-
-  /**
-   * A blob by sha. Blobs never change, so they are kept in the edge cache (where available)
-   * and served from there afterwards without calling GitHub.
-   */
-  async blob(repo: string, sha: string): Promise<string> {
-    const cache = (globalThis as { caches?: { default?: Cache } }).caches?.default;
-    const key = new Request(`https://blob-cache.invalid/${repo}/${sha}`);
-    const hit = cache && (await cache.match(key));
-    if (hit) return hit.text();
-    const b = await this.get<{ content: string; encoding: string }>(`/repos/${repo}/git/blobs/${sha}`);
-    if (b.encoding !== "base64") throw new HttpError(400, "unexpected blob encoding");
-    const bytes = Uint8Array.from(atob(b.content.replace(/\n/g, "")), (c) => c.charCodeAt(0));
-    const text = new TextDecoder("utf-8", { fatal: false }).decode(bytes);
-    if (cache) await cache.put(key, new Response(text, { headers: { "cache-control": "public, max-age=31536000, immutable" } }));
-    return text;
-  }
-
-  async file(repo: string, path: string, ref: string): Promise<{ content: string; sha: string }> {
-    const f = await this.get<{ type: string; content?: string; encoding?: string; sha: string }>(
-      `/repos/${repo}/contents/${path.split("/").map(encodeURIComponent).join("/")}?ref=${encodeURIComponent(ref)}`,
-    );
-    if (f.type !== "file" || f.encoding !== "base64" || f.content === undefined) throw new HttpError(400, "not a text file");
-    const bytes = Uint8Array.from(atob(f.content.replace(/\n/g, "")), (c) => c.charCodeAt(0));
-    return { content: new TextDecoder("utf-8", { fatal: false }).decode(bytes), sha: f.sha };
-  }
 }
 
 /** True when `path` is a normal relative path inside one of the editable prefixes. */

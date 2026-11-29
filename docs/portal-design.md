@@ -316,7 +316,7 @@ write**). The portal checks format when saving (share links parse, names valid);
 checks with real sing-box and mihomo before publishing, so a bad change leaves the live
 subscriptions as they were. The Secrets page shows the latest run and has **Publish now**.
 
-## 13. Config stored on Cloudflare, backed up by GitHub Actions (proposed 2026-11-29)
+## 13. Config stored on Cloudflare, backed up by GitHub Actions (2026-11-29)
 
 ### Why
 
@@ -409,7 +409,6 @@ The deploy workflow gets the config from D1 instead of the checkout:
 | Data loss | D1 Time Travel + daily and per-publish backups outside Cloudflare (GitHub) |
 | Backup leaks | Backups contain no secrets (those live in Warden); stored in a private location |
 
-### Open questions
+### Decision
 
-1. Backup location: a `config-backup` branch of this private repository (simplest), a separate
-   private repository, or S3/WebDAV like warden-worker?
+Backups go to the `config-backup` branch of this (private) repository.

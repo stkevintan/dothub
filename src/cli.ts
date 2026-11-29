@@ -13,7 +13,8 @@ import { parse } from "yaml";
 import { NoNodesError, render, type Sources } from "./render/index.js";
 import { fakeLookup, listRefs, subTokens, vaultLookup, type VaultItem } from "./secrets.js";
 
-const root = process.cwd();
+// Config files: CONFIG_ROOT (CI writes the D1 copy there), else ./defaults (seed copy in git).
+const root = process.env.CONFIG_ROOT || join(process.cwd(), "defaults");
 const read = (p: string) => readFileSync(join(root, p), "utf8");
 
 function sources(): Sources {

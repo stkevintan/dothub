@@ -137,9 +137,9 @@ describe("render", () => {
     const r = render(
       {
         nodesYaml: "",
-        rulesYaml: read("config/rules.yaml"),
-        mihomoBaseYaml: read("base/mihomo.yaml"),
-        singboxBaseJson: read("base/singbox.json"),
+        rulesYaml: read("defaults/config/rules.yaml"),
+        mihomoBaseYaml: read("defaults/base/mihomo.yaml"),
+        singboxBaseJson: read("defaults/base/singbox.json"),
       },
       fakeLookup,
     );

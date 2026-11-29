@@ -7,10 +7,14 @@ This repo renders proxy subscriptions. Read `README.md` for the architecture.
 - **Never write a secret into the repo**: no passwords, UUIDs, Reality keys/short ids, subscription
   URLs or tokens. Use `${bw:ITEM}` / `${bw:ITEM#FIELD}` references. If a needed vault item does not
   exist, say which item and field the owner must add; do not invent values.
-- Change config through a pull request; never push to `main` directly. Merging deploys to production.
+- Code changes go through a pull request; never push to `main` directly. Merging deploys to production.
+- The live config (`config/rules.yaml`, `base/*`) is stored in Cloudflare D1 and edited in the portal
+  (versions, history, validation on save); `defaults/` only seeds an empty store. Backups land on the
+  `config-backup` branch; `restore` workflow writes one back.
 - Before opening a PR run `npm run check` and `npm test`. On Linux also
   `npm run -s render -- --out out --fake && scripts/verify.sh out`.
 - Keep the names `Proxy` (group) and `geosite-cn` (rule set): `base/singbox.json` DNS refers to them.
+- Before opening a PR touching the renderer: `npm run check` renders `defaults/` with fake secrets.
 - Rules are first-match; put specific rules above broad rule sets like `geosite-cn` / `geoip-cn`.
 - Code changes need tests in `test/`. Renderer changes must keep `scripts/verify.sh` passing for
   both clients.
@@ -20,6 +24,6 @@ This repo renders proxy subscriptions. Read `README.md` for the architecture.
 - Add a server: servers live in the bot vault as share links (items `node-*`; there is no
   `config/nodes.yaml`); the owner adds them in the portal (Secrets → Add node). Agents never handle the
   links. Groups with a matching `include` regex pick new nodes up by name.
-- Route a site: add `{ domain_suffix: [example.com], target: GROUP }` to `config/rules.yaml` `rules`.
+- Route a site: in the portal, add `{ domain_suffix: [example.com], target: GROUP }` to `config/rules.yaml` `rules`.
 - Add a rule set: add it under `rule_sets` with both a mihomo (`.mrs`) and a sing-box (`.srs`) URL,
   e.g. from `MetaCubeX/meta-rules-dat` branches `meta` and `sing`.

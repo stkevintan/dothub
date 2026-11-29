@@ -1,43 +1,50 @@
-export interface Repo {
-  repo: string;
+export interface Space {
+  name: string;
   paths: string[];
-  branch: string;
 }
 
-export interface FileEntry {
+export interface StoredFile {
   path: string;
-  sha: string;
-  size: number;
-}
-
-export interface FileContent {
-  path: string;
-  ref: string;
-  sha: string;
   content: string;
+  version: number;
+  updated_at: string;
+  updated_by: string;
+}
+
+export interface Version {
+  version: number;
+  deleted: boolean;
+  updated_at: string;
+  updated_by: string;
+}
+
+/** An API error that keeps the HTTP status (409 = changed meanwhile, 422 = invalid). */
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    public status: number,
+    public body: Record<string, unknown>,
+  ) {
+    super(message);
+  }
 }
 
 async function get<T>(path: string, params: Record<string, string> = {}): Promise<T> {
   const qs = new URLSearchParams(params).toString();
   const r = await fetch(`/ui/api${path}${qs ? "?" + qs : ""}`, { headers: { accept: "application/json" }, credentials: "same-origin" });
-  if (!r.ok) {
-    let msg = `${r.status}`;
-    try {
-      msg = ((await r.json()) as { error?: string }).error ?? msg;
-    } catch {
-      /* not JSON */
-    }
-    throw new Error(msg);
-  }
-  return (await r.json()) as T;
+  const j = (await r.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!r.ok) throw new ApiError((j.error as string) ?? String(r.status), r.status, j);
+  return j as T;
 }
 
 export const api = {
   me: () => get<{ email: string }>("/me"),
-  repos: () => get<Repo[]>("/repos"),
-  tree: (repo: string) => get<{ ref: string; files: FileEntry[] }>("/tree", { repo }),
-  file: (repo: string, path: string) => get<FileContent>("/file", { repo, path }),
-  files: (repo: string) => get<{ ref: string; files: { path: string; sha: string; content: string }[] }>("/files", { repo }),
+  spaces: () => get<Space[]>("/spaces"),
+  files: (space: string) => get<{ files: StoredFile[] }>("/files", { space }),
+  save: (space: string, path: string, content: string, baseVersion: number) =>
+    send<{ ok: true; version: number; publish: string }>("PUT", `/files?${new URLSearchParams({ space, path })}`, { content, baseVersion }),
+  history: (space: string, path: string) => get<{ versions: Version[] }>("/history", { space, path }),
+  version: (space: string, path: string, version: number) => get<{ content: string }>("/history", { space, path, version: String(version) }),
 };
 
 export interface SecretItem {
@@ -69,7 +76,7 @@ async function send<T>(method: string, path: string, body?: unknown): Promise<T>
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const j = (await r.json().catch(() => ({}))) as T & { error?: string };
-  if (!r.ok) throw new Error(j.error ?? String(r.status));
+  if (!r.ok) throw new ApiError(j.error ?? String(r.status), r.status, j as Record<string, unknown>);
   return j;
 }
 
