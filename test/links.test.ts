@@ -90,6 +90,10 @@ describe("vault nodes in render", () => {
     expect(() => vaultNodes("node-", [{ item: "node-bad", link: "wireguard://secret@h:1" }])).toThrow(/vault item "node-bad": unsupported link type "wireguard"/);
   });
 
+  it("says clearly when the vault has no nodes yet", () => {
+    expect(() => render(sources("vault_nodes: { prefix: node- }\n"), vaultLookup([]), [])).toThrow(/no nodes yet: .*"node-…".*Add node/);
+  });
+
   it("uses a placeholder node with fake secrets", () => {
     const out = render(sources("vault_nodes: { prefix: node- }\n"), fakeLookup);
     expect(parse(out.mihomo).proxies.map((p: { name: string }) => p.name)).toEqual(["vault-node"]);

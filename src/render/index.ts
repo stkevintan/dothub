@@ -69,6 +69,12 @@ export function render(src: Sources, lookup: Lookup, links: VaultLink[] = []): R
   const loaded = load(src);
   const fromVault = loaded.vault_nodes ? (fake ? [FAKE_VAULT_NODE] : vaultNodes(loaded.vault_nodes.prefix, links)) : [];
   const raw = { ...loaded, nodes: [...loaded.nodes, ...fromVault] };
+  if (!raw.nodes.length && !raw.providers.length)
+    throw new Error(
+      loaded.vault_nodes
+        ? `no nodes yet: add a share link as a bot-vault item named "${loaded.vault_nodes.prefix}…" (portal → Secrets → Add node)`
+        : "no nodes: add some to config/nodes.yaml",
+    );
   const groups = validate(raw);
   // Secrets are resolved only after validation, so error messages never contain them.
   const resolved = resolveSecrets(raw, lookup);
