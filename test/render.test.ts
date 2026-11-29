@@ -136,7 +136,7 @@ describe("render", () => {
     const read = (p: string) => readFileSync(new URL("../" + p, import.meta.url), "utf8");
     const r = render(
       {
-        nodesYaml: read("config/nodes.yaml"),
+        nodesYaml: "",
         rulesYaml: read("config/rules.yaml"),
         mihomoBaseYaml: read("base/mihomo.yaml"),
         singboxBaseJson: read("base/singbox.json"),
