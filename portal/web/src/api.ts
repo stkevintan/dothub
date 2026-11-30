@@ -96,7 +96,10 @@ export interface NodeSummary {
 
 export const nodesApi = {
   list: () => get<{ prefix: string; nodes: NodeSummary[] }>("/nodes"),
-  add: (link: string, name?: string) => send<{ ok: true; created: boolean; item: string; node: NodeSummary }>("POST", "/nodes", { link, name }),
+  get: (item: string) => get<{ item: string; node: unknown }>(`/nodes/${encodeURIComponent(item)}`),
+  add: (node: unknown) => send<{ ok: true; added: Required<Pick<NodeSummary, "item" | "name" | "type" | "server" | "port">>[]; errors: string[] }>("POST", "/nodes", { node }),
+  import: (text: string, name?: string) => send<{ ok: true; added: Required<Pick<NodeSummary, "item" | "name" | "type" | "server" | "port">>[]; errors: string[] }>("POST", "/nodes", { text, name }),
+  update: (item: string, node: unknown) => send<{ ok: true; node: { name: string } }>("PUT", `/nodes/${encodeURIComponent(item)}`, { node }),
 };
 
 export interface Run {

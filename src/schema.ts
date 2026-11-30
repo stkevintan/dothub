@@ -30,7 +30,7 @@ const transport = z.discriminatedUnion("type", [
 ]);
 
 const base = {
-  name: z.string().min(1),
+  name: z.string().trim().min(1),
   server: z.string().min(1),
   port: z.number().int().min(1).max(65535),
   udp: z.boolean().optional(),
@@ -42,6 +42,7 @@ export const nodeSchema = z.discriminatedUnion("type", [
       ...base,
       type: z.literal("ss"),
       method: z.string(),
+      // Required, except for the "none"/"plain" methods, which have no password.
       password: z.string(),
     })
     .strict(),
@@ -49,7 +50,7 @@ export const nodeSchema = z.discriminatedUnion("type", [
     .object({
       ...base,
       type: z.literal("vmess"),
-      uuid: z.string(),
+      uuid: z.string().min(1, "is required"),
       security: z.string().optional(),
       tls: tls.optional(),
       transport: transport.optional(),
@@ -59,11 +60,11 @@ export const nodeSchema = z.discriminatedUnion("type", [
     .object({
       ...base,
       type: z.literal("vless"),
-      uuid: z.string(),
+      uuid: z.string().min(1, "is required"),
       flow: z.string().optional(),
       tls: tls.optional(),
       reality: z
-        .object({ public_key: z.string(), short_id: z.string().optional() })
+        .object({ public_key: z.string().min(1, "is required"), short_id: z.string().optional() })
         .strict()
         .optional(),
       transport: transport.optional(),
@@ -73,7 +74,7 @@ export const nodeSchema = z.discriminatedUnion("type", [
     .object({
       ...base,
       type: z.literal("trojan"),
-      password: z.string(),
+      password: z.string().min(1, "is required"),
       tls: tls.optional(),
       transport: transport.optional(),
     })
@@ -82,11 +83,11 @@ export const nodeSchema = z.discriminatedUnion("type", [
     .object({
       ...base,
       type: z.literal("hysteria2"),
-      password: z.string(),
+      password: z.string().min(1, "is required"),
       up_mbps: z.number().optional(),
       down_mbps: z.number().optional(),
       obfs: z
-        .object({ type: z.literal("salamander"), password: z.string() })
+        .object({ type: z.literal("salamander"), password: z.string().min(1, "is required") })
         .strict()
         .optional(),
       tls: tls.optional(),
@@ -96,13 +97,15 @@ export const nodeSchema = z.discriminatedUnion("type", [
     .object({
       ...base,
       type: z.literal("tuic"),
-      uuid: z.string(),
-      password: z.string(),
+      uuid: z.string().min(1, "is required"),
+      password: z.string().min(1, "is required"),
       congestion_control: z.string().optional(),
       tls: tls.optional(),
     })
     .strict(),
-]);
+]).superRefine((n, ctx) => {
+  if (n.type === "ss" && !n.password && !["none", "plain"].includes(n.method)) ctx.addIssue({ code: "custom", path: ["password"], message: "is required" });
+});
 
 export const providerSchema = z
   .object({

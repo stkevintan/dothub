@@ -87,7 +87,10 @@ describe("vault nodes in render", () => {
     ];
     const out = render(sources("vault_nodes: { prefix: node- }\n"), vaultLookup([]), links);
     expect(parse(out.mihomo).proxies.map((p: { name: string }) => p.name)).toEqual(["azure", "Home"]);
-    expect(() => vaultNodes("node-", [{ item: "node-bad", link: "wireguard://secret@h:1" }])).toThrow(/vault item "node-bad": unsupported link type "wireguard"/);
+    const warnings: string[] = [];
+    expect(vaultNodes("node-", [{ item: "node-bad", link: "wireguard://secret@h:1" }, { item: "node-ok", link: "trojan://p@o.example:443#OK" }], warnings).map((n) => n.name)).toEqual(["OK"]);
+    expect(warnings).toEqual(['vault item "node-bad" skipped: unsupported link type "wireguard"']);
+    expect(warnings.join()).not.toContain("secret");
   });
 
   it("says clearly when the vault has no nodes yet", () => {

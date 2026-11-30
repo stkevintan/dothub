@@ -274,6 +274,7 @@ describe("portal secrets API", async () => {
   function setup() {
     const ciphers = new Map<string, Record<string, unknown>>();
     const dispatches: string[] = [];
+    const requests: string[] = [];
     let n = 0;
     const fetchImpl = async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(String(input));
@@ -291,6 +292,14 @@ describe("portal secrets API", async () => {
       }
       if (url.pathname === "/identity/connect/token") return Response.json({ access_token: "AT", expires_in: 3600 });
       if (url.pathname === "/api/sync") return Response.json({ ciphers: [...ciphers.values()] });
+      if (url.pathname === "/api/ciphers/import" && method === "POST") {
+        for (const c of (JSON.parse(String(init!.body)) as { ciphers: Record<string, unknown>[] }).ciphers) {
+          const id = `c${++n}`;
+          ciphers.set(id, { ...c, id, revisionDate: "r", deletedDate: null });
+        }
+        return new Response("");
+      }
+      requests.push(`${method} ${url.pathname}`);
       if (url.pathname === "/api/ciphers" && method === "POST") {
         const id = `c${++n}`;
         ciphers.set(id, { ...JSON.parse(String(init!.body)), id, revisionDate: "r", deletedDate: null });
@@ -336,7 +345,7 @@ describe("portal secrets API", async () => {
     void seed("rules/default.yaml", read("rules/default.yaml"));
     void seed("base/mihomo.yaml", read("base/mihomo.yaml"));
     void seed("base/singbox.json", read("base/singbox.json"));
-    return { ciphers, call, env, dispatches };
+    return { ciphers, call, env, dispatches, requests };
   }
 
   it("lists items with the config's needs and what is missing", async () => {
@@ -430,11 +439,11 @@ describe("portal secrets API", async () => {
     const r = await call("POST", "/ui/api/nodes", { link });
     const text = await r.text();
     expect(r.status).toBe(200);
-    expect(JSON.parse(text)).toEqual({ ok: true, created: true, item: "node-home-ss", node: { name: "Home-SS", type: "ss", server: "home.example", port: 33851 }, publish: "started" });
+    expect(JSON.parse(text)).toEqual({ ok: true, added: [{ item: "node-home-ss", name: "Home-SS", type: "ss", server: "home.example", port: 33851 }], errors: [], publish: "started" });
     expect(text).not.toContain("topsecret");
 
-    const named = await call("POST", "/ui/api/nodes", { link: "trojan://pw2@azure.example:443", name: "Azure" });
-    expect(((await named.json()) as { item: string }).item).toBe("node-azure");
+    const named = await call("POST", "/ui/api/nodes", { link: "trojan://pw2@azure.example:443#Azure" });
+    expect(((await named.json()) as { added: { item: string }[] }).added[0]!.item).toBe("node-azure");
 
     const list = await (await call("GET", "/ui/api/nodes")).text();
     expect(JSON.parse(list)).toEqual({
@@ -467,6 +476,92 @@ describe("portal secrets API", async () => {
     expect((await call("POST", "/ui/api/publish", undefined, {})).status).toBe(403);
     const off = (await (await call("PUT", "/ui/api/secrets/x", { value: "v" }, { "x-portal": "1" }, { ...env, PUBLISH: undefined })).json()) as { publish: string };
     expect(off.publish).toBe("not configured");
+  });
+
+  it("adds nodes from the form, edits them keeping hidden credentials, imports clash YAML", async () => {
+    const { call } = setup();
+    const node = { name: "JP", type: "vless", server: "jp.example", port: 443, uuid: "secret-uuid", flow: "xtls-rprx-vision", tls: { sni: "www.example.com" }, reality: { public_key: "PK", short_id: "ab" } };
+    const r = await call("POST", "/ui/api/nodes", { node });
+    expect(await r.json()).toMatchObject({ added: [{ item: "node-jp", name: "JP", type: "vless" }] });
+    expect((await call("POST", "/ui/api/nodes", { node })).status).toBe(409);
+    expect((await call("POST", "/ui/api/nodes", { node: { ...node, name: "X", uuid: "" } })).status).toBe(400);
+
+    // The edit form gets everything but the credentials.
+    const got = (await (await call("GET", "/ui/api/nodes/node-jp")).json()) as { node: Record<string, unknown> };
+    expect(got.node).toMatchObject({ name: "JP", server: "jp.example", uuid: "", reality: { public_key: "PK" } });
+    expect(JSON.stringify(got)).not.toContain("secret-uuid");
+
+    // Saving with an empty uuid keeps the stored one.
+    expect((await call("PUT", "/ui/api/nodes/node-jp", { node: { ...got.node, port: 8443 } })).status).toBe(200);
+    const yaml = (await (await call("GET", "/ui/api/subscriptions")).json()) as { nodes: string[] };
+    expect(yaml.nodes).toContain("JP");
+
+    const clash = "proxies:\n  - { name: HK, type: ss, server: hk.example, port: 8388, cipher: aes-256-gcm, password: p }\n  - { name: Bad, type: wireguard, server: x, port: 1 }\n";
+    const imp = (await (await call("POST", "/ui/api/nodes", { text: clash })).json()) as { added: { name: string }[]; errors: string[] };
+    expect(imp.added.map((a) => a.name)).toEqual(["HK"]);
+    expect(imp.errors).toEqual(['proxy 2: proxy type "wireguard" is not supported']);
+  });
+
+  it("imports non-ASCII names into unique items and refuses real duplicates, group names and renames", async () => {
+    const { call } = setup();
+    const yaml = [
+      "proxies:",
+      "  - { name: '🇭🇰 香港 01', type: trojan, server: a.example, port: 443, password: p }",
+      "  - { name: '🇭🇰 香港 02', type: trojan, server: b.example, port: 443, password: p }",
+      "  - { name: '🇯🇵 日本 01', type: trojan, server: c.example, port: 443, password: p }",
+      "  - { name: '香港', type: trojan, server: d.example, port: 443, password: p }",
+      "  - { name: Proxy, type: trojan, server: e.example, port: 443, password: p }",
+    ].join("\n");
+    const r = (await (await call("POST", "/ui/api/nodes", { text: yaml })).json()) as { added: { item: string; name: string }[]; errors: string[] };
+    expect(r.added.map((a) => a.name)).toEqual(["🇭🇰 香港 01", "🇭🇰 香港 02", "🇯🇵 日本 01", "香港"]);
+    expect(new Set(r.added.map((a) => a.item)).size).toBe(4);
+    for (const a of r.added) expect(a.item).toMatch(/^node-[a-z0-9._-]+$/);
+    expect(r.errors).toEqual(['"Proxy": "Proxy" is the name of a group or a built-in target']);
+
+    const again = (await (await call("POST", "/ui/api/nodes", { text: yaml })).json()) as { errors: string[] };
+    expect(again.errors[0]).toMatch(/already exists/);
+
+    // Renaming through edit is refused; other edits keep the name.
+    const item = r.added[0]!.item;
+    const got = (await (await call("GET", `/ui/api/nodes/${item}`)).json()) as { node: Record<string, unknown> };
+    expect((await call("PUT", `/ui/api/nodes/${item}`, { node: { ...got.node, name: "HK" } })).status).toBe(400);
+    expect((await call("PUT", `/ui/api/nodes/${item}`, { node: { ...got.node, port: 8443 } })).status).toBe(200);
+
+    // A single link without #name takes the Name field; without it the error says so.
+    const named = (await (await call("POST", "/ui/api/nodes", { text: "trojan://pw@z.example:443", name: "Zed" })).json()) as { added: { name: string }[] };
+    expect(named.added[0]!.name).toBe("Zed");
+    const unnamed = await call("POST", "/ui/api/nodes", { text: "trojan://pw@y.example:443" });
+    expect(((await unnamed.json()) as { error: string }).error).toMatch(/add "#Name" to it or fill in the Name field/);
+  });
+
+  it("opens broken nodes for re-entry and replaces them; requires Reality keys and obfs passwords", async () => {
+    const { call } = setup();
+    // A stored link that is now refused (VMess alterId).
+    const old = "vmess://" + Buffer.from(JSON.stringify({ v: "2", ps: "Old", add: "o.example", port: "443", id: "u", aid: 64, net: "tcp" })).toString("base64");
+    // Store the broken value directly (node items are not protected on the generic route).
+    expect((await call("PUT", "/ui/api/secrets/node-old", { value: old })).status).toBe(200);
+    const got = await call("GET", "/ui/api/nodes/node-old");
+    expect(got.status).toBe(422);
+    expect(await got.json()).toMatchObject({ broken: true, error: expect.stringMatching(/alterId/) });
+    const fixed = { name: "Old", type: "vmess", server: "o.example", port: 443, uuid: "new-uuid" };
+    expect((await call("PUT", "/ui/api/nodes/node-old", { node: fixed })).status).toBe(200);
+    expect((await call("GET", "/ui/api/nodes/node-old")).status).toBe(200);
+
+    const reality = { name: "R", type: "vless", server: "r.example", port: 443, uuid: "u", tls: {}, reality: { public_key: "" } };
+    expect(((await (await call("POST", "/ui/api/nodes", { node: reality })).json()) as { error: string }).error).toMatch(/reality.public_key: is required/);
+    const hy = { name: "H", type: "hysteria2", server: "h.example", port: 443, password: "p", obfs: { type: "salamander", password: "" } };
+    expect(((await (await call("POST", "/ui/api/nodes", { node: hy })).json()) as { error: string }).error).toMatch(/obfs.password: is required/);
+  });
+
+  it("imports a large Clash list with a bounded number of vault requests", async () => {
+    const { call, requests } = setup();
+    const yaml = "proxies:\n" + Array.from({ length: 80 }, (_, i) => `  - { name: N${i}, type: trojan, server: n${i}.example, port: 443, password: p }`).join("\n");
+    requests.length = 0;
+    const r = (await (await call("POST", "/ui/api/nodes", { text: yaml })).json()) as { added: unknown[] };
+    expect(r.added).toHaveLength(80);
+    // Sync/list reads plus one bulk write, independent of the number of nodes.
+    expect(requests.length).toBeLessThan(10);
+    expect(((await (await call("GET", "/ui/api/nodes")).json()) as { nodes: unknown[] }).nodes).toHaveLength(80);
   });
 
   it("rejects secrets calls without a valid JWT", async () => {

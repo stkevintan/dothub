@@ -30,6 +30,8 @@ function port(u: URL, fallback?: number): number {
 }
 
 function tls(q: URLSearchParams, defaultSni?: string) {
+  // Certificate pins cannot be carried to both clients; refuse rather than drop them.
+  if (q.get("pinSHA256") || q.get("pcs")) throw new Error("certificate pinning is not supported");
   const sni = q.get("sni") || q.get("peer") || defaultSni;
   const insecure = ["1", "true"].includes(q.get("allowInsecure") ?? q.get("insecure") ?? "");
   const alpn = q.get("alpn")?.split(",").filter(Boolean);
@@ -55,7 +57,8 @@ function clean<T>(o: T): T {
     for (const [k, v] of Object.entries(o)) {
       if (v === undefined) continue;
       const c = clean(v);
-      if (c && typeof c === "object" && !Array.isArray(c) && !Object.keys(c).length) continue;
+      // An empty `tls` still means "TLS on" (server name defaults to the server): keep it.
+      if (c && typeof c === "object" && !Array.isArray(c) && !Object.keys(c).length && k !== "tls") continue;
       out[k] = c;
     }
     return out as T;
@@ -72,6 +75,8 @@ export function parseShareLink(link: string, fallbackName?: string): Node {
   let node: unknown;
   if (scheme === "vmess") {
     const j = JSON.parse(b64decode(trimmed.slice(8).split("#")[0]!)) as Record<string, string | number | undefined>;
+    // Rendered with alterId 0 (AEAD); a legacy alter ID would change the authentication.
+    if (Number(j.aid ?? 0) !== 0) throw new Error("VMess alterId other than 0 is not supported");
     const q = new URLSearchParams();
     for (const [k, v] of Object.entries(j)) if (v !== undefined && v !== "") q.set(k, String(v));
     const useTls = j.tls === "tls";
@@ -159,10 +164,10 @@ export function parseShareLink(link: string, fallbackName?: string): Node {
     } else throw new Error(`unsupported link type "${scheme}"`);
   }
 
+  if (!(node as { name?: string }).name) throw new Error(`${scheme} link has no name: add "#Name" to it or fill in the Name field`);
   const parsed = nodeSchema.safeParse(clean(node));
   if (!parsed.success)
     throw new Error(`invalid ${scheme} link: ` + parsed.error.issues.map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`).join("; "));
-  if (!parsed.data.name) throw new Error(`${scheme} link has no name (#Name) and no fallback`);
   return parsed.data;
 }
 

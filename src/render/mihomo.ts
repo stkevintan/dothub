@@ -25,7 +25,9 @@ function transportFields(n: Node): Obj {
 }
 
 export function proxy(n: Node): Obj {
-  const common = { name: n.name, server: n.server, port: n.port, udp: n.udp ?? true };
+  // hysteria2 and tuic are UDP protocols: UDP relay stays on (sing-box has no switch for them either).
+  const udpSwitch = n.type === "ss" || n.type === "vmess" || n.type === "vless" || n.type === "trojan";
+  const common = { name: n.name, server: n.server, port: n.port, udp: udpSwitch ? (n.udp ?? true) : true };
   switch (n.type) {
     case "ss":
       return clean({ ...common, type: "ss", cipher: n.method, password: n.password });

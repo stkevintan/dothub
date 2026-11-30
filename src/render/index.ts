@@ -1,6 +1,6 @@
 import { parse, stringify } from "yaml";
 import { nodesFileSchema, rulesFileSchema, validate, type Config } from "../schema.js";
-import { parseShareLink } from "../links.js";
+import { parseNodeValue } from "../clash.js";
 import { fakeLookup, resolveSecrets, shapeFakes, type Lookup } from "../secrets.js";
 import { selectNodes, type Selection } from "../subscriptions.js";
 import { renderMihomo } from "./mihomo.js";
@@ -23,17 +23,20 @@ export interface VaultLink {
 const FAKE_VAULT_NODE = { name: "vault-node", type: "ss" as const, server: "vault-node.example.com", port: 8388, method: "aes-256-gcm", password: "fake" };
 
 /** Nodes from vault_nodes; errors name the item, never the link. */
-export function vaultNodes(prefix: string, links: VaultLink[]) {
-  const errors: string[] = [];
+/**
+ * Nodes from vault items with the prefix. An item that does not parse (e.g. a stored link with
+ * a setting that is refused since) is skipped with a warning: one bad item must not stop every
+ * subscription from publishing. The portal shows such items with their error.
+ */
+export function vaultNodes(prefix: string, links: VaultLink[], warnings: string[] = []) {
   const nodes = [];
   for (const { item, link } of links.filter((l) => l.item.startsWith(prefix)).sort((a, b) => a.item.localeCompare(b.item))) {
     try {
-      nodes.push(parseShareLink(link, item.slice(prefix.length)));
+      nodes.push(parseNodeValue(link, item.slice(prefix.length)));
     } catch (e) {
-      errors.push(`vault item "${item}": ${(e as Error).message}`);
+      warnings.push(`vault item "${item}" skipped: ${(e as Error).message}`);
     }
   }
-  if (errors.length) throw new Error("vault nodes are invalid:\n  - " + errors.join("\n  - "));
   return nodes;
 }
 
@@ -72,7 +75,8 @@ function load(src: Sources): Config {
 export function render(src: Sources, lookup: Lookup, links: VaultLink[] = [], selection?: Selection): Rendered {
   const fake = lookup === fakeLookup;
   const loaded = load(src);
-  const fromVault = loaded.vault_nodes ? (fake ? [FAKE_VAULT_NODE] : vaultNodes(loaded.vault_nodes.prefix, links)) : [];
+  const skipped: string[] = [];
+  const fromVault = loaded.vault_nodes ? (fake ? [FAKE_VAULT_NODE] : vaultNodes(loaded.vault_nodes.prefix, links, skipped)) : [];
   const all = [...loaded.nodes, ...fromVault];
   // With fake secrets the real node names are unknown: keep the placeholder.
   const raw = { ...loaded, nodes: fake ? all : selectNodes(all, selection).nodes };
@@ -93,6 +97,6 @@ export function render(src: Sources, lookup: Lookup, links: VaultLink[] = [], se
   return {
     mihomo: stringify(mihomo, { lineWidth: 0 }),
     singbox: JSON.stringify(sb.config, null, 2) + "\n",
-    warnings: sb.warnings,
+    warnings: [...skipped, ...sb.warnings],
   };
 }
