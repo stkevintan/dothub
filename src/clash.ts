@@ -91,6 +91,10 @@ function transport(p: Obj) {
 /** One clash proxy mapping → node. Errors never include credentials. */
 export function fromClash(p: Obj): Node {
   const type = s(p.type);
+  // Settings that change where or how traffic goes: refused, never dropped.
+  if (s(p["dialer-proxy"])) throw new Error("dialer-proxy (chained proxies) is not supported");
+  if (p.smux && isTrue((p.smux as Obj).enabled)) throw new Error("smux (multiplexing) is not supported");
+  if (s(p.ports) || s(p["hop-interval"])) throw new Error("port hopping (ports / hop-interval) is not supported");
   // mihomo: udp defaults to off for ss/vmess/vless/trojan; hysteria2 and tuic are UDP anyway.
   const udpDefaultOff = type === "ss" || type === "vmess" || type === "vless" || type === "trojan";
   const udp = udpDefaultOff ? (isTrue(p.udp) ? undefined : false) : undefined; // hysteria2/tuic: always UDP

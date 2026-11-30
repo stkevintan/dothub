@@ -231,3 +231,13 @@ describe("scalars keep the text they were written as", () => {
     expect((parseNodeValue(by.T!.value) as { password: string }).password).toBe("00123456");
   });
 });
+
+describe("clash settings that change the route", () => {
+  it("are refused", () => {
+    const base = { name: "T", type: "trojan", server: "t.example", port: 443, password: "p" };
+    expect(() => fromClash({ ...base, "dialer-proxy": "relay" })).toThrow(/dialer-proxy/);
+    expect(() => fromClash({ ...base, smux: { enabled: true } })).toThrow(/smux/);
+    expect(() => fromClash({ ...base, smux: { enabled: false } })).not.toThrow();
+    expect(() => fromClash({ name: "H", type: "hysteria2", server: "h.example", port: 443, password: "p", ports: "20000-30000" })).toThrow(/port hopping/);
+  });
+});
