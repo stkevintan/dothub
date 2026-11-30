@@ -42,7 +42,8 @@ export const nodeSchema = z.discriminatedUnion("type", [
       ...base,
       type: z.literal("ss"),
       method: z.string(),
-      password: z.string().min(1, "is required"),
+      // Required, except for the "none"/"plain" methods, which have no password.
+      password: z.string(),
     })
     .strict(),
   z
@@ -102,7 +103,9 @@ export const nodeSchema = z.discriminatedUnion("type", [
       tls: tls.optional(),
     })
     .strict(),
-]);
+]).superRefine((n, ctx) => {
+  if (n.type === "ss" && !n.password && !["none", "plain"].includes(n.method)) ctx.addIssue({ code: "custom", path: ["password"], message: "is required" });
+});
 
 export const providerSchema = z
   .object({

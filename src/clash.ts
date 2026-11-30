@@ -11,8 +11,9 @@ type Obj = Record<string, unknown>;
 
 const s = (v: unknown) => (v === undefined || v === null || v === "" ? undefined : String(v));
 const n = (v: unknown) => (v === undefined || v === null || v === "" ? undefined : Number(v));
-const isTrue = (v: unknown) => v === true || v === "true";
-const isFalse = (v: unknown) => v === false || v === "false";
+// YAML core booleans (what mihomo reads): true/True/TRUE, false/False/FALSE.
+const isTrue = (v: unknown) => v === true || (typeof v === "string" && /^true$/i.test(v));
+const isFalse = (v: unknown) => v === false || (typeof v === "string" && /^false$/i.test(v));
 const b = (v: unknown) => (isTrue(v) ? true : undefined);
 
 /**
@@ -29,7 +30,8 @@ export function parseText(text: string): unknown {
       // not JSON: a YAML flow mapping/sequence
     }
   }
-  return parse(t, { schema: "failsafe" });
+  // merge: YAML `<<: *anchor` keys, which hand-written Clash configs use to share settings.
+  return parse(t, { schema: "failsafe", merge: true });
 }
 const PREFIX: Record<string, number> = { "": 1e-6, k: 1e-3, m: 1, g: 1e3, t: 1e6 };
 
@@ -103,7 +105,7 @@ export function fromClash(p: Obj): Node {
   switch (type) {
     case "ss":
       if (p.plugin) throw new Error("ss plugins are not supported");
-      node = { ...base, type: "ss", method: s(p.cipher), password: s(p.password) };
+      node = { ...base, type: "ss", method: s(p.cipher), password: p.password === undefined || p.password === null ? undefined : String(p.password) }; // "" is valid for method none
       break;
     case "vmess":
       // Rendered with alterId 0 (AEAD); legacy alter IDs would change the authentication.

@@ -241,3 +241,21 @@ describe("clash settings that change the route", () => {
     expect(() => fromClash({ name: "H", type: "hysteria2", server: "h.example", port: 443, password: "p", ports: "20000-30000" })).toThrow(/port hopping/);
   });
 });
+
+describe("review round: booleans, merge keys, ss none", () => {
+  it("reads True/TRUE as booleans, honours YAML merge keys, allows ss method none without password", () => {
+    const yaml = [
+      "common: &c { udp: TRUE, skip-cert-verify: True }",
+      "proxies:",
+      "  - { <<: *c, name: V, type: vmess, server: v.example, port: 443, uuid: u, tls: True }",
+      "  - { name: N, type: ss, server: n.example, port: 8388, cipher: none, password: '' }",
+    ].join("\n");
+    const r = parsePasted(yaml);
+    expect(r.errors).toEqual([]);
+    const v = r.nodes[0]!.node as { tls?: { insecure?: boolean }; udp?: boolean };
+    expect(v.tls).toMatchObject({ insecure: true });
+    expect(v.udp).toBeUndefined();
+    expect(r.nodes[1]!.node).toMatchObject({ method: "none", password: "" });
+    expect(() => fromClash({ name: "X", type: "ss", server: "x", port: 1, cipher: "aes-128-gcm", password: "" })).toThrow(/password: is required/);
+  });
+});

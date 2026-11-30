@@ -10,7 +10,7 @@ type Obj = Record<string, unknown>;
 export const NON_PROXY = new Set(["selector", "urltest", "direct", "block", "dns"]);
 
 const s = (v: unknown) => (v === undefined || v === null || v === "" ? undefined : String(v));
-const on = (v: unknown) => v === true || v === "true";
+const on = (v: unknown) => v === true || (typeof v === "string" && /^true$/i.test(v));
 
 function clean<T>(o: T): T {
   if (Array.isArray(o)) return o.map(clean) as T;
@@ -42,7 +42,7 @@ function tls(o: Obj): { tls?: Obj; reality?: Obj } {
       alpn: Array.isArray(t.alpn) ? t.alpn.map(String) : undefined,
       fingerprint: on(utls?.enabled) ? s(utls?.fingerprint) : undefined,
     },
-    reality: on(reality?.enabled) ? { public_key: s(reality.public_key) ?? "", short_id: s(reality.short_id) } : undefined,
+    reality: on(reality?.enabled) ? { public_key: s(reality!.public_key) ?? "", short_id: s(reality!.short_id) } : undefined,
   };
 }
 
