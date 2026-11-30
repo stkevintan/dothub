@@ -184,11 +184,13 @@ function Text({ label, value, set, hint, type = "text", secret, placeholder, gen
 }
 
 function Select({ label, value, set, options }: { label: string; value: string; set: (v: string) => void; options: [string, string][] }) {
+  // A stored value the list does not offer (e.g. imported "aes-192-gcm") stays visible and selected.
+  const all: [string, string][] = options.some(([v]) => v === value) ? options : [[value, `${value} (current)`], ...options];
   return (
     <label>
       {label}
       <select value={value} onChange={(e) => set((e.target as HTMLSelectElement).value)}>
-        {options.map(([v, l]) => (
+        {all.map(([v, l]) => (
           <option key={v} value={v}>
             {l}
           </option>
