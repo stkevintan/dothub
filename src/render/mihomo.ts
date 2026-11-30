@@ -1,4 +1,5 @@
 import type { Config, Node, ResolvedGroup, Rule } from "../schema.js";
+import { downloadGroup } from "../schema.js";
 
 type Obj = Record<string, unknown>;
 
@@ -123,8 +124,7 @@ export function renderMihomo(cfg: Config, groups: ResolvedGroup[], baseCfg: Obj)
           format: formatOf(rs.mihomo),
           url: rs.mihomo,
           interval: 86400,
-          // Download through the final group so rule files load where GitHub is blocked.
-          proxy: cfg.final === "REJECT" ? undefined : cfg.final,
+          proxy: downloadGroup(cfg),
         }),
       ]),
   );

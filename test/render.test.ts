@@ -147,6 +147,83 @@ describe("render", () => {
   });
 });
 
+describe("blacklist mode (final DIRECT)", () => {
+  const read = (p: string) => readFileSync(new URL("../" + p, import.meta.url), "utf8");
+  const base = { mihomoBaseYaml: read("defaults/base/mihomo.yaml"), singboxBaseJson: read("defaults/base/singbox.json") };
+  const one = `nodes:\n  - { name: A, type: ss, server: a.test, port: 1, method: aes-128-gcm, password: p }\n`;
+  const sets = `
+rule_sets:
+  cn: { behavior: domain, mihomo: "https://x.test/cn.mrs", singbox: "https://x.test/cn.srs" }
+  gfw: { behavior: domain, mihomo: "https://x.test/gfw.mrs", singbox: "https://x.test/gfw.srs" }
+  tg: { behavior: ipcidr, mihomo: "https://x.test/tg.mrs", singbox: "https://x.test/tg.srs" }
+  geosite-cn: { behavior: domain, mihomo: "https://x.test/gcn.mrs", singbox: "https://x.test/gcn.srs" }`;
+  const blacklist = `
+groups:
+  - { name: Proxy, type: select, include: ".*" }${sets}
+rules:
+  - { rule_set: [cn], target: DIRECT }
+  - { domain_suffix: [ads.test], target: REJECT }
+  - { domain_keyword: [ai], target: Proxy }
+  - { rule_set: [gfw, tg], target: Proxy }
+  - { rule_set: [tg], target: Proxy }
+  - { ip_cidr: ["10.0.0.0/8"], target: Proxy }
+final: DIRECT
+`;
+
+  it("makes sing-box DNS follow the route rules: proxied domains fake IP, the rest local", () => {
+    const out = render({ nodesYaml: one, rulesYaml: blacklist, ...base }, fakeLookup);
+    const s = JSON.parse(out.singbox);
+    expect(s.dns.rules).toEqual([
+      { rule_set: ["cn"], server: "local" },
+      { domain_keyword: ["ai"], query_type: ["A"], server: "fakeip" },
+      { domain_keyword: ["ai"], server: "remote" },
+      { rule_set: ["gfw"], query_type: ["A"], server: "fakeip" },
+      { rule_set: ["gfw"], server: "remote" },
+    ]);
+    expect(s.dns.final).toBe("local");
+    expect(s.dns.servers).toEqual(JSON.parse(base.singboxBaseJson).dns.servers);
+    expect(s.route.final).toBe("DIRECT");
+    // geosite-cn is no longer referenced (not by the route, not by the DNS): not declared.
+    expect(s.route.rule_set.map((r: any) => r.tag)).toEqual(["cn", "gfw", "tg"]);
+    // Rule files download through Proxy, not DIRECT (GitHub may be blocked).
+    expect(new Set(s.route.rule_set.map((r: any) => r.download_detour))).toEqual(new Set(["Proxy"]));
+    const m = parse(out.mihomo);
+    expect(new Set(Object.values(m["rule-providers"]).map((p: any) => p.proxy))).toEqual(new Set(["Proxy"]));
+    expect(m.rules.at(-1)).toBe("MATCH,DIRECT");
+  });
+
+  it("leaves the base DNS alone when final is a proxy, and declares the rule sets it uses", () => {
+    const whitelist = `
+groups:
+  - { name: Proxy, type: select, include: ".*" }${sets}
+rules:
+  - { rule_set: [cn], target: DIRECT }
+final: Proxy
+`;
+    const s = JSON.parse(render({ nodesYaml: one, rulesYaml: whitelist, ...base }, fakeLookup).singbox);
+    expect(s.dns).toEqual(JSON.parse(base.singboxBaseJson).dns);
+    // The base DNS refers to geosite-cn although no route rule does: it must still be declared.
+    expect(s.route.rule_set.map((r: any) => r.tag)).toEqual(["cn", "geosite-cn"]);
+  });
+
+  it("keeps the base DNS and warns when it has no local server", () => {
+    const dns = { servers: [{ type: "https", tag: "remote", server: "1.1.1.1", detour: "Proxy" }], rules: [], final: "remote" };
+    const out = render({ nodesYaml: one, rulesYaml: blacklist, ...base, singboxBaseJson: JSON.stringify({ dns, route: {} }) }, fakeLookup);
+    expect(JSON.parse(out.singbox).dns).toEqual(dns);
+    expect(out.warnings.join("\n")).toMatch(/no local server/);
+  });
+
+  it("renders the repository's blacklist rule set", () => {
+    const out = render({ nodesYaml: one, rulesYaml: read("defaults/rules/blacklist.yaml"), ...base }, fakeLookup);
+    const s = JSON.parse(out.singbox);
+    expect(s.dns.final).toBe("local");
+    expect(s.dns.rules[0]).toEqual({ rule_set: ["private"], server: "local" });
+    expect(s.dns.rules.some((r: any) => r.rule_set?.includes("ads"))).toBe(false);
+    expect(s.dns.rules.some((r: any) => r.rule_set?.includes("telegram-ip"))).toBe(false);
+    expect(out.warnings).toEqual([]);
+  });
+});
+
 describe("validation", () => {
   const fails = (over: Partial<Sources>) => () => render(src(over), vault);
 
