@@ -1,0 +1,65 @@
+import { describe, expect, it } from "vitest";
+import { fromClash, mergeSecrets, nodeValue, parseNodeValue, parsePasted, redact } from "../src/clash.js";
+import { proxy } from "../src/render/mihomo.js";
+import { vaultNodes } from "../src/render/index.js";
+
+const PROXIES = [
+  { name: "SS", type: "ss", server: "a.example", port: 8388, udp: true, cipher: "2022-blake3-aes-128-gcm", password: "AAAAAAAAAAAAAAAAAAAAAA==" },
+  { name: "TJ", type: "trojan", server: "b.example", port: 443, udp: true, password: "p", sni: "b.example", "skip-cert-verify": true, network: "ws", "ws-opts": { path: "/ws", headers: { Host: "h.example" } } },
+  {
+    name: "VL", type: "vless", server: "c.example", port: 443, udp: true, uuid: "u", flow: "xtls-rprx-vision", tls: true, servername: "www.example.com", "client-fingerprint": "chrome",
+    "reality-opts": { "public-key": "PK", "short-id": "ab" },
+  },
+  { name: "VM", type: "vmess", server: "d.example", port: 443, udp: true, uuid: "u", alterId: 0, cipher: "auto", tls: true, servername: "d.example", network: "grpc", "grpc-opts": { "grpc-service-name": "svc" } },
+  { name: "HY", type: "hysteria2", server: "e.example", port: 443, udp: true, password: "p", up: "20 Mbps", down: "100 Mbps", obfs: "salamander", "obfs-password": "o", sni: "e.example" },
+  { name: "TU", type: "tuic", server: "f.example", port: 443, udp: true, uuid: "u", password: "p", "congestion-controller": "bbr", sni: "f.example", alpn: ["h3"] },
+];
+
+describe("clash proxies", () => {
+  for (const p of PROXIES)
+    it(`round-trips ${p.type} through the renderer`, () => {
+      expect(proxy(fromClash(p))).toEqual(p);
+    });
+
+  it("rejects what cannot be rendered, without echoing credentials", () => {
+    expect(() => fromClash({ name: "x", type: "wireguard", server: "s", port: 1 })).toThrow(/wireguard/);
+    expect(() => fromClash({ name: "x", type: "ss", server: "s", port: 1, cipher: "aes-128-gcm", password: "secret", plugin: "obfs" })).toThrow(/plugins/);
+    try {
+      fromClash({ name: "x", type: "ss", server: "s", port: "nope", cipher: "aes-128-gcm", password: "secret" });
+    } catch (e) {
+      expect((e as Error).message).not.toContain("secret");
+    }
+  });
+
+  it("splits pasted input: links per line, a whole config, a list, or one proxy", () => {
+    expect(parsePasted("trojan://p@a.example:443#A\nss://YWVzLTEyOC1nY206cA@b.example:1#B").nodes.map((x) => x.node.name)).toEqual(["A", "B"]);
+    expect(parsePasted("mixed-port: 7890\nproxies:\n  - { name: X, type: trojan, server: x.example, port: 443, password: p }\n").nodes.map((x) => x.node.name)).toEqual(["X"]);
+    expect(parsePasted("- { name: Y, type: trojan, server: y.example, port: 443, password: p }").nodes).toHaveLength(1);
+    expect(parsePasted("{ name: Z, type: trojan, server: z.example, port: 443, password: p }").nodes).toHaveLength(1);
+    expect(parsePasted("hello: world").errors[0]).toMatch(/not supported/);
+  });
+});
+
+describe("node values in the vault", () => {
+  it("accepts share links, clash JSON and the native format", () => {
+    const native = nodeValue({ name: "N", type: "trojan", server: "n.example", port: 443, password: "p" });
+    const nodes = vaultNodes("node-", [
+      { item: "node-a", link: "trojan://p@a.example:443#A" },
+      { item: "node-b", link: JSON.stringify(PROXIES[0]) },
+      { item: "node-n", link: native },
+    ]);
+    expect(nodes.map((x) => x.name)).toEqual(["A", "SS", "N"]);
+    expect(parseNodeValue(native).type).toBe("trojan");
+  });
+
+  it("redacts credentials and merges them back when left empty", () => {
+    const n = fromClash(PROXIES[4]!);
+    const r = redact(n) as unknown as Record<string, unknown>;
+    expect(r.password).toBe("");
+    expect((r.obfs as Record<string, unknown>).password).toBe("");
+    const merged = mergeSecrets(n, { ...r, port: 8443 }) as Record<string, unknown>;
+    expect(merged).toMatchObject({ password: "p", port: 8443, obfs: { password: "o" } });
+    // Switching protocol does not carry credentials over.
+    expect(mergeSecrets(n, { ...r, type: "trojan" }).password).toBe("");
+  });
+});

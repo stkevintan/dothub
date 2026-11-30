@@ -3,7 +3,9 @@
  */
 import { parse } from "yaml";
 import { BitwardenClient, BitwardenError, randomToken, type ItemSummary } from "@rustup/bitwarden-sdk";
-import { describeNode, parseShareLink } from "../../src/links.js";
+import { mergeSecrets, nodeValue, parseNodeValue, parsePasted, redact } from "../../src/clash.js";
+import { describeNode } from "../../src/links.js";
+import { nodeSchema } from "../../src/schema.js";
 import { REF, listRefs } from "../../src/secrets.js";
 import type { GitHub } from "./github.js";
 
@@ -132,37 +134,82 @@ export async function secretsApi(req: Request, route: string, env: SecretsEnv, f
       if (req.method === "GET") return json({ runs: await gh.runs(c.repo, c.workflow, c.ref) });
     }
     const prefix = env.NODE_PREFIX || "node-";
+    const itemFor = (name: string) => {
+      const slug = name.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 64 - prefix.length);
+      return slug ? prefix + slug : undefined;
+    };
+    const nodeErr = (r: { success: false; error: { issues: { path: PropertyKey[]; message: string }[] } }) =>
+      r.error.issues.map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`).join("; ");
+
     if (route === "/nodes" && req.method === "GET") {
-      // Summaries only (type, server, port): links are decrypted here and never returned.
+      // Summaries only (type, server, port): values are decrypted here and never returned.
       const nodes = [];
       for (const i of await vault.getAll((n) => n.startsWith(prefix))) {
-        const link = i.login?.password;
         try {
-          if (!link) throw new Error("no link in the password field");
-          nodes.push({ item: i.name, ...describeNode(parseShareLink(link, i.name.slice(prefix.length))) });
+          nodes.push({ item: i.name, ...describeNode(parseNodeValue(i.login?.password ?? "", i.name.slice(prefix.length))) });
         } catch (e) {
           nodes.push({ item: i.name, error: (e as Error).message });
         }
       }
       return json({ prefix, nodes });
     }
+    const one = route.match(/^\/nodes\/([^/]+)$/);
+    if (one && req.method === "GET") {
+      // For the edit form: everything except the credentials (password, uuid, obfs password).
+      const item = decodeURIComponent(one[1]!);
+      if (!item.startsWith(prefix)) return json({ error: "not a node" }, 404);
+      const it = await vault.get(item);
+      if (!it) return json({ error: "no such node" }, 404);
+      return json({ item, node: redact(parseNodeValue(it.login?.password ?? "", item.slice(prefix.length))) });
+    }
     if (route === "/nodes" && req.method === "POST") {
-      const body = (await req.json().catch(() => null)) as { link?: unknown; name?: unknown } | null;
-      if (!body || typeof body.link !== "string" || body.link.length > 4096) return json({ error: "link must be a string" }, 400);
-      const wanted = typeof body.name === "string" && body.name.trim() ? body.name.trim() : undefined;
-      let node;
-      try {
-        node = parseShareLink(body.link, wanted);
-      } catch (e) {
-        return json({ error: (e as Error).message }, 400);
+      const body = (await req.json().catch(() => null)) as { node?: unknown; text?: unknown; link?: unknown } | null;
+      if (!body) return json({ error: "invalid JSON" }, 400);
+      const existing = new Set((await vault.list()).map((i) => i.name));
+      // Form: one node in this project's format.
+      if (body.node !== undefined) {
+        const r = nodeSchema.safeParse(body.node);
+        if (!r.success) return json({ error: nodeErr(r) }, 400);
+        const item = itemFor(r.data.name);
+        if (!item) return json({ error: "give the node a name" }, 400);
+        if (existing.has(item)) return json({ error: `a node named "${r.data.name}" already exists` }, 409);
+        await vault.setValue(item, nodeValue(r.data));
+        return json({ ok: true, added: [{ item, ...describeNode(r.data) }], errors: [], publish: await publish(env, gh) });
       }
-      const slug = (wanted ?? node.name).toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 64 - prefix.length);
-      if (!slug) return json({ error: "give the node a name" }, 400);
-      const item = prefix + slug;
-      // Keep the display name stable: the link's #fragment wins, so store one that matches.
-      const link = wanted && !body.link.includes("#") ? `${body.link.trim()}#${encodeURIComponent(wanted)}` : body.link.trim();
-      const r = await vault.setValue(item, link);
-      return json({ ok: true, created: r.created, item, node: describeNode(parseShareLink(link, slug)), publish: await publish(env, gh) });
+      // Import: share links (one per line) or clash YAML (a proxy, a list, or a whole config).
+      const text = typeof body.text === "string" ? body.text : typeof body.link === "string" ? body.link : undefined;
+      if (text === undefined || text.length > 256 * 1024) return json({ error: "send node, or text up to 256 KB" }, 400);
+      const { nodes, errors } = parsePasted(text);
+      const added = [];
+      for (const { node, value } of nodes) {
+        const item = itemFor(node.name);
+        if (!item) {
+          errors.push(`"${node.name}": no usable name`);
+          continue;
+        }
+        if (existing.has(item)) {
+          errors.push(`"${node.name}": already exists (edit it instead)`);
+          continue;
+        }
+        await vault.setValue(item, value);
+        existing.add(item);
+        added.push({ item, ...describeNode(node) });
+      }
+      if (!added.length) return json({ error: errors.join("; ") || "nothing to add", errors }, 400);
+      return json({ ok: true, added, errors, publish: await publish(env, gh) });
+    }
+    if (one && req.method === "PUT") {
+      const item = decodeURIComponent(one[1]!);
+      if (!item.startsWith(prefix)) return json({ error: "not a node" }, 404);
+      const it = await vault.get(item);
+      if (!it) return json({ error: "no such node" }, 404);
+      const body = (await req.json().catch(() => null)) as { node?: Record<string, unknown> } | null;
+      if (!body?.node || typeof body.node !== "object") return json({ error: "send node" }, 400);
+      const current = parseNodeValue(it.login?.password ?? "", item.slice(prefix.length));
+      const r = nodeSchema.safeParse(mergeSecrets(current, body.node));
+      if (!r.success) return json({ error: nodeErr(r) }, 400);
+      await vault.setValue(item, nodeValue(r.data));
+      return json({ ok: true, item, node: describeNode(r.data), publish: await publish(env, gh) });
     }
     const m = route.match(/^\/secrets\/([^/]+)$/);
     if (!m) return json({ error: "not found" }, 404);

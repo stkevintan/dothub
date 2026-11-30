@@ -23,9 +23,9 @@ This repo renders proxy subscriptions. Read `README.md` for the architecture.
 
 ## Common edits
 
-- Add a server: servers live in the bot vault as share links (items `node-*`; there is no
-  `config/nodes.yaml`); the owner adds them in the portal (Secrets → Add node). Agents never handle the
-  links. Groups with a matching `include` regex pick new nodes up by name.
+- Add a server: servers live in the bot vault (items `node-*`: a share link, a Clash proxy, or the portal form's JSON; there is no
+  `config/nodes.yaml`); the owner adds them in the portal (Secrets → Add node: form or import). Agents never handle the
+  values. Groups with a matching `include` regex pick new nodes up by name.
 - Route a site: in the portal, add `{ domain_suffix: [example.com], target: GROUP }` to the rule set `rules/<name>.yaml`.
 - Add a rule set: add it under `rule_sets` with both a mihomo (`.mrs`) and a sing-box (`.srs`) URL,
   e.g. from `MetaCubeX/meta-rules-dat` branches `meta` and `sing`.

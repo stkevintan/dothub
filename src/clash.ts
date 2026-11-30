@@ -1,0 +1,194 @@
+/**
+ * Clash / mihomo proxy definitions → nodes, and splitting pasted input (links and/or YAML)
+ * into node values. A node's vault item holds either a share link or one proxy as JSON.
+ */
+import { parse } from "yaml";
+import { parseShareLink } from "./links.js";
+import { nodeSchema, type Node } from "./schema.js";
+
+type Obj = Record<string, unknown>;
+
+const s = (v: unknown) => (v === undefined || v === null || v === "" ? undefined : String(v));
+const n = (v: unknown) => (v === undefined || v === null || v === "" ? undefined : Number(v));
+const b = (v: unknown) => (v === true || v === "true" ? true : undefined);
+const mbps = (v: unknown) => {
+  if (v === undefined || v === null || v === "") return undefined;
+  const m = String(v).match(/^\s*([\d.]+)/);
+  return m ? Number(m[1]) : undefined;
+};
+
+function clean<T>(o: T): T {
+  if (Array.isArray(o)) return o.map(clean) as T;
+  if (o && typeof o === "object") {
+    const out: Obj = {};
+    for (const [k, v] of Object.entries(o)) {
+      if (v === undefined) continue;
+      const c = clean(v);
+      if (c && typeof c === "object" && !Array.isArray(c) && !Object.keys(c).length) continue;
+      out[k] = c;
+    }
+    return out as T;
+  }
+  return o;
+}
+
+function tls(p: Obj, sniKey: "sni" | "servername") {
+  const alpn = Array.isArray(p.alpn) ? p.alpn.map(String) : undefined;
+  return { sni: s(p[sniKey]) ?? s(p.sni) ?? s(p.servername), insecure: b(p["skip-cert-verify"]), alpn, fingerprint: s(p["client-fingerprint"]) };
+}
+
+function transport(p: Obj) {
+  const net = s(p.network) ?? "tcp";
+  if (net === "ws") {
+    const o = (p["ws-opts"] ?? {}) as Obj;
+    const headers = (o.headers ?? {}) as Obj;
+    return { type: "ws" as const, path: s(o.path), host: s(headers.Host) ?? s(headers.host) };
+  }
+  if (net === "grpc") return { type: "grpc" as const, service_name: s(((p["grpc-opts"] ?? {}) as Obj)["grpc-service-name"]) ?? "" };
+  if (net === "tcp") return undefined;
+  throw new Error(`network "${net}" is not supported`);
+}
+
+/** One clash proxy mapping → node. Errors never include credentials. */
+export function fromClash(p: Obj): Node {
+  const type = s(p.type);
+  const base = { name: s(p.name) ?? "", server: s(p.server) ?? "", port: n(p.port) ?? 0, udp: p.udp === false ? false : undefined };
+  let node: unknown;
+  switch (type) {
+    case "ss":
+      if (p.plugin) throw new Error("ss plugins are not supported");
+      node = { ...base, type: "ss", method: s(p.cipher), password: s(p.password) };
+      break;
+    case "vmess":
+      node = { ...base, type: "vmess", uuid: s(p.uuid), security: s(p.cipher), tls: p.tls ? tls(p, "servername") : undefined, transport: transport(p) };
+      break;
+    case "vless": {
+      const reality = p["reality-opts"] as Obj | undefined;
+      node = {
+        ...base,
+        type: "vless",
+        uuid: s(p.uuid),
+        flow: s(p.flow),
+        tls: p.tls || reality ? tls(p, "servername") : undefined,
+        reality: reality ? { public_key: s(reality["public-key"]) ?? "", short_id: s(reality["short-id"]) } : undefined,
+        transport: transport(p),
+      };
+      break;
+    }
+    case "trojan":
+      node = { ...base, type: "trojan", password: s(p.password), tls: tls(p, "sni"), transport: transport(p) };
+      break;
+    case "hysteria2":
+      node = {
+        ...base,
+        type: "hysteria2",
+        password: s(p.password),
+        up_mbps: mbps(p.up),
+        down_mbps: mbps(p.down),
+        obfs: s(p.obfs) ? { type: s(p.obfs), password: s(p["obfs-password"]) ?? "" } : undefined,
+        tls: tls(p, "sni"),
+      };
+      break;
+    case "tuic":
+      node = { ...base, type: "tuic", uuid: s(p.uuid), password: s(p.password), congestion_control: s(p["congestion-controller"]), tls: tls(p, "sni") };
+      break;
+    default:
+      throw new Error(`proxy type "${type ?? "?"}" is not supported`);
+  }
+  const r = nodeSchema.safeParse(clean(node));
+  if (!r.success) throw new Error(`invalid ${type} proxy "${base.name}": ` + r.error.issues.map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`).join("; "));
+  if (!r.data.name) throw new Error(`${type} proxy has no name`);
+  return r.data;
+}
+
+/** Marker of a node stored in this project's own format (what the portal form saves). */
+export const NODE_FORMAT = "sub-worker/node@1";
+
+function nativeNode(obj: Obj, fallbackName?: string): Node {
+  const { format: _f, ...rest } = obj;
+  const r = nodeSchema.safeParse({ ...rest, name: rest.name ?? fallbackName });
+  if (!r.success) throw new Error("invalid node: " + r.error.issues.map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`).join("; "));
+  return r.data;
+}
+
+/** The vault value for a node in the native format. */
+export const nodeValue = (node: Node): string => JSON.stringify({ format: NODE_FORMAT, ...node });
+
+/** Fields that authenticate to the server: never sent back to the browser. */
+export function redact(node: Node): Node {
+  const copy = JSON.parse(JSON.stringify(node)) as Obj;
+  for (const k of ["password", "uuid"]) if (k in copy) copy[k] = "";
+  if (copy.obfs && typeof copy.obfs === "object") (copy.obfs as Obj).password = "";
+  return copy as unknown as Node;
+}
+
+/** Apply an edit: empty secret fields keep their current values. */
+export function mergeSecrets(current: Node, edited: Obj): Obj {
+  const cur = current as unknown as Obj;
+  const out = { ...edited };
+  for (const k of ["password", "uuid"]) if ((out[k] === "" || out[k] === undefined) && cur[k] !== undefined && out.type === cur.type) out[k] = cur[k];
+  const eo = out.obfs as Obj | undefined, co = cur.obfs as Obj | undefined;
+  if (eo && co && !eo.password) out.obfs = { ...eo, password: co.password };
+  return out;
+}
+
+/** A stored node value: a share link, one clash proxy as JSON/YAML, or a native node. */
+export function parseNodeValue(value: string, fallbackName?: string): Node {
+  const v = value.trim();
+  if (/^[a-z0-9]+:\/\//i.test(v)) return parseShareLink(v, fallbackName);
+  let p: unknown;
+  try {
+    p = parse(v);
+  } catch {
+    throw new Error("neither a share link nor a clash proxy");
+  }
+  if (!p || typeof p !== "object" || Array.isArray(p)) throw new Error("neither a share link nor a clash proxy");
+  const obj = p as Obj;
+  if (obj.format === NODE_FORMAT) return nativeNode(obj, fallbackName);
+  return fromClash({ ...obj, name: obj.name ?? fallbackName });
+}
+
+/** What to store for one pasted node: its parsed form and the value kept in the vault. */
+export interface Pasted {
+  node: Node;
+  value: string;
+}
+
+/**
+ * Split pasted text into nodes: share links (one per line), or YAML that is a whole clash
+ * config (`proxies:`), a list of proxies, or a single proxy. Returns the nodes and per-entry errors.
+ */
+export function parsePasted(text: string): { nodes: Pasted[]; errors: string[] } {
+  const t = text.trim();
+  const nodes: Pasted[] = [];
+  const errors: string[] = [];
+  const lines = t.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  if (lines.length && lines.every((l) => /^[a-z0-9]+:\/\//i.test(l))) {
+    lines.forEach((l, i) => {
+      try {
+        nodes.push({ node: parseShareLink(l), value: l });
+      } catch (e) {
+        errors.push(`line ${i + 1}: ${(e as Error).message}`);
+      }
+    });
+    return { nodes, errors };
+  }
+  let doc: unknown;
+  try {
+    doc = parse(t);
+  } catch (e) {
+    return { nodes, errors: [`not share links and not valid YAML: ${(e as Error).message.split("\n")[0]}`] };
+  }
+  const list: unknown[] = Array.isArray(doc) ? doc : doc && typeof doc === "object" && Array.isArray((doc as Obj).proxies) ? ((doc as Obj).proxies as unknown[]) : doc && typeof doc === "object" ? [doc] : [];
+  if (!list.length) return { nodes, errors: ["no proxies found (expected share links or clash YAML)"] };
+  list.forEach((p, i) => {
+    try {
+      if (!p || typeof p !== "object") throw new Error("not a mapping");
+      const node = fromClash(p as Obj);
+      nodes.push({ node, value: JSON.stringify(p) });
+    } catch (e) {
+      errors.push(`proxy ${i + 1}: ${(e as Error).message}`);
+    }
+  });
+  return { nodes, errors };
+}

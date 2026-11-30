@@ -42,14 +42,14 @@ export const nodeSchema = z.discriminatedUnion("type", [
       ...base,
       type: z.literal("ss"),
       method: z.string(),
-      password: z.string(),
+      password: z.string().min(1, "is required"),
     })
     .strict(),
   z
     .object({
       ...base,
       type: z.literal("vmess"),
-      uuid: z.string(),
+      uuid: z.string().min(1, "is required"),
       security: z.string().optional(),
       tls: tls.optional(),
       transport: transport.optional(),
@@ -59,7 +59,7 @@ export const nodeSchema = z.discriminatedUnion("type", [
     .object({
       ...base,
       type: z.literal("vless"),
-      uuid: z.string(),
+      uuid: z.string().min(1, "is required"),
       flow: z.string().optional(),
       tls: tls.optional(),
       reality: z
@@ -73,7 +73,7 @@ export const nodeSchema = z.discriminatedUnion("type", [
     .object({
       ...base,
       type: z.literal("trojan"),
-      password: z.string(),
+      password: z.string().min(1, "is required"),
       tls: tls.optional(),
       transport: transport.optional(),
     })
@@ -82,7 +82,7 @@ export const nodeSchema = z.discriminatedUnion("type", [
     .object({
       ...base,
       type: z.literal("hysteria2"),
-      password: z.string(),
+      password: z.string().min(1, "is required"),
       up_mbps: z.number().optional(),
       down_mbps: z.number().optional(),
       obfs: z
@@ -96,8 +96,8 @@ export const nodeSchema = z.discriminatedUnion("type", [
     .object({
       ...base,
       type: z.literal("tuic"),
-      uuid: z.string(),
-      password: z.string(),
+      uuid: z.string().min(1, "is required"),
+      password: z.string().min(1, "is required"),
       congestion_control: z.string().optional(),
       tls: tls.optional(),
     })

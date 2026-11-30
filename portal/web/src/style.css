@@ -191,3 +191,8 @@ fieldset.nodes legend { font-size: 13px; color: var(--muted); }
 label.check { flex-direction: row !important; align-items: center; gap: 6px !important; min-height: 36px; color: var(--fg) !important; font-size: 15px !important; }
 .sheet select { min-height: 44px; font: inherit; padding: 0 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--fg); }
 .new-file { min-height: 36px; border: 1px dashed var(--line); border-radius: 8px; background: none; cursor: pointer; color: var(--accent); }
+.form-grid { display: grid; grid-template-columns: 1fr; gap: 10px; }
+@media (min-width: 768px) { .form-grid { grid-template-columns: 1fr 1fr; } }
+.form-grid label.check { grid-column: 1 / -1; }
+.with-btn { display: flex; gap: 6px; }
+.with-btn input { flex: 1; min-width: 0; }

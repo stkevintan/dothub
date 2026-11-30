@@ -4,7 +4,7 @@
  */
 import { randomToken, type BitwardenClient } from "@rustup/bitwarden-sdk";
 import { stringify } from "yaml";
-import { parseShareLink } from "../../src/links.js";
+import { parseNodeValue } from "../../src/clash.js";
 import { SUB_NAME, parseSubscription, rulesPath, selectNodes, subPath, subscriptionSchema, tokenItem, type Subscription } from "../../src/subscriptions.js";
 import type { GitHub } from "./github.js";
 import { publish, type SecretsEnv } from "./secrets.js";
@@ -30,7 +30,7 @@ async function nodeNames(vault: BitwardenClient, prefix: string): Promise<string
   const out: string[] = [];
   for (const i of await vault.getAll((n) => n.startsWith(prefix))) {
     try {
-      out.push(parseShareLink(i.login?.password ?? "", i.name.slice(prefix.length)).name);
+      out.push(parseNodeValue(i.login?.password ?? "", i.name.slice(prefix.length)).name);
     } catch {
       // Broken links show up on the Secrets page; they cannot be selected.
     }

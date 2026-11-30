@@ -430,11 +430,11 @@ describe("portal secrets API", async () => {
     const r = await call("POST", "/ui/api/nodes", { link });
     const text = await r.text();
     expect(r.status).toBe(200);
-    expect(JSON.parse(text)).toEqual({ ok: true, created: true, item: "node-home-ss", node: { name: "Home-SS", type: "ss", server: "home.example", port: 33851 }, publish: "started" });
+    expect(JSON.parse(text)).toEqual({ ok: true, added: [{ item: "node-home-ss", name: "Home-SS", type: "ss", server: "home.example", port: 33851 }], errors: [], publish: "started" });
     expect(text).not.toContain("topsecret");
 
-    const named = await call("POST", "/ui/api/nodes", { link: "trojan://pw2@azure.example:443", name: "Azure" });
-    expect(((await named.json()) as { item: string }).item).toBe("node-azure");
+    const named = await call("POST", "/ui/api/nodes", { link: "trojan://pw2@azure.example:443#Azure" });
+    expect(((await named.json()) as { added: { item: string }[] }).added[0]!.item).toBe("node-azure");
 
     const list = await (await call("GET", "/ui/api/nodes")).text();
     expect(JSON.parse(list)).toEqual({
@@ -467,6 +467,30 @@ describe("portal secrets API", async () => {
     expect((await call("POST", "/ui/api/publish", undefined, {})).status).toBe(403);
     const off = (await (await call("PUT", "/ui/api/secrets/x", { value: "v" }, { "x-portal": "1" }, { ...env, PUBLISH: undefined })).json()) as { publish: string };
     expect(off.publish).toBe("not configured");
+  });
+
+  it("adds nodes from the form, edits them keeping hidden credentials, imports clash YAML", async () => {
+    const { call } = setup();
+    const node = { name: "JP", type: "vless", server: "jp.example", port: 443, uuid: "secret-uuid", flow: "xtls-rprx-vision", tls: { sni: "www.example.com" }, reality: { public_key: "PK", short_id: "ab" } };
+    const r = await call("POST", "/ui/api/nodes", { node });
+    expect(await r.json()).toMatchObject({ added: [{ item: "node-jp", name: "JP", type: "vless" }] });
+    expect((await call("POST", "/ui/api/nodes", { node })).status).toBe(409);
+    expect((await call("POST", "/ui/api/nodes", { node: { ...node, name: "X", uuid: "" } })).status).toBe(400);
+
+    // The edit form gets everything but the credentials.
+    const got = (await (await call("GET", "/ui/api/nodes/node-jp")).json()) as { node: Record<string, unknown> };
+    expect(got.node).toMatchObject({ name: "JP", server: "jp.example", uuid: "", reality: { public_key: "PK" } });
+    expect(JSON.stringify(got)).not.toContain("secret-uuid");
+
+    // Saving with an empty uuid keeps the stored one.
+    expect((await call("PUT", "/ui/api/nodes/node-jp", { node: { ...got.node, port: 8443 } })).status).toBe(200);
+    const yaml = (await (await call("GET", "/ui/api/subscriptions")).json()) as { nodes: string[] };
+    expect(yaml.nodes).toContain("JP");
+
+    const clash = "proxies:\n  - { name: HK, type: ss, server: hk.example, port: 8388, cipher: aes-256-gcm, password: p }\n  - { name: Bad, type: wireguard, server: x, port: 1 }\n";
+    const imp = (await (await call("POST", "/ui/api/nodes", { text: clash })).json()) as { added: { name: string }[]; errors: string[] };
+    expect(imp.added.map((a) => a.name)).toEqual(["HK"]);
+    expect(imp.errors).toEqual(['proxy 2: proxy type "wireguard" is not supported']);
   });
 
   it("rejects secrets calls without a valid JWT", async () => {

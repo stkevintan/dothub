@@ -1,6 +1,6 @@
 import { parse, stringify } from "yaml";
 import { nodesFileSchema, rulesFileSchema, validate, type Config } from "../schema.js";
-import { parseShareLink } from "../links.js";
+import { parseNodeValue } from "../clash.js";
 import { fakeLookup, resolveSecrets, shapeFakes, type Lookup } from "../secrets.js";
 import { selectNodes, type Selection } from "../subscriptions.js";
 import { renderMihomo } from "./mihomo.js";
@@ -28,7 +28,7 @@ export function vaultNodes(prefix: string, links: VaultLink[]) {
   const nodes = [];
   for (const { item, link } of links.filter((l) => l.item.startsWith(prefix)).sort((a, b) => a.item.localeCompare(b.item))) {
     try {
-      nodes.push(parseShareLink(link, item.slice(prefix.length)));
+      nodes.push(parseNodeValue(link, item.slice(prefix.length)));
     } catch (e) {
       errors.push(`vault item "${item}": ${(e as Error).message}`);
     }
