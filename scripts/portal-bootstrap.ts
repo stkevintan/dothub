@@ -5,7 +5,7 @@
  *   { BW_EMAIL, BW_LOGIN_HASH, BW_USER_KEY }
  * The Worker then logs in with the hash and encrypts with the user key, never running the KDF.
  */
-import { BitwardenClient } from "@rustup/bitwarden-sdk";
+import { BitwardenClient } from "@webfuse/bitwarden-sdk";
 import { argon2id } from "hash-wasm";
 
 const env = (k: string) => {

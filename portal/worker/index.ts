@@ -9,7 +9,7 @@
  */
 import { AccessError, verifyAccess, type FetchCerts, type Identity } from "./access.js";
 import { GitHub, HttpError, editable, type Fetch } from "./github.js";
-import { BitwardenError } from "@rustup/bitwarden-sdk";
+import { BitwardenError } from "@webfuse/bitwarden-sdk";
 import { publish, secretsApi, vaultFrom, type SecretsEnv } from "./secrets.js";
 import { subscriptionsApi } from "./subscriptions.js";
 import { ConflictError, FileStore } from "./store.js";
