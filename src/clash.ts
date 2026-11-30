@@ -11,10 +11,20 @@ type Obj = Record<string, unknown>;
 const s = (v: unknown) => (v === undefined || v === null || v === "" ? undefined : String(v));
 const n = (v: unknown) => (v === undefined || v === null || v === "" ? undefined : Number(v));
 const b = (v: unknown) => (v === true || v === "true" ? true : undefined);
-const mbps = (v: unknown) => {
+const PREFIX: Record<string, number> = { "": 1e-6, k: 1e-3, m: 1, g: 1e3, t: 1e6 };
+
+/** mihomo bandwidth ("100", "100 Mbps", "1 Gbps", "500 KBps") → Mbps. Unknown units are refused. */
+export const mbps = (v: unknown) => {
   if (v === undefined || v === null || v === "") return undefined;
-  const m = String(v).match(/^\s*([\d.]+)/);
-  return m ? Number(m[1]) : undefined;
+  const m = String(v).trim().match(/^([\d.]+)\s*([A-Za-z]*)$/);
+  if (!m) throw new Error(`bandwidth "${v}" is not understood`);
+  const unit = m[2]!;
+  if (!unit) return Number(m[1]); // a bare number is Mbps
+  // "bps" = bits, "Bps" = bytes; the prefix (k/M/G/T) may be either case.
+  const tail = unit.slice(-3);
+  const factor = PREFIX[unit.slice(0, -3).toLowerCase()];
+  if ((tail !== "bps" && tail !== "Bps") || factor === undefined) throw new Error(`bandwidth unit "${unit}" is not supported`);
+  return Math.round(Number(m[1]) * factor * (tail === "Bps" ? 8 : 1) * 1000) / 1000;
 };
 
 function clean<T>(o: T): T {
@@ -34,6 +44,10 @@ function clean<T>(o: T): T {
 }
 
 function tls(p: Obj, sniKey: "sni" | "servername") {
+  // Certificate pinning and client certificates cannot be carried to both clients; dropping
+  // them (with skip-cert-verify) would silently remove server authentication.
+  for (const k of ["fingerprint", "certificate", "private-key"])
+    if (p[k]) throw new Error(`TLS "${k}" (certificate pinning / client certificates) is not supported`);
   const alpn = Array.isArray(p.alpn) ? p.alpn.map(String) : undefined;
   return { sni: s(p[sniKey]) ?? s(p.sni) ?? s(p.servername), insecure: b(p["skip-cert-verify"]), alpn, fingerprint: s(p["client-fingerprint"]) };
 }

@@ -96,3 +96,31 @@ describe("vmess links", () => {
     expect(parseNodeValue(link(0)).name).toBe("V");
   });
 });
+
+describe("bandwidth and certificate pinning", () => {
+  it("converts mihomo bandwidth units to Mbps and refuses unknown ones", async () => {
+    const { mbps } = await import("../src/clash.js");
+    expect(mbps("100")).toBe(100);
+    expect(mbps(50)).toBe(50);
+    expect(mbps("20 Mbps")).toBe(20);
+    expect(mbps("1 Gbps")).toBe(1000);
+    expect(mbps("500 Kbps")).toBe(0.5);
+    expect(mbps("10 MBps")).toBe(80);
+    expect(mbps("1 gbps")).toBe(1000);
+    expect(() => mbps("10 furlongs")).toThrow(/not supported/);
+    expect(() => mbps("fast")).toThrow(/not understood/);
+  });
+
+  it("refuses certificate pins and client certificates instead of dropping them", () => {
+    const base = { name: "T", type: "trojan", server: "b.example", port: 443, password: "p", "skip-cert-verify": true };
+    expect(() => fromClash({ ...base, fingerprint: "a".repeat(64) })).toThrow(/certificate pinning/);
+    expect(() => fromClash({ ...base, certificate: "x", "private-key": "y" })).toThrow(/certificate/);
+    expect(() => fromClash({ ...base, "client-fingerprint": "chrome" })).not.toThrow();
+  });
+});
+
+describe("pinned share links", () => {
+  it("are refused", () => {
+    expect(() => parseNodeValue("hy2://p@e.example:443?pinSHA256=abc#H")).toThrow(/pinning/);
+  });
+});

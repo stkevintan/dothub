@@ -30,6 +30,8 @@ function port(u: URL, fallback?: number): number {
 }
 
 function tls(q: URLSearchParams, defaultSni?: string) {
+  // Certificate pins cannot be carried to both clients; refuse rather than drop them.
+  if (q.get("pinSHA256") || q.get("pcs")) throw new Error("certificate pinning is not supported");
   const sni = q.get("sni") || q.get("peer") || defaultSni;
   const insecure = ["1", "true"].includes(q.get("allowInsecure") ?? q.get("insecure") ?? "");
   const alpn = q.get("alpn")?.split(",").filter(Boolean);
