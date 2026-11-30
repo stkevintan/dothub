@@ -10,6 +10,7 @@ type Obj = Record<string, unknown>;
 export const NON_PROXY = new Set(["selector", "urltest", "direct", "block", "dns"]);
 
 const s = (v: unknown) => (v === undefined || v === null || v === "" ? undefined : String(v));
+const on = (v: unknown) => v === true || v === "true";
 
 function clean<T>(o: T): T {
   if (Array.isArray(o)) return o.map(clean) as T;
@@ -29,7 +30,7 @@ function clean<T>(o: T): T {
 
 function tls(o: Obj): { tls?: Obj; reality?: Obj } {
   const t = o.tls as Obj | undefined;
-  if (!t || t.enabled !== true) return {};
+  if (!t || !on(t.enabled)) return {};
   for (const k of ["certificate", "certificate_path", "certificate_public_key_sha256", "client_certificate", "client_key", "ech"])
     if (t[k]) throw new Error(`tls.${k} (certificate pinning / client certificates / ECH) is not supported`);
   const utls = t.utls as Obj | undefined;
@@ -37,11 +38,11 @@ function tls(o: Obj): { tls?: Obj; reality?: Obj } {
   return {
     tls: {
       sni: s(t.server_name),
-      insecure: t.insecure === true ? true : undefined,
+      insecure: on(t.insecure) ? true : undefined,
       alpn: Array.isArray(t.alpn) ? t.alpn.map(String) : undefined,
-      fingerprint: utls?.enabled ? s(utls.fingerprint) : undefined,
+      fingerprint: on(utls?.enabled) ? s(utls?.fingerprint) : undefined,
     },
-    reality: reality?.enabled ? { public_key: s(reality.public_key) ?? "", short_id: s(reality.short_id) } : undefined,
+    reality: on(reality?.enabled) ? { public_key: s(reality.public_key) ?? "", short_id: s(reality.short_id) } : undefined,
   };
 }
 
@@ -61,7 +62,7 @@ function transport(o: Obj) {
 
 export function fromSingbox(o: Obj): Node {
   const type = s(o.type);
-  if (o.multiplex && (o.multiplex as Obj).enabled) throw new Error("multiplex is not supported");
+  if (o.multiplex && on((o.multiplex as Obj).enabled)) throw new Error("multiplex is not supported");
   if (o.detour) throw new Error("detour is not supported");
   const tcpOnly = o.network === "tcp";
   if (o.network && !tcpOnly) throw new Error(`network "${String(o.network)}" is not supported`);

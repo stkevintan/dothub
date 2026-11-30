@@ -11,7 +11,26 @@ type Obj = Record<string, unknown>;
 
 const s = (v: unknown) => (v === undefined || v === null || v === "" ? undefined : String(v));
 const n = (v: unknown) => (v === undefined || v === null || v === "" ? undefined : Number(v));
-const b = (v: unknown) => (v === true || v === "true" ? true : undefined);
+const isTrue = (v: unknown) => v === true || v === "true";
+const isFalse = (v: unknown) => v === false || v === "false";
+const b = (v: unknown) => (isTrue(v) ? true : undefined);
+
+/**
+ * Parse pasted or stored text. JSON keeps its own types. YAML is read with the failsafe schema,
+ * so every scalar stays the string it was written as: mihomo reads passwords, uuids and short
+ * ids as strings, and the core schema would turn "0123" into 123 or "1e10" into 10000000000.
+ */
+export function parseText(text: string): unknown {
+  const t = text.trim();
+  if (t.startsWith("{") || t.startsWith("[")) {
+    try {
+      return JSON.parse(t);
+    } catch {
+      // not JSON: a YAML flow mapping/sequence
+    }
+  }
+  return parse(t, { schema: "failsafe" });
+}
 const PREFIX: Record<string, number> = { "": 1e-6, k: 1e-3, m: 1, g: 1e3, t: 1e6 };
 
 /** mihomo bandwidth ("100", "100 Mbps", "1 Gbps", "500 KBps") → Mbps. Unknown units are refused. */
@@ -61,7 +80,7 @@ function transport(p: Obj) {
     // Only Host can be carried to both clients; refuse rather than silently drop others.
     const extra = Object.keys(headers).filter((h) => h.toLowerCase() !== "host");
     if (extra.length) throw new Error(`WebSocket header(s) ${extra.join(", ")} are not supported (only Host)`);
-    for (const k of ["max-early-data", "early-data-header-name", "v2ray-http-upgrade"]) if (o[k] !== undefined && o[k] !== false && o[k] !== 0) throw new Error(`ws-opts.${k} is not supported`);
+    for (const k of ["max-early-data", "early-data-header-name", "v2ray-http-upgrade"]) if (o[k] !== undefined && !isFalse(o[k]) && String(o[k]) !== "0" && o[k] !== "") throw new Error(`ws-opts.${k} is not supported`);
     return { type: "ws" as const, path: s(o.path), host: s(headers.Host) ?? s(headers.host) };
   }
   if (net === "grpc") return { type: "grpc" as const, service_name: s(((p["grpc-opts"] ?? {}) as Obj)["grpc-service-name"]) ?? "" };
@@ -74,7 +93,7 @@ export function fromClash(p: Obj): Node {
   const type = s(p.type);
   // mihomo: udp defaults to off for ss/vmess/vless/trojan; hysteria2 and tuic are UDP anyway.
   const udpDefaultOff = type === "ss" || type === "vmess" || type === "vless" || type === "trojan";
-  const udp = udpDefaultOff ? (p.udp === true ? undefined : false) : undefined; // hysteria2/tuic: always UDP
+  const udp = udpDefaultOff ? (isTrue(p.udp) ? undefined : false) : undefined; // hysteria2/tuic: always UDP
   const base = { name: (s(p.name) ?? "").trim(), server: s(p.server) ?? "", port: n(p.port) ?? 0, udp };
   let node: unknown;
   switch (type) {
@@ -85,7 +104,7 @@ export function fromClash(p: Obj): Node {
     case "vmess":
       // Rendered with alterId 0 (AEAD); legacy alter IDs would change the authentication.
       if (Number(p.alterId ?? 0) !== 0) throw new Error("VMess alterId other than 0 is not supported");
-      node = { ...base, type: "vmess", uuid: s(p.uuid), security: s(p.cipher), tls: p.tls ? tls(p, "servername") : undefined, transport: transport(p) };
+      node = { ...base, type: "vmess", uuid: s(p.uuid), security: s(p.cipher), tls: isTrue(p.tls) ? tls(p, "servername") : undefined, transport: transport(p) };
       break;
     case "vless": {
       const reality = p["reality-opts"] as Obj | undefined;
@@ -94,7 +113,7 @@ export function fromClash(p: Obj): Node {
         type: "vless",
         uuid: s(p.uuid),
         flow: s(p.flow),
-        tls: p.tls || reality ? tls(p, "servername") : undefined,
+        tls: isTrue(p.tls) || reality ? tls(p, "servername") : undefined,
         reality: reality ? { public_key: s(reality["public-key"]) ?? "", short_id: s(reality["short-id"]) } : undefined,
         transport: transport(p),
       };
@@ -163,7 +182,7 @@ export function parseNodeValue(value: string, fallbackName?: string): Node {
   if (/^[a-z0-9]+:\/\//i.test(v)) return parseShareLink(v, fallbackName);
   let p: unknown;
   try {
-    p = parse(v);
+    p = parseText(v);
   } catch {
     throw new Error("neither a share link nor a clash proxy");
   }
@@ -211,7 +230,7 @@ export function parsePasted(text: string, fallbackName?: string): { nodes: Paste
   }
   let doc: unknown;
   try {
-    doc = parse(t);
+    doc = parseText(t);
   } catch (e) {
     return { nodes, errors: [`not share links and not valid YAML: ${(e as Error).message.split("\n")[0]}`] };
   }

@@ -216,6 +216,8 @@ export function NodeSheet({ item, close, done }: { item?: string; close: () => v
   const [loading, setLoading] = useState(!!item);
   const [error, setError] = useState<string>();
   const [broken, setBroken] = useState(false);
+  // The stored node (credentials blanked), to know which empty fields the server will keep.
+  const [original, setOriginal] = useState<Record<string, any>>();
   const set = <K extends keyof F>(k: K) => (v: F[K]) => setF((x) => ({ ...x, [k]: v }));
   const editing = !!item;
 
@@ -223,6 +225,7 @@ export function NodeSheet({ item, close, done }: { item?: string; close: () => v
     if (!item) return;
     nodesApi.get(item).then(
       (r) => {
+        setOriginal(r.node as Record<string, any>);
         setF(fromNode(r.node as Record<string, unknown>));
         setLoading(false);
       },
@@ -239,14 +242,15 @@ export function NodeSheet({ item, close, done }: { item?: string; close: () => v
   const formIssues = useMemo(() => {
     if (mode !== "form" || loading) return [];
     const node = toNode(f) as Record<string, any>;
-    if (editing && !broken) {
-      // Empty credentials mean "keep the stored value" on edit.
-      for (const k of ["password", "uuid"]) if (k in node && !node[k]) node[k] = "kept";
-      if (node.obfs && !node.obfs.password) node.obfs = { ...node.obfs, password: "kept" };
+    if (editing && !broken && original) {
+      // Empty credentials keep the stored value, as the server does it: only for the same
+      // protocol, and an obfs password only if the node already had obfuscation.
+      if (node.type === original.type) for (const k of ["password", "uuid"]) if (k in node && !node[k] && k in original) node[k] = "kept";
+      if (node.obfs && !node.obfs.password && original.obfs && node.type === original.type) node.obfs = { ...node.obfs, password: "kept" };
     }
     const r = nodeSchema.safeParse(node);
     return r.success ? [] : r.error.issues.map((i) => `${i.path.join(".") || "node"}: ${i.message}`);
-  }, [f, mode, loading, editing, broken]);
+  }, [f, mode, loading, editing, broken, original]);
   const preview = useMemo(() => (mode === "import" && text.trim() ? parsePasted(text, importName.trim() || undefined) : undefined), [mode, text, importName]);
 
   const submit = async () => {

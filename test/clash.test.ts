@@ -202,3 +202,32 @@ describe("sing-box import", () => {
     expect(pinned.errors[0]).toMatch(/certificate/);
   });
 });
+
+describe("scalars keep the text they were written as", () => {
+  it("does not turn digit-only passwords or short ids into numbers", () => {
+    const yaml = [
+      "proxies:",
+      "  - name: R",
+      "    type: vless",
+      "    server: r.example",
+      "    port: 443",
+      "    uuid: 00000000-0000-4000-8000-000000000000",
+      "    tls: true",
+      "    udp: false",
+      "    reality-opts: { public-key: PK, short-id: 0123 }",
+      "  - { name: T, type: trojan, server: t.example, port: 443, password: 00123456, udp: true }",
+      "  - { name: E, type: trojan, server: e.example, port: 443, password: 1e10, sni: e.example }",
+      "  - { name: F, type: vmess, server: f.example, port: 443, uuid: u, tls: false }",
+    ].join("\n");
+    const r = parsePasted(yaml);
+    expect(r.errors).toEqual([]);
+    const by = Object.fromEntries(r.nodes.map((n) => [n.node.name, n]));
+    expect((by.R!.node as { reality?: { short_id?: string } }).reality?.short_id).toBe("0123");
+    expect((by.T!.node as { password: string }).password).toBe("00123456");
+    expect((by.E!.node as { password: string }).password).toBe("1e10");
+    expect(by.F!.node).not.toHaveProperty("tls");
+    expect(by.T!.node.udp).toBeUndefined();
+    // What is stored reads back the same.
+    expect((parseNodeValue(by.T!.value) as { password: string }).password).toBe("00123456");
+  });
+});
