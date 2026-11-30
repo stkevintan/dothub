@@ -208,6 +208,7 @@ export function NodeSheet({ item, close, done }: { item?: string; close: () => v
   const [mode, setMode] = useState<"form" | "import">("form");
   const [f, setF] = useState<F>(empty);
   const [text, setText] = useState("");
+  const [importName, setImportName] = useState("");
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(!!item);
   const [error, setError] = useState<string>();
@@ -230,7 +231,7 @@ export function NodeSheet({ item, close, done }: { item?: string; close: () => v
     setError(undefined);
     try {
       if (mode === "import") {
-        const r = await nodesApi.import(text);
+        const r = await nodesApi.import(text, importName.trim() || undefined);
         done(`Added ${r.added.map((a) => a.name).join(", ")}${r.errors.length ? ` · skipped: ${r.errors.join("; ")}` : ""}`);
       } else if (editing) {
         const r = await nodesApi.update(item!, toNode(f));
@@ -281,14 +282,24 @@ export function NodeSheet({ item, close, done }: { item?: string; close: () => v
         {loading ? (
           <p class="hint">Loading…</p>
         ) : mode === "import" ? (
-          <label>
-            Share links (one per line) or Clash YAML (a proxy, a list, or a whole config)
-            <textarea class="link-input" rows={8} value={text} onInput={(e) => setText((e.target as HTMLTextAreaElement).value)} autocapitalize="off" autocorrect="off" spellcheck={false} />
-          </label>
+          <>
+            <label>
+              Share links (one per line) or Clash YAML (a proxy, a list, or a whole config)
+              <textarea class="link-input" rows={8} value={text} onInput={(e) => setText((e.target as HTMLTextAreaElement).value)} autocapitalize="off" autocorrect="off" spellcheck={false} />
+            </label>
+            <Text label="Name" value={importName} set={setImportName} hint="for a single link without #name" />
+          </>
         ) : (
           <div class="form-grid">
             <Select label="Protocol" value={f.type} set={(v) => setF((x) => ({ ...x, type: v as F["type"], security: v === "vmess" ? "none" : "tls" }))} options={TYPES.map((t) => [t.id, t.label])} />
-            <Text label="Name" value={f.name} set={set("name")} placeholder="e.g. HK-1" />
+            {editing ? (
+              <label>
+                Name <span class="hint">(to rename, delete and add again)</span>
+                <input value={f.name} disabled />
+              </label>
+            ) : (
+              <Text label="Name" value={f.name} set={set("name")} placeholder="e.g. HK-1" />
+            )}
             <Text label="Server" value={f.server} set={set("server")} placeholder="host or IP" />
             <Text label="Port" value={f.port} set={set("port")} type="number" placeholder={DEFAULT_PORT[f.type]} />
 

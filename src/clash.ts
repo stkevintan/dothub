@@ -179,7 +179,7 @@ export interface Pasted {
  * Split pasted text into nodes: share links (one per line), or YAML that is a whole clash
  * config (`proxies:`), a list of proxies, or a single proxy. Returns the nodes and per-entry errors.
  */
-export function parsePasted(text: string): { nodes: Pasted[]; errors: string[] } {
+export function parsePasted(text: string, fallbackName?: string): { nodes: Pasted[]; errors: string[] } {
   const t = text.trim();
   const nodes: Pasted[] = [];
   const errors: string[] = [];
@@ -187,7 +187,9 @@ export function parsePasted(text: string): { nodes: Pasted[]; errors: string[] }
   if (lines.length && lines.every((l) => /^[a-z0-9]+:\/\//i.test(l))) {
     lines.forEach((l, i) => {
       try {
-        nodes.push({ node: parseShareLink(l), value: l });
+        // A name given beside a single link without "#name" is used for it, and kept in the stored link.
+        const named = fallbackName && lines.length === 1 && !l.includes("#") ? `${l}#${encodeURIComponent(fallbackName)}` : l;
+        nodes.push({ node: parseShareLink(named, lines.length === 1 ? fallbackName : undefined), value: named });
       } catch (e) {
         errors.push(`line ${i + 1}: ${(e as Error).message}`);
       }

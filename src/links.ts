@@ -164,10 +164,10 @@ export function parseShareLink(link: string, fallbackName?: string): Node {
     } else throw new Error(`unsupported link type "${scheme}"`);
   }
 
+  if (!(node as { name?: string }).name) throw new Error(`${scheme} link has no name: add "#Name" to it or fill in the Name field`);
   const parsed = nodeSchema.safeParse(clean(node));
   if (!parsed.success)
     throw new Error(`invalid ${scheme} link: ` + parsed.error.issues.map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`).join("; "));
-  if (!parsed.data.name) throw new Error(`${scheme} link has no name (#Name) and no fallback`);
   return parsed.data;
 }
 

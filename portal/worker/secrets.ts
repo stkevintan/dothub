@@ -134,12 +134,45 @@ export async function secretsApi(req: Request, route: string, env: SecretsEnv, f
       if (req.method === "GET") return json({ runs: await gh.runs(c.repo, c.workflow, c.ref) });
     }
     const prefix = env.NODE_PREFIX || "node-";
-    const itemFor = (name: string) => {
-      const slug = name.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 64 - prefix.length);
-      return slug ? prefix + slug : undefined;
-    };
     const nodeErr = (r: { success: false; error: { issues: { path: PropertyKey[]; message: string }[] } }) =>
       r.error.issues.map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`).join("; ");
+    /** Display names of all nodes, and the vault item names in use. */
+    const nodeIndex = async () => {
+      const names = new Set<string>();
+      for (const i of await vault.getAll((n) => n.startsWith(prefix))) {
+        try {
+          names.add(parseNodeValue(i.login?.password ?? "", i.name.slice(prefix.length)).name);
+        } catch {
+          // unreadable nodes are listed with their error elsewhere
+        }
+      }
+      return { names, items: new Set((await vault.list()).map((i) => i.name)) };
+    };
+    /** Names a node must not take: groups of every rule set and the built-in targets. */
+    const reservedNames = async () => {
+      const out = new Set(["DIRECT", "REJECT"]);
+      const cfg = JSON.parse(env.SECRET_REFS || "{}") as { space?: string };
+      if (list && cfg.space)
+        for (const f of await list(cfg.space)) {
+          if (!f.path.startsWith("rules/")) continue;
+          try {
+            for (const g of ((parse(f.content) ?? {}) as { groups?: { name?: string }[] }).groups ?? []) if (g.name) out.add(g.name);
+          } catch {
+            // an invalid rule set is reported by the editor
+          }
+        }
+      return out;
+    };
+    /** A vault item name for a display name: readable when possible, unique always. */
+    const itemFor = async (name: string, items: Set<string>) => {
+      const slug = name.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40);
+      const hash = [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(name)))]
+        .slice(0, 4)
+        .map((x) => x.toString(16).padStart(2, "0"))
+        .join("");
+      for (const candidate of [slug, slug ? `${slug}-${hash}` : hash, `${hash}-${items.size}`]) if (candidate && !items.has(prefix + candidate)) return prefix + candidate;
+      return prefix + `${hash}-${Date.now()}`;
+    };
 
     if (route === "/nodes" && req.method === "GET") {
       // Summaries only (type, server, port): values are decrypted here and never returned.
@@ -163,36 +196,38 @@ export async function secretsApi(req: Request, route: string, env: SecretsEnv, f
       return json({ item, node: redact(parseNodeValue(it.login?.password ?? "", item.slice(prefix.length))) });
     }
     if (route === "/nodes" && req.method === "POST") {
-      const body = (await req.json().catch(() => null)) as { node?: unknown; text?: unknown; link?: unknown } | null;
+      const body = (await req.json().catch(() => null)) as { node?: unknown; text?: unknown; link?: unknown; name?: unknown } | null;
       if (!body) return json({ error: "invalid JSON" }, 400);
-      const existing = new Set((await vault.list()).map((i) => i.name));
+      const { names, items } = await nodeIndex();
+      const reserved = await reservedNames();
+      const clash = (name: string) =>
+        names.has(name) ? `a node named "${name}" already exists (edit it instead)` : reserved.has(name) ? `"${name}" is the name of a group or a built-in target` : undefined;
       // Form: one node in this project's format.
       if (body.node !== undefined) {
         const r = nodeSchema.safeParse(body.node);
         if (!r.success) return json({ error: nodeErr(r) }, 400);
-        const item = itemFor(r.data.name);
-        if (!item) return json({ error: "give the node a name" }, 400);
-        if (existing.has(item)) return json({ error: `a node named "${r.data.name}" already exists` }, 409);
+        const problem = clash(r.data.name);
+        if (problem) return json({ error: problem }, 409);
+        const item = await itemFor(r.data.name, items);
         await vault.setValue(item, nodeValue(r.data));
         return json({ ok: true, added: [{ item, ...describeNode(r.data) }], errors: [], publish: await publish(env, gh) });
       }
       // Import: share links (one per line) or clash YAML (a proxy, a list, or a whole config).
       const text = typeof body.text === "string" ? body.text : typeof body.link === "string" ? body.link : undefined;
       if (text === undefined || text.length > 256 * 1024) return json({ error: "send node, or text up to 256 KB" }, 400);
-      const { nodes, errors } = parsePasted(text);
+      const fallback = typeof body.name === "string" && body.name.trim() ? body.name.trim() : undefined;
+      const { nodes, errors } = parsePasted(text, fallback);
       const added = [];
       for (const { node, value } of nodes) {
-        const item = itemFor(node.name);
-        if (!item) {
-          errors.push(`"${node.name}": no usable name`);
+        const problem = clash(node.name);
+        if (problem) {
+          errors.push(`"${node.name}": ${problem}`);
           continue;
         }
-        if (existing.has(item)) {
-          errors.push(`"${node.name}": already exists (edit it instead)`);
-          continue;
-        }
+        const item = await itemFor(node.name, items);
         await vault.setValue(item, value);
-        existing.add(item);
+        items.add(item);
+        names.add(node.name);
         added.push({ item, ...describeNode(node) });
       }
       if (!added.length) return json({ error: errors.join("; ") || "nothing to add", errors }, 400);
@@ -206,7 +241,11 @@ export async function secretsApi(req: Request, route: string, env: SecretsEnv, f
       const body = (await req.json().catch(() => null)) as { node?: Record<string, unknown> } | null;
       if (!body?.node || typeof body.node !== "object") return json({ error: "send node" }, 400);
       const current = parseNodeValue(it.login?.password ?? "", item.slice(prefix.length));
-      const r = nodeSchema.safeParse(mergeSecrets(current, body.node));
+      // Names are what subscriptions and groups select by: a rename would silently drop the
+      // node from them (or collide), so it is a delete and re-add.
+      if (body.node.name !== undefined && body.node.name !== current.name)
+        return json({ error: `renaming is not supported here: delete "${current.name}" and add it again under the new name` }, 400);
+      const r = nodeSchema.safeParse(mergeSecrets(current, { ...body.node, name: current.name }));
       if (!r.success) return json({ error: nodeErr(r) }, 400);
       await vault.setValue(item, nodeValue(r.data));
       return json({ ok: true, item, node: describeNode(r.data), publish: await publish(env, gh) });

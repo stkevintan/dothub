@@ -493,6 +493,38 @@ describe("portal secrets API", async () => {
     expect(imp.errors).toEqual(['proxy 2: proxy type "wireguard" is not supported']);
   });
 
+  it("imports non-ASCII names into unique items and refuses real duplicates, group names and renames", async () => {
+    const { call } = setup();
+    const yaml = [
+      "proxies:",
+      "  - { name: '🇭🇰 香港 01', type: trojan, server: a.example, port: 443, password: p }",
+      "  - { name: '🇭🇰 香港 02', type: trojan, server: b.example, port: 443, password: p }",
+      "  - { name: '🇯🇵 日本 01', type: trojan, server: c.example, port: 443, password: p }",
+      "  - { name: '香港', type: trojan, server: d.example, port: 443, password: p }",
+      "  - { name: Proxy, type: trojan, server: e.example, port: 443, password: p }",
+    ].join("\n");
+    const r = (await (await call("POST", "/ui/api/nodes", { text: yaml })).json()) as { added: { item: string; name: string }[]; errors: string[] };
+    expect(r.added.map((a) => a.name)).toEqual(["🇭🇰 香港 01", "🇭🇰 香港 02", "🇯🇵 日本 01", "香港"]);
+    expect(new Set(r.added.map((a) => a.item)).size).toBe(4);
+    for (const a of r.added) expect(a.item).toMatch(/^node-[a-z0-9._-]+$/);
+    expect(r.errors).toEqual(['"Proxy": "Proxy" is the name of a group or a built-in target']);
+
+    const again = (await (await call("POST", "/ui/api/nodes", { text: yaml })).json()) as { errors: string[] };
+    expect(again.errors[0]).toMatch(/already exists/);
+
+    // Renaming through edit is refused; other edits keep the name.
+    const item = r.added[0]!.item;
+    const got = (await (await call("GET", `/ui/api/nodes/${item}`)).json()) as { node: Record<string, unknown> };
+    expect((await call("PUT", `/ui/api/nodes/${item}`, { node: { ...got.node, name: "HK" } })).status).toBe(400);
+    expect((await call("PUT", `/ui/api/nodes/${item}`, { node: { ...got.node, port: 8443 } })).status).toBe(200);
+
+    // A single link without #name takes the Name field; without it the error says so.
+    const named = (await (await call("POST", "/ui/api/nodes", { text: "trojan://pw@z.example:443", name: "Zed" })).json()) as { added: { name: string }[] };
+    expect(named.added[0]!.name).toBe("Zed");
+    const unnamed = await call("POST", "/ui/api/nodes", { text: "trojan://pw@y.example:443" });
+    expect(((await unnamed.json()) as { error: string }).error).toMatch(/add "#Name" to it or fill in the Name field/);
+  });
+
   it("rejects secrets calls without a valid JWT", async () => {
     const { env } = setup();
     const r = await handle(new Request("https://sub.test/ui/api/secrets"), env, { fetchCerts, fetch: fetch, now: NOW });
