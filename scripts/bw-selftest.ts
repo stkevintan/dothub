@@ -6,7 +6,7 @@
  */
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { BitwardenClient, randomToken } from "@rustup/bitwarden-sdk";
+import { BitwardenClient, randomToken } from "@webfuse/bitwarden-sdk";
 
 const boot = JSON.parse(readFileSync(0, "utf8")) as Record<string, string>;
 const vault = BitwardenClient.fromKeys({

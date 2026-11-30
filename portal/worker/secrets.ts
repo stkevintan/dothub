@@ -2,7 +2,7 @@
  * /ui/api/secrets: manage the bot vault's items. Values are write-only: no route returns one.
  */
 import { parse } from "yaml";
-import { BitwardenClient, BitwardenError, randomToken, type ItemSummary } from "@rustup/bitwarden-sdk";
+import { BitwardenClient, BitwardenError, randomToken, type ItemSummary } from "@webfuse/bitwarden-sdk";
 import { mergeSecrets, nodeValue, parseNodeValue, parsePasted, redact } from "../../src/clash.js";
 import { describeNode } from "../../src/links.js";
 import { nodeSchema } from "../../src/schema.js";

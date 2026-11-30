@@ -268,7 +268,7 @@ describe("sub-worker forwards /ui to the portal", () => {
 });
 
 describe("portal secrets API", async () => {
-  const { randomKey, toBase64: b64, keyToBytes: keyBytes, decryptString } = await import("@rustup/bitwarden-sdk");
+  const { randomKey, toBase64: b64, keyToBytes: keyBytes, decryptString } = await import("@webfuse/bitwarden-sdk");
   const userKey = randomKey();
 
   function setup() {

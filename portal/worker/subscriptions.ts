@@ -2,7 +2,7 @@
  * /ui/api/subscriptions (design section 14): each subscription is subscriptions/<name>.yaml in
  * D1 plus a generated token in the bot vault (item sub-<name>). Links are shown to the owner.
  */
-import { randomToken, type BitwardenClient } from "@rustup/bitwarden-sdk";
+import { randomToken, type BitwardenClient } from "@webfuse/bitwarden-sdk";
 import { stringify } from "yaml";
 import { parseNodeValue } from "../../src/clash.js";
 import { SUB_NAME, parseSubscription, rulesPath, selectNodes, subPath, subscriptionSchema, tokenItem, type Subscription } from "../../src/subscriptions.js";
