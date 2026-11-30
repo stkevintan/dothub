@@ -43,6 +43,10 @@ function transport(p: Obj) {
   if (net === "ws") {
     const o = (p["ws-opts"] ?? {}) as Obj;
     const headers = (o.headers ?? {}) as Obj;
+    // Only Host can be carried to both clients; refuse rather than silently drop others.
+    const extra = Object.keys(headers).filter((h) => h.toLowerCase() !== "host");
+    if (extra.length) throw new Error(`WebSocket header(s) ${extra.join(", ")} are not supported (only Host)`);
+    for (const k of ["max-early-data", "early-data-header-name", "v2ray-http-upgrade"]) if (o[k] !== undefined && o[k] !== false && o[k] !== 0) throw new Error(`ws-opts.${k} is not supported`);
     return { type: "ws" as const, path: s(o.path), host: s(headers.Host) ?? s(headers.host) };
   }
   if (net === "grpc") return { type: "grpc" as const, service_name: s(((p["grpc-opts"] ?? {}) as Obj)["grpc-service-name"]) ?? "" };
@@ -61,6 +65,8 @@ export function fromClash(p: Obj): Node {
       node = { ...base, type: "ss", method: s(p.cipher), password: s(p.password) };
       break;
     case "vmess":
+      // Rendered with alterId 0 (AEAD); legacy alter IDs would change the authentication.
+      if (Number(p.alterId ?? 0) !== 0) throw new Error("VMess alterId other than 0 is not supported");
       node = { ...base, type: "vmess", uuid: s(p.uuid), security: s(p.cipher), tls: p.tls ? tls(p, "servername") : undefined, transport: transport(p) };
       break;
     case "vless": {

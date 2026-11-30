@@ -73,6 +73,8 @@ export function parseShareLink(link: string, fallbackName?: string): Node {
   let node: unknown;
   if (scheme === "vmess") {
     const j = JSON.parse(b64decode(trimmed.slice(8).split("#")[0]!)) as Record<string, string | number | undefined>;
+    // Rendered with alterId 0 (AEAD); a legacy alter ID would change the authentication.
+    if (Number(j.aid ?? 0) !== 0) throw new Error("VMess alterId other than 0 is not supported");
     const q = new URLSearchParams();
     for (const [k, v] of Object.entries(j)) if (v !== undefined && v !== "") q.set(k, String(v));
     const useTls = j.tls === "tls";

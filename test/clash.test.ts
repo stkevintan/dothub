@@ -77,3 +77,22 @@ describe("TLS without explicit settings", () => {
     expect(proxy(fromClash({ name: "P", type: "vmess", server: "d.example", port: 80, uuid: "u" }))).not.toHaveProperty("tls");
   });
 });
+
+describe("settings the node format cannot carry are refused, not dropped", () => {
+  it("rejects extra WebSocket headers and legacy VMess alter IDs", () => {
+    const ws = { name: "W", type: "trojan", server: "b.example", port: 443, password: "p", network: "ws", "ws-opts": { path: "/", headers: { Host: "h", Authorization: "Basic x" } } };
+    expect(() => fromClash(ws)).toThrow(/Authorization are not supported/);
+    expect(() => fromClash({ ...ws, "ws-opts": { headers: { host: "h" } } })).not.toThrow();
+    expect(() => fromClash({ ...ws, "ws-opts": { "max-early-data": 2048 } })).toThrow(/max-early-data/);
+    expect(() => fromClash({ name: "V", type: "vmess", server: "d.example", port: 443, uuid: "u", alterId: 64 })).toThrow(/alterId/);
+    expect(() => fromClash({ name: "V", type: "vmess", server: "d.example", port: 443, uuid: "u", alterId: 0 })).not.toThrow();
+  });
+});
+
+describe("vmess links", () => {
+  it("reject legacy alter IDs", () => {
+    const link = (aid: number) => "vmess://" + Buffer.from(JSON.stringify({ v: "2", ps: "V", add: "d.example", port: "443", id: "u", aid, net: "tcp" })).toString("base64");
+    expect(() => parseNodeValue(link(64))).toThrow(/alterId/);
+    expect(parseNodeValue(link(0)).name).toBe("V");
+  });
+});
