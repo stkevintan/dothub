@@ -152,7 +152,7 @@ function fromNode(n: Record<string, any>): F {
     obfs: !!n.obfs,
     up: n.up_mbps ? String(n.up_mbps) : "",
     down: n.down_mbps ? String(n.down_mbps) : "",
-    congestion: n.congestion_control ?? "bbr",
+    congestion: n.congestion_control ?? "", // unset = the client's default; only new nodes start at bbr
   };
 }
 
@@ -388,7 +388,7 @@ export function NodeSheet({ item, close, done }: { item?: string; close: () => v
 
             {f.type === "tuic" && (
               <>
-                <Select label="Congestion control" value={f.congestion} set={set("congestion")} options={[["bbr", "bbr"], ["cubic", "cubic"], ["new_reno", "new_reno"]]} />
+                <Select label="Congestion control" value={f.congestion} set={set("congestion")} options={[["", "client default"], ["bbr", "bbr"], ["cubic", "cubic"], ["new_reno", "new_reno"]]} />
                 {tlsFields}
               </>
             )}
