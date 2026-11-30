@@ -71,7 +71,7 @@ export function fromSingbox(o: Obj): Node {
   switch (type) {
     case "shadowsocks":
       if (o.plugin) throw new Error("shadowsocks plugins are not supported");
-      node = { ...base, type: "ss", method: s(o.method), password: s(o.password) };
+      node = { ...base, type: "ss", method: s(o.method), password: o.password == null || o.password === "" ? (["none", "plain"].includes(String(o.method)) ? "" : undefined) : String(o.password) };
       break;
     case "vmess":
       if (Number(o.alter_id ?? 0) !== 0) throw new Error("VMess alter_id other than 0 is not supported");

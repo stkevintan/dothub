@@ -259,3 +259,12 @@ describe("review round: booleans, merge keys, ss none", () => {
     expect(() => fromClash({ name: "X", type: "ss", server: "x", port: 1, cipher: "aes-128-gcm", password: "" })).toThrow(/password: is required/);
   });
 });
+
+describe("ss none without a password key", () => {
+  it("is accepted from Clash and sing-box", async () => {
+    const { fromSingbox } = await import("../src/singbox-import.js");
+    expect(fromClash({ name: "N", type: "ss", server: "n.example", port: 8388, cipher: "none" })).toMatchObject({ method: "none", password: "" });
+    expect(fromSingbox({ type: "shadowsocks", tag: "N", server: "n.example", server_port: 8388, method: "none" })).toMatchObject({ password: "" });
+    expect(() => fromSingbox({ type: "shadowsocks", tag: "X", server: "x", server_port: 1, method: "aes-128-gcm" })).toThrow(/password/);
+  });
+});

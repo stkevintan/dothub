@@ -105,7 +105,7 @@ export function fromClash(p: Obj): Node {
   switch (type) {
     case "ss":
       if (p.plugin) throw new Error("ss plugins are not supported");
-      node = { ...base, type: "ss", method: s(p.cipher), password: p.password === undefined || p.password === null ? undefined : String(p.password) }; // "" is valid for method none
+      node = { ...base, type: "ss", method: s(p.cipher), password: p.password == null ? (["none", "plain"].includes(String(p.cipher)) ? "" : undefined) : String(p.password) }; // none/plain have no password
       break;
     case "vmess":
       // Rendered with alterId 0 (AEAD); legacy alter IDs would change the authentication.
