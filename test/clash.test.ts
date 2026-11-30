@@ -63,3 +63,17 @@ describe("node values in the vault", () => {
     expect(mergeSecrets(n, { ...r, type: "trojan" }).password).toBe("");
   });
 });
+
+describe("TLS without explicit settings", () => {
+  it("keeps TLS on for Clash vmess/vless and vless links that only say tls", () => {
+    const vm = fromClash({ name: "VM", type: "vmess", server: "d.example", port: 443, uuid: "u", cipher: "auto", tls: true });
+    expect(vm).toMatchObject({ tls: {} });
+    expect(proxy(vm)).toMatchObject({ tls: true });
+    const vl = fromClash({ name: "VL", type: "vless", server: "c.example", port: 443, uuid: "u", tls: true });
+    expect(proxy(vl)).toMatchObject({ tls: true });
+    const link = parseNodeValue("vless://u@c.example:443?security=tls&type=tcp#L");
+    expect(proxy(link)).toMatchObject({ tls: true });
+    // And plain (no TLS) stays plain.
+    expect(proxy(fromClash({ name: "P", type: "vmess", server: "d.example", port: 80, uuid: "u" }))).not.toHaveProperty("tls");
+  });
+});

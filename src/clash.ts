@@ -24,7 +24,8 @@ function clean<T>(o: T): T {
     for (const [k, v] of Object.entries(o)) {
       if (v === undefined) continue;
       const c = clean(v);
-      if (c && typeof c === "object" && !Array.isArray(c) && !Object.keys(c).length) continue;
+      // An empty `tls` still means "TLS on" (server name defaults to the server): keep it.
+      if (c && typeof c === "object" && !Array.isArray(c) && !Object.keys(c).length && k !== "tls") continue;
       out[k] = c;
     }
     return out as T;
