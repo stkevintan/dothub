@@ -90,9 +90,22 @@ function transport(p: Obj) {
   throw new Error(`network "${net}" is not supported`);
 }
 
+/** Proxy keys fromClash understands (others are refused). */
+const CLASH_KEYS = new Set([
+  "name", "type", "server", "port", "udp", "cipher", "password", "uuid", "alterId", "flow", "tls", "servername", "sni",
+  "skip-cert-verify", "alpn", "client-fingerprint", "reality-opts", "network", "ws-opts", "grpc-opts", "up", "down",
+  "obfs", "obfs-password", "congestion-controller",
+  // checked below (refused when they do something)
+  "plugin", "smux", "dialer-proxy", "ports", "hop-interval", "fingerprint", "certificate", "private-key",
+]);
+
 /** One clash proxy mapping → node. Errors never include credentials. */
 export function fromClash(p: Obj): Node {
   const type = s(p.type);
+  // Only keys this converter understands are accepted: anything else (udp-over-tcp, ip-version,
+  // interface-name, tfo, …) could change how traffic goes, so it is refused, never dropped.
+  const unknown = Object.keys(p).filter((k) => !CLASH_KEYS.has(k));
+  if (unknown.length) throw new Error(`unsupported setting(s): ${unknown.join(", ")}`);
   // Settings that change where or how traffic goes: refused, never dropped.
   if (s(p["dialer-proxy"])) throw new Error("dialer-proxy (chained proxies) is not supported");
   if (p.smux && isTrue((p.smux as Obj).enabled)) throw new Error("smux (multiplexing) is not supported");

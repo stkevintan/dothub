@@ -6,6 +6,17 @@ import { nodeSchema, type Node } from "./schema.js";
 
 type Obj = Record<string, unknown>;
 
+const SB_KEYS = new Set([
+  "type", "tag", "server", "server_port", "method", "password", "uuid", "security", "alter_id", "flow", "tls", "transport",
+  "network", "up_mbps", "down_mbps", "obfs", "congestion_control",
+  // checked below (refused when they do something)
+  "plugin", "multiplex", "detour", "server_ports", "hop_interval",
+]);
+const SB_TLS_KEYS = new Set([
+  "enabled", "server_name", "insecure", "alpn", "utls", "reality",
+  "certificate", "certificate_path", "certificate_public_key_sha256", "client_certificate", "client_key", "ech",
+]);
+
 /** Outbound types that are not proxies (groups, direct, dns…): skipped on import, not errors. */
 export const NON_PROXY = new Set(["selector", "urltest", "direct", "block", "dns"]);
 
@@ -31,6 +42,8 @@ function clean<T>(o: T): T {
 function tls(o: Obj): { tls?: Obj; reality?: Obj } {
   const t = o.tls as Obj | undefined;
   if (!t || !on(t.enabled)) return {};
+  const unknownTls = Object.keys(t).filter((k) => !SB_TLS_KEYS.has(k));
+  if (unknownTls.length) throw new Error(`unsupported tls setting(s): ${unknownTls.join(", ")}`);
   for (const k of ["certificate", "certificate_path", "certificate_public_key_sha256", "client_certificate", "client_key", "ech"])
     if (t[k]) throw new Error(`tls.${k} (certificate pinning / client certificates / ECH) is not supported`);
   const utls = t.utls as Obj | undefined;
@@ -62,6 +75,10 @@ function transport(o: Obj) {
 
 export function fromSingbox(o: Obj): Node {
   const type = s(o.type);
+  // Only keys this converter understands; others (udp_over_tcp, packet_encoding, domain_strategy, …)
+  // could change how traffic goes, so they are refused, never dropped.
+  const unknown = Object.keys(o).filter((k) => !SB_KEYS.has(k));
+  if (unknown.length) throw new Error(`unsupported setting(s): ${unknown.join(", ")}`);
   if (o.multiplex && on((o.multiplex as Obj).enabled)) throw new Error("multiplex is not supported");
   if (o.detour) throw new Error("detour is not supported");
   const tcpOnly = o.network === "tcp";

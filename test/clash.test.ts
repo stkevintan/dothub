@@ -36,7 +36,7 @@ describe("clash proxies", () => {
     expect(parsePasted("mixed-port: 7890\nproxies:\n  - { name: X, type: trojan, server: x.example, port: 443, password: p }\n").nodes.map((x) => x.node.name)).toEqual(["X"]);
     expect(parsePasted("- { name: Y, type: trojan, server: y.example, port: 443, password: p }").nodes).toHaveLength(1);
     expect(parsePasted("{ name: Z, type: trojan, server: z.example, port: 443, password: p }").nodes).toHaveLength(1);
-    expect(parsePasted("hello: world").errors[0]).toMatch(/not supported/);
+    expect(parsePasted("hello: world").errors[0]).toMatch(/unsupported setting/);
   });
 });
 
@@ -266,5 +266,14 @@ describe("ss none without a password key", () => {
     expect(fromClash({ name: "N", type: "ss", server: "n.example", port: 8388, cipher: "none" })).toMatchObject({ method: "none", password: "" });
     expect(fromSingbox({ type: "shadowsocks", tag: "N", server: "n.example", server_port: 8388, method: "none" })).toMatchObject({ password: "" });
     expect(() => fromSingbox({ type: "shadowsocks", tag: "X", server: "x", server_port: 1, method: "aes-128-gcm" })).toThrow(/password/);
+  });
+});
+
+describe("unknown settings are refused", () => {
+  it("in Clash proxies and sing-box outbounds (and their tls)", async () => {
+    const { fromSingbox } = await import("../src/singbox-import.js");
+    expect(() => fromClash({ name: "S", type: "ss", server: "s", port: 1, cipher: "aes-128-gcm", password: "p", "udp-over-tcp": true })).toThrow(/unsupported setting\(s\): udp-over-tcp/);
+    expect(() => fromSingbox({ type: "shadowsocks", tag: "S", server: "s", server_port: 1, method: "aes-128-gcm", password: "p", udp_over_tcp: true })).toThrow(/udp_over_tcp/);
+    expect(() => fromSingbox({ type: "trojan", tag: "T", server: "t", server_port: 443, password: "p", tls: { enabled: true, min_version: "1.3" } })).toThrow(/tls setting\(s\): min_version/);
   });
 });
