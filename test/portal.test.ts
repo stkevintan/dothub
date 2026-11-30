@@ -525,6 +525,25 @@ describe("portal secrets API", async () => {
     expect(((await unnamed.json()) as { error: string }).error).toMatch(/add "#Name" to it or fill in the Name field/);
   });
 
+  it("opens broken nodes for re-entry and replaces them; requires Reality keys and obfs passwords", async () => {
+    const { call } = setup();
+    // A stored link that is now refused (VMess alterId).
+    const old = "vmess://" + Buffer.from(JSON.stringify({ v: "2", ps: "Old", add: "o.example", port: "443", id: "u", aid: 64, net: "tcp" })).toString("base64");
+    // Store the broken value directly (node items are not protected on the generic route).
+    expect((await call("PUT", "/ui/api/secrets/node-old", { value: old })).status).toBe(200);
+    const got = await call("GET", "/ui/api/nodes/node-old");
+    expect(got.status).toBe(422);
+    expect(await got.json()).toMatchObject({ broken: true, error: expect.stringMatching(/alterId/) });
+    const fixed = { name: "Old", type: "vmess", server: "o.example", port: 443, uuid: "new-uuid" };
+    expect((await call("PUT", "/ui/api/nodes/node-old", { node: fixed })).status).toBe(200);
+    expect((await call("GET", "/ui/api/nodes/node-old")).status).toBe(200);
+
+    const reality = { name: "R", type: "vless", server: "r.example", port: 443, uuid: "u", tls: {}, reality: { public_key: "" } };
+    expect(((await (await call("POST", "/ui/api/nodes", { node: reality })).json()) as { error: string }).error).toMatch(/reality.public_key: is required/);
+    const hy = { name: "H", type: "hysteria2", server: "h.example", port: 443, password: "p", obfs: { type: "salamander", password: "" } };
+    expect(((await (await call("POST", "/ui/api/nodes", { node: hy })).json()) as { error: string }).error).toMatch(/obfs.password: is required/);
+  });
+
   it("rejects secrets calls without a valid JWT", async () => {
     const { env } = setup();
     const r = await handle(new Request("https://sub.test/ui/api/secrets"), env, { fetchCerts, fetch: fetch, now: NOW });

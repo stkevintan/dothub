@@ -63,7 +63,7 @@ export const nodeSchema = z.discriminatedUnion("type", [
       flow: z.string().optional(),
       tls: tls.optional(),
       reality: z
-        .object({ public_key: z.string(), short_id: z.string().optional() })
+        .object({ public_key: z.string().min(1, "is required"), short_id: z.string().optional() })
         .strict()
         .optional(),
       transport: transport.optional(),
@@ -86,7 +86,7 @@ export const nodeSchema = z.discriminatedUnion("type", [
       up_mbps: z.number().optional(),
       down_mbps: z.number().optional(),
       obfs: z
-        .object({ type: z.literal("salamander"), password: z.string() })
+        .object({ type: z.literal("salamander"), password: z.string().min(1, "is required") })
         .strict()
         .optional(),
       tls: tls.optional(),

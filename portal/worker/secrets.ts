@@ -193,7 +193,13 @@ export async function secretsApi(req: Request, route: string, env: SecretsEnv, f
       if (!item.startsWith(prefix)) return json({ error: "not a node" }, 404);
       const it = await vault.get(item);
       if (!it) return json({ error: "no such node" }, 404);
-      return json({ item, node: redact(parseNodeValue(it.login?.password ?? "", item.slice(prefix.length))) });
+      try {
+        return json({ item, node: redact(parseNodeValue(it.login?.password ?? "", item.slice(prefix.length))) });
+      } catch (e) {
+        // The stored value no longer parses (e.g. a setting that is now refused): the form opens
+        // empty so the node can be entered again in full.
+        return json({ error: (e as Error).message, broken: true }, 422);
+      }
     }
     if (route === "/nodes" && req.method === "POST") {
       const body = (await req.json().catch(() => null)) as { node?: unknown; text?: unknown; link?: unknown; name?: unknown } | null;
@@ -240,12 +246,27 @@ export async function secretsApi(req: Request, route: string, env: SecretsEnv, f
       if (!it) return json({ error: "no such node" }, 404);
       const body = (await req.json().catch(() => null)) as { node?: Record<string, unknown> } | null;
       if (!body?.node || typeof body.node !== "object") return json({ error: "send node" }, 400);
-      const current = parseNodeValue(it.login?.password ?? "", item.slice(prefix.length));
-      // Names are what subscriptions and groups select by: a rename would silently drop the
-      // node from them (or collide), so it is a delete and re-add.
-      if (body.node.name !== undefined && body.node.name !== current.name)
-        return json({ error: `renaming is not supported here: delete "${current.name}" and add it again under the new name` }, 400);
-      const r = nodeSchema.safeParse(mergeSecrets(current, { ...body.node, name: current.name }));
+      let current;
+      try {
+        current = parseNodeValue(it.login?.password ?? "", item.slice(prefix.length));
+      } catch {
+        current = undefined; // unparseable: replaced by the full node sent
+      }
+      let r;
+      if (current) {
+        // Names are what subscriptions and groups select by: a rename would silently drop the
+        // node from them (or collide), so it is a delete and re-add.
+        if (body.node.name !== undefined && body.node.name !== current.name)
+          return json({ error: `renaming is not supported here: delete "${current.name}" and add it again under the new name` }, 400);
+        r = nodeSchema.safeParse(mergeSecrets(current, { ...body.node, name: current.name }));
+      } else {
+        r = nodeSchema.safeParse(body.node);
+        if (r.success) {
+          const { names } = await nodeIndex();
+          const reserved = await reservedNames();
+          if (names.has(r.data.name) || reserved.has(r.data.name)) return json({ error: `the name "${r.data.name}" is already used by a node or group` }, 409);
+        }
+      }
       if (!r.success) return json({ error: nodeErr(r) }, 400);
       await vault.setValue(item, nodeValue(r.data));
       return json({ ok: true, item, node: describeNode(r.data), publish: await publish(env, gh) });

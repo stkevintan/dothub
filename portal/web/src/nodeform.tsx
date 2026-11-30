@@ -212,6 +212,7 @@ export function NodeSheet({ item, close, done }: { item?: string; close: () => v
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(!!item);
   const [error, setError] = useState<string>();
+  const [broken, setBroken] = useState(false);
   const set = <K extends keyof F>(k: K) => (v: F[K]) => setF((x) => ({ ...x, [k]: v }));
   const editing = !!item;
 
@@ -222,7 +223,12 @@ export function NodeSheet({ item, close, done }: { item?: string; close: () => v
         setF(fromNode(r.node as Record<string, unknown>));
         setLoading(false);
       },
-      (e) => setError((e as Error).message),
+      (e) => {
+        // The stored value no longer parses: enter the node again in full.
+        setError(`The stored node cannot be read (${(e as Error).message}). Enter it again; saving replaces it.`);
+        setBroken(true);
+        setLoading(false);
+      },
     );
   }, [item]);
 
@@ -247,7 +253,7 @@ export function NodeSheet({ item, close, done }: { item?: string; close: () => v
     }
   };
 
-  const keepHint = editing ? "empty = keep current" : undefined;
+  const keepHint = editing && !broken ? "empty = keep current" : undefined;
   const tlsFields = (
     <>
       <Text label="SNI" value={f.sni} set={set("sni")} placeholder={f.server || "server name"} hint="empty = server" />
@@ -292,7 +298,7 @@ export function NodeSheet({ item, close, done }: { item?: string; close: () => v
         ) : (
           <div class="form-grid">
             <Select label="Protocol" value={f.type} set={(v) => setF((x) => ({ ...x, type: v as F["type"], security: v === "vmess" ? "none" : "tls" }))} options={TYPES.map((t) => [t.id, t.label])} />
-            {editing ? (
+            {editing && !broken ? (
               <label>
                 Name <span class="hint">(to rename, delete and add again)</span>
                 <input value={f.name} disabled />
