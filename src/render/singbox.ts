@@ -1,5 +1,5 @@
 import type { Config, Node, ResolvedGroup, Rule } from "../schema.js";
-import { MATCHER_KINDS } from "../schema.js";
+import { downloadGroup, MATCHER_KINDS } from "../schema.js";
 
 type Obj = Record<string, unknown>;
 
@@ -94,6 +94,43 @@ function rule(r: Rule): Obj {
   return r.target === REJECT ? { ...match, action: "reject" } : { ...match, outbound: r.target };
 }
 
+/**
+ * DNS for rule sets whose final is DIRECT ("blacklist" mode: only listed sites use a proxy).
+ *
+ * The base DNS is written for final = a proxy: domains outside geosite-cn resolve remotely,
+ * through the proxy. With final DIRECT that would resolve sites that are reached directly
+ * through the proxy (wrong CDN, and nothing works when the proxy is down). So the DNS rules
+ * follow the route rules instead: proxied domains get fake IPs (remote server without a
+ * fake-ip server), direct ones the local server, everything else the local server.
+ * IP matchers have nothing to match in a query and are left out. Other finals keep the base DNS.
+ */
+function blacklistDns(cfg: Config, rules: Rule[], dns: Obj, warnings: string[]): Obj {
+  const servers = (Array.isArray(dns.servers) ? dns.servers : []) as Obj[];
+  const remote = typeof dns.final === "string" ? dns.final : undefined;
+  const fakeip = servers.find((s) => s.type === "fakeip")?.tag as string | undefined;
+  const local = servers.find((s) => s.type !== "fakeip" && !s.detour && s.tag !== remote)?.tag as string | undefined;
+  if (!local || !remote) {
+    warnings.push("sing-box: final is DIRECT but base DNS has no local server (no detour) and remote final; DNS left as in base");
+    return dns;
+  }
+  const fake = servers.find((s) => s.tag === fakeip);
+  const fakeTypes = fake?.inet6_range ? ["A", "AAAA"] : ["A"];
+  const out: Obj[] = [];
+  for (const r of rules) {
+    if (r.target === REJECT || r.ip_cidr?.length) continue;
+    const kind = MATCHER_KINDS.find((k) => r[k]?.length)!;
+    const values = kind === "rule_set" ? r.rule_set!.filter((n) => cfg.rule_sets[n]?.behavior === "domain") : r[kind]!;
+    if (!values.length) continue;
+    const match = { [kind]: values };
+    if (r.target === DIRECT) out.push({ ...match, server: local });
+    else {
+      if (fakeip) out.push({ ...match, query_type: fakeTypes, server: fakeip });
+      out.push({ ...match, server: remote });
+    }
+  }
+  return { ...dns, rules: out, final: local };
+}
+
 export interface SingboxWarnings {
   warnings: string[];
 }
@@ -129,22 +166,28 @@ export function renderSingbox(cfg: Config, groups: ResolvedGroup[], baseCfg: Obj
   const usedSets = new Set(cfg.rules.flatMap((r) => r.rule_set ?? []));
   const final = empty.has(cfg.final) ? DIRECT : cfg.final;
   if (final !== cfg.final) warnings.push(`sing-box: final "${cfg.final}" was dropped; using DIRECT`);
-  const detour = final === REJECT ? DIRECT : final;
+  const via = downloadGroup({ ...cfg, final });
+  const detour = via && !empty.has(via) ? via : DIRECT;
 
-  const base = baseCfg as { outbounds?: Obj[]; route?: Obj & { rules?: Obj[] } };
+  const base = baseCfg as { outbounds?: Obj[]; route?: Obj & { rules?: Obj[] }; dns?: Obj };
   const baseOutbounds = (base.outbounds ?? []).filter((o) => o.tag !== DIRECT);
-  const rules = cfg.rules
-    .filter((r, i) => {
-      if (!empty.has(r.target)) return true;
-      warnings.push(`sing-box: rules[${i}] targets dropped group "${r.target}" and was skipped`);
-      return false;
-    })
-    .map(rule);
+  const kept = cfg.rules.filter((r, i) => {
+    if (!empty.has(r.target)) return true;
+    warnings.push(`sing-box: rules[${i}] targets dropped group "${r.target}" and was skipped`);
+    return false;
+  });
+  const rules = kept.map(rule);
+  const dns = base.dns && final === DIRECT ? blacklistDns(cfg, kept, base.dns, warnings) : base.dns;
+  // Rule sets the DNS rules refer to (geosite-cn in the base) must be declared even when no route rule uses them.
+  for (const r of (Array.isArray(dns?.rules) ? dns.rules : []) as Obj[])
+    for (const n of Array.isArray(r.rule_set) ? r.rule_set : typeof r.rule_set === "string" ? [r.rule_set] : [])
+      if (cfg.rule_sets[n as string]) usedSets.add(n as string);
 
   return {
     warnings,
     config: {
       ...baseCfg,
+      ...(dns ? { dns } : {}),
       outbounds: [
         ...liveGroups.map(group),
         ...cfg.nodes.map(outbound),

@@ -190,6 +190,15 @@ export const MATCHER_KINDS = Object.keys(matchers) as MatcherKind[];
 
 export interface Config extends NodesFile, RulesFile {}
 
+/**
+ * The group rule files are downloaded through, so they load where GitHub is blocked: the final
+ * group, or with final DIRECT/REJECT ("blacklist" mode) the group "Proxy" when there is one.
+ */
+export function downloadGroup(cfg: Pick<Config, "final" | "groups">): string | undefined {
+  if (cfg.final !== "DIRECT" && cfg.final !== "REJECT") return cfg.final;
+  return cfg.groups.some((g) => g.name === "Proxy") ? "Proxy" : undefined;
+}
+
 /** Resolved group: explicit members plus regex matches, in order, de-duplicated. */
 export interface ResolvedGroup extends Group {
   resolved: string[];
