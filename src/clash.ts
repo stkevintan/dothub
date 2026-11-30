@@ -71,7 +71,10 @@ function transport(p: Obj) {
 /** One clash proxy mapping → node. Errors never include credentials. */
 export function fromClash(p: Obj): Node {
   const type = s(p.type);
-  const base = { name: s(p.name) ?? "", server: s(p.server) ?? "", port: n(p.port) ?? 0, udp: p.udp === false ? false : undefined };
+  // mihomo: udp defaults to off for ss/vmess/vless/trojan; hysteria2 and tuic are UDP anyway.
+  const udpDefaultOff = type === "ss" || type === "vmess" || type === "vless" || type === "trojan";
+  const udp = udpDefaultOff ? (p.udp === true ? undefined : false) : p.udp === false ? false : undefined;
+  const base = { name: s(p.name) ?? "", server: s(p.server) ?? "", port: n(p.port) ?? 0, udp };
   let node: unknown;
   switch (type) {
     case "ss":
@@ -188,8 +191,17 @@ export function parsePasted(text: string, fallbackName?: string): { nodes: Paste
     lines.forEach((l, i) => {
       try {
         // A name given beside a single link without "#name" is used for it, and kept in the stored link.
-        const named = fallbackName && lines.length === 1 && !l.includes("#") ? `${l}#${encodeURIComponent(fallbackName)}` : l;
-        nodes.push({ node: parseShareLink(named, lines.length === 1 ? fallbackName : undefined), value: named });
+        const node = parseShareLink(l, lines.length === 1 ? fallbackName : undefined);
+        // A name that came from the Name field (not the link) is kept by storing the node in
+        // the native format; links like vmess:// would otherwise lose it on the next read.
+        const fromLink = (() => {
+          try {
+            return parseShareLink(l).name === node.name;
+          } catch {
+            return false;
+          }
+        })();
+        nodes.push({ node, value: fromLink ? l : nodeValue(node) });
       } catch (e) {
         errors.push(`line ${i + 1}: ${(e as Error).message}`);
       }

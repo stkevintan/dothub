@@ -224,6 +224,7 @@ export async function secretsApi(req: Request, route: string, env: SecretsEnv, f
       const fallback = typeof body.name === "string" && body.name.trim() ? body.name.trim() : undefined;
       const { nodes, errors } = parsePasted(text, fallback);
       const added = [];
+      const writes = [];
       for (const { node, value } of nodes) {
         const problem = clash(node.name);
         if (problem) {
@@ -231,12 +232,15 @@ export async function secretsApi(req: Request, route: string, env: SecretsEnv, f
           continue;
         }
         const item = await itemFor(node.name, items);
-        await vault.setValue(item, value);
         items.add(item);
         names.add(node.name);
+        writes.push({ name: item, login: { password: value } });
         added.push({ item, ...describeNode(node) });
       }
       if (!added.length) return json({ error: errors.join("; ") || "nothing to add", errors }, 400);
+      // One request for the whole batch: Workers limit sub-requests per request, and a batch
+      // that stops half-way would leave some nodes written and the rest not.
+      await vault.createMany(writes);
       return json({ ok: true, added, errors, publish: await publish(env, gh) });
     }
     if (one && req.method === "PUT") {

@@ -274,6 +274,7 @@ describe("portal secrets API", async () => {
   function setup() {
     const ciphers = new Map<string, Record<string, unknown>>();
     const dispatches: string[] = [];
+    const requests: string[] = [];
     let n = 0;
     const fetchImpl = async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(String(input));
@@ -291,6 +292,14 @@ describe("portal secrets API", async () => {
       }
       if (url.pathname === "/identity/connect/token") return Response.json({ access_token: "AT", expires_in: 3600 });
       if (url.pathname === "/api/sync") return Response.json({ ciphers: [...ciphers.values()] });
+      if (url.pathname === "/api/ciphers/import" && method === "POST") {
+        for (const c of (JSON.parse(String(init!.body)) as { ciphers: Record<string, unknown>[] }).ciphers) {
+          const id = `c${++n}`;
+          ciphers.set(id, { ...c, id, revisionDate: "r", deletedDate: null });
+        }
+        return new Response("");
+      }
+      requests.push(`${method} ${url.pathname}`);
       if (url.pathname === "/api/ciphers" && method === "POST") {
         const id = `c${++n}`;
         ciphers.set(id, { ...JSON.parse(String(init!.body)), id, revisionDate: "r", deletedDate: null });
@@ -336,7 +345,7 @@ describe("portal secrets API", async () => {
     void seed("rules/default.yaml", read("rules/default.yaml"));
     void seed("base/mihomo.yaml", read("base/mihomo.yaml"));
     void seed("base/singbox.json", read("base/singbox.json"));
-    return { ciphers, call, env, dispatches };
+    return { ciphers, call, env, dispatches, requests };
   }
 
   it("lists items with the config's needs and what is missing", async () => {
@@ -542,6 +551,17 @@ describe("portal secrets API", async () => {
     expect(((await (await call("POST", "/ui/api/nodes", { node: reality })).json()) as { error: string }).error).toMatch(/reality.public_key: is required/);
     const hy = { name: "H", type: "hysteria2", server: "h.example", port: 443, password: "p", obfs: { type: "salamander", password: "" } };
     expect(((await (await call("POST", "/ui/api/nodes", { node: hy })).json()) as { error: string }).error).toMatch(/obfs.password: is required/);
+  });
+
+  it("imports a large Clash list with a bounded number of vault requests", async () => {
+    const { call, requests } = setup();
+    const yaml = "proxies:\n" + Array.from({ length: 80 }, (_, i) => `  - { name: N${i}, type: trojan, server: n${i}.example, port: 443, password: p }`).join("\n");
+    requests.length = 0;
+    const r = (await (await call("POST", "/ui/api/nodes", { text: yaml })).json()) as { added: unknown[] };
+    expect(r.added).toHaveLength(80);
+    // Sync/list reads plus one bulk write, independent of the number of nodes.
+    expect(requests.length).toBeLessThan(10);
+    expect(((await (await call("GET", "/ui/api/nodes")).json()) as { nodes: unknown[] }).nodes).toHaveLength(80);
   });
 
   it("rejects secrets calls without a valid JWT", async () => {

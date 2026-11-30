@@ -124,3 +124,32 @@ describe("pinned share links", () => {
     expect(() => parseNodeValue("hy2://p@e.example:443?pinSHA256=abc#H")).toThrow(/pinning/);
   });
 });
+
+describe("review round 6", () => {
+  it("keeps a typed name for links that carry none (vmess, empty #)", () => {
+    const vm = "vmess://" + Buffer.from(JSON.stringify({ v: "2", add: "v.example", port: "443", id: "u", net: "tcp" })).toString("base64");
+    for (const link of [vm, "trojan://p@t.example:443#"]) {
+      const [p] = parsePasted(link, "HK 1").nodes;
+      expect(p!.node.name).toBe("HK 1");
+      // What is stored reads back with the same name, whatever the item is called.
+      expect(parseNodeValue(p!.value, "hk-1").name).toBe("HK 1");
+    }
+    // A link that names itself is stored as is.
+    expect(parsePasted("trojan://p@t.example:443#T", "ignored").nodes[0]!.value).toBe("trojan://p@t.example:443#T");
+  });
+
+  it("leaves UDP off for Clash ss/vmess/vless/trojan unless udp: true", () => {
+    const off = fromClash({ name: "S", type: "ss", server: "a.example", port: 1, cipher: "aes-128-gcm", password: "p" });
+    expect(proxy(off).udp).toBe(false);
+    expect(proxy(fromClash({ name: "S", type: "ss", server: "a.example", port: 1, cipher: "aes-128-gcm", password: "p", udp: true })).udp).toBe(true);
+    expect(proxy(fromClash({ name: "H", type: "hysteria2", server: "e.example", port: 443, password: "p" })).udp).toBe(true);
+  });
+});
+
+describe("sing-box TCP-only outbounds", () => {
+  it("sets network tcp when UDP is off", async () => {
+    const { outbound } = await import("../src/render/singbox.js");
+    expect(outbound(fromClash({ name: "S", type: "ss", server: "a.example", port: 1, cipher: "aes-128-gcm", password: "p" }))).toMatchObject({ network: "tcp" });
+    expect(outbound(fromClash({ name: "S", type: "ss", server: "a.example", port: 1, cipher: "aes-128-gcm", password: "p", udp: true }))).not.toHaveProperty("network");
+  });
+});

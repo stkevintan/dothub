@@ -32,7 +32,9 @@ function transport(n: Node): Obj | undefined {
 }
 
 export function outbound(n: Node): Obj {
-  const common = { tag: n.name, server: n.server, server_port: n.port };
+  // udp: false = TCP only (sing-box "network"); hysteria2 and tuic are UDP-based and have no switch.
+  const tcpOnly = n.udp === false && (n.type === "ss" || n.type === "vmess" || n.type === "vless" || n.type === "trojan");
+  const common = { tag: n.name, server: n.server, server_port: n.port, ...(tcpOnly ? { network: "tcp" } : {}) };
   switch (n.type) {
     case "ss":
       return clean({ type: "shadowsocks", ...common, method: n.method, password: n.password });
