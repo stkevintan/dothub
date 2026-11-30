@@ -1,4 +1,6 @@
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useMemo, useState } from "preact/hooks";
+import { parsePasted } from "../../../src/clash.js";
+import { nodeSchema } from "../../../src/schema.js";
 import { nodesApi } from "./api.js";
 
 /** Form state; empty strings mean "not set". Mirrors src/schema.ts nodeSchema. */
@@ -89,7 +91,8 @@ function toNode(f: F): Record<string, unknown> {
         }
       : undefined;
   const transport = f.transport === "ws" ? { type: "ws", path: f.wsPath || undefined, host: f.wsHost || undefined } : f.transport === "grpc" ? { type: "grpc", service_name: f.grpcService } : undefined;
-  const base = { name: f.name.trim(), server: f.server.trim(), port: Number(f.port || DEFAULT_PORT[f.type]), udp: f.udp ? undefined : false };
+  const udpSwitch = f.type === "ss" || f.type === "vmess" || f.type === "vless" || f.type === "trojan";
+  const base = { name: f.name.trim(), server: f.server.trim(), port: Number(f.port || DEFAULT_PORT[f.type]), udp: udpSwitch && !f.udp ? false : undefined };
   switch (f.type) {
     case "ss":
       return { ...base, type: "ss", method: f.method, password: f.password };
@@ -231,6 +234,20 @@ export function NodeSheet({ item, close, done }: { item?: string; close: () => v
       },
     );
   }, [item]);
+
+  // Checked here as you type, with the same code the server runs on save.
+  const formIssues = useMemo(() => {
+    if (mode !== "form" || loading) return [];
+    const node = toNode(f) as Record<string, any>;
+    if (editing && !broken) {
+      // Empty credentials mean "keep the stored value" on edit.
+      for (const k of ["password", "uuid"]) if (k in node && !node[k]) node[k] = "kept";
+      if (node.obfs && !node.obfs.password) node.obfs = { ...node.obfs, password: "kept" };
+    }
+    const r = nodeSchema.safeParse(node);
+    return r.success ? [] : r.error.issues.map((i) => `${i.path.join(".") || "node"}: ${i.message}`);
+  }, [f, mode, loading, editing, broken]);
+  const preview = useMemo(() => (mode === "import" && text.trim() ? parsePasted(text, importName.trim() || undefined) : undefined), [mode, text, importName]);
 
   const submit = async () => {
     setBusy(true);
@@ -375,13 +392,36 @@ export function NodeSheet({ item, close, done }: { item?: string; close: () => v
                 {tlsFields}
               </>
             )}
-            <Check label="UDP" value={f.udp} set={set("udp")} />
+            {(f.type === "ss" || f.type === "vmess" || f.type === "vless" || f.type === "trojan") && <Check label="UDP relay" value={f.udp} set={set("udp")} />}
+          </div>
+        )}
+        {mode === "form" && formIssues.length > 0 && (editing || f.name || f.server) && (
+          <ul class="issues">
+            {formIssues.map((m) => (
+              <li key={m}>{m}</li>
+            ))}
+          </ul>
+        )}
+        {preview && (
+          <div class="preview">
+            {preview.nodes.length > 0 && (
+              <p class="hint">
+                Will add {preview.nodes.length}: {preview.nodes.map((p) => `${p.node.name} (${p.node.type}, ${p.node.server}:${p.node.port})`).join(" · ")}
+              </p>
+            )}
+            {preview.errors.length > 0 && (
+              <ul class="issues">
+                {preview.errors.map((m) => (
+                  <li key={m}>{m}</li>
+                ))}
+              </ul>
+            )}
           </div>
         )}
         {error && <p class="error-text">{error}</p>}
         <div class="actions">
           <button type="button" onClick={close}>Cancel</button>
-          <button type="submit" class="primary" disabled={busy || loading || (mode === "import" ? !text.trim() : !f.name.trim() || !f.server.trim())}>
+          <button type="submit" class="primary" disabled={busy || loading || (mode === "import" ? !preview?.nodes.length : formIssues.length > 0)}>
             {busy ? "Saving…" : editing ? "Save" : "Add"}
           </button>
         </div>

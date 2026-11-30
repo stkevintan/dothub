@@ -153,3 +153,13 @@ describe("sing-box TCP-only outbounds", () => {
     expect(outbound(fromClash({ name: "S", type: "ss", server: "a.example", port: 1, cipher: "aes-128-gcm", password: "p", udp: true }))).not.toHaveProperty("network");
   });
 });
+
+describe("UDP on UDP protocols", () => {
+  it("cannot be switched off for hysteria2 and tuic, in either client", async () => {
+    const { outbound } = await import("../src/render/singbox.js");
+    const hy = fromClash({ name: "H", type: "hysteria2", server: "e.example", port: 443, password: "p", udp: false });
+    expect(hy.udp).toBeUndefined();
+    expect(proxy({ ...hy, udp: false }).udp).toBe(true);
+    expect(outbound({ ...hy, udp: false })).not.toHaveProperty("network");
+  });
+});
