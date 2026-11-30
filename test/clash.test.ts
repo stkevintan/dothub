@@ -170,3 +170,35 @@ describe("names are trimmed everywhere", () => {
     expect(parseNodeValue(JSON.stringify({ format: "sub-worker/node@1", name: "N ", type: "trojan", server: "a.example", port: 443, password: "p" })).name).toBe("N");
   });
 });
+
+describe("sing-box import", () => {
+  it("round-trips every node type through the sing-box renderer", async () => {
+    const { outbound } = await import("../src/render/singbox.js");
+    const { fromSingbox } = await import("../src/singbox-import.js");
+    for (const p of PROXIES) {
+      const o = outbound(fromClash(p));
+      expect(outbound(fromSingbox(o))).toEqual(o);
+    }
+  });
+
+  it("takes a whole config, a list or one outbound; skips groups; refuses what it cannot carry", () => {
+    const cfg = JSON.stringify({
+      outbounds: [
+        { type: "selector", tag: "Proxy", outbounds: ["A"] },
+        { type: "trojan", tag: "A", server: "a.example", server_port: 443, password: "p", tls: { enabled: true } },
+        { type: "direct", tag: "direct" },
+        { type: "vmess", tag: "V", server: "v.example", server_port: 443, uuid: "u", alter_id: 64 },
+        { type: "shadowsocks", tag: "S", server: "s.example", server_port: 1, method: "aes-128-gcm", password: "p", network: "tcp" },
+      ],
+    });
+    const r = parsePasted(cfg);
+    expect(r.nodes.map((n) => n.node.name)).toEqual(["A", "S"]);
+    expect(r.nodes[0]!.node).toMatchObject({ tls: {} });
+    expect(r.nodes[1]!.node.udp).toBe(false);
+    expect(r.errors).toEqual(["outbound 4: VMess alter_id other than 0 is not supported"]);
+    expect(parseNodeValue(r.nodes[0]!.value).name).toBe("A");
+    expect(parsePasted('{ "type": "trojan", "tag": "One", "server": "o.example", "server_port": 443, "password": "p" }').nodes).toHaveLength(1);
+    const pinned = parsePasted('[{ "type": "trojan", "tag": "P", "server": "p.example", "server_port": 443, "password": "p", "tls": { "enabled": true, "certificate_public_key_sha256": ["x"] } }]');
+    expect(pinned.errors[0]).toMatch(/certificate/);
+  });
+});

@@ -299,7 +299,7 @@ export function NodeSheet({ item, close, done }: { item?: string; close: () => v
         {!editing && (
           <div class="tabs">
             <button type="button" class={mode === "form" ? "tab on" : "tab"} onClick={() => setMode("form")}>Form</button>
-            <button type="button" class={mode === "import" ? "tab on" : "tab"} onClick={() => setMode("import")}>Import links / Clash YAML</button>
+            <button type="button" class={mode === "import" ? "tab on" : "tab"} onClick={() => setMode("import")}>Import links / Clash / sing-box</button>
           </div>
         )}
         {loading ? (
@@ -307,7 +307,7 @@ export function NodeSheet({ item, close, done }: { item?: string; close: () => v
         ) : mode === "import" ? (
           <>
             <label>
-              Share links (one per line) or Clash YAML (a proxy, a list, or a whole config)
+              Share links (one per line), Clash YAML or sing-box JSON (one entry, a list, or a whole config)
               <textarea class="link-input" rows={8} value={text} onInput={(e) => setText((e.target as HTMLTextAreaElement).value)} autocapitalize="off" autocorrect="off" spellcheck={false} />
             </label>
             <Text label="Name" value={importName} set={setImportName} hint="for a single link without #name" />

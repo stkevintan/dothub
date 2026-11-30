@@ -23,7 +23,7 @@ This repo renders proxy subscriptions. Read `README.md` for the architecture.
 
 ## Common edits
 
-- Add a server: servers live in the bot vault (items `node-*`: a share link, a Clash proxy, or the portal form's JSON; there is no
+- Add a server: servers live in the bot vault (items `node-*`: a share link, a Clash proxy, or the portal's JSON — sing-box outbounds import into it; there is no
   `config/nodes.yaml`); the owner adds them in the portal (Secrets → Add node: form or import). Agents never handle the
   values. Groups with a matching `include` regex pick new nodes up by name.
 - Route a site: in the portal, add `{ domain_suffix: [example.com], target: GROUP }` to the rule set `rules/<name>.yaml`.

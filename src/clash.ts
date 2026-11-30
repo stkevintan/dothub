@@ -5,6 +5,7 @@
 import { parse } from "yaml";
 import { parseShareLink } from "./links.js";
 import { nodeSchema, type Node } from "./schema.js";
+import { NON_PROXY, fromSingbox, isSingbox } from "./singbox-import.js";
 
 type Obj = Record<string, unknown>;
 
@@ -214,8 +215,24 @@ export function parsePasted(text: string, fallbackName?: string): { nodes: Paste
   } catch (e) {
     return { nodes, errors: [`not share links and not valid YAML: ${(e as Error).message.split("\n")[0]}`] };
   }
+  // sing-box: a whole config (outbounds), a list of outbounds, or one outbound.
+  if (isSingbox(doc)) {
+    const outs: unknown[] = Array.isArray(doc) ? doc : Array.isArray((doc as Obj).outbounds) ? ((doc as Obj).outbounds as unknown[]) : [doc];
+    outs.forEach((o, i) => {
+      if (!o || typeof o !== "object") return errors.push(`outbound ${i + 1}: not an object`);
+      if (NON_PROXY.has(String((o as Obj).type))) return; // groups, direct, dns…: not nodes
+      try {
+        const node = fromSingbox(o as Obj);
+        nodes.push({ node, value: nodeValue(node) });
+      } catch (e) {
+        errors.push(`outbound ${i + 1}: ${(e as Error).message}`);
+      }
+    });
+    if (!nodes.length && !errors.length) errors.push("no proxy outbounds found");
+    return { nodes, errors };
+  }
   const list: unknown[] = Array.isArray(doc) ? doc : doc && typeof doc === "object" && Array.isArray((doc as Obj).proxies) ? ((doc as Obj).proxies as unknown[]) : doc && typeof doc === "object" ? [doc] : [];
-  if (!list.length) return { nodes, errors: ["no proxies found (expected share links or clash YAML)"] };
+  if (!list.length) return { nodes, errors: ["no proxies found (expected share links, Clash YAML or sing-box JSON)"] };
   list.forEach((p, i) => {
     try {
       if (!p || typeof p !== "object") throw new Error("not a mapping");
