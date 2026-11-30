@@ -30,7 +30,7 @@ const transport = z.discriminatedUnion("type", [
 ]);
 
 const base = {
-  name: z.string().min(1),
+  name: z.string().trim().min(1),
   server: z.string().min(1),
   port: z.number().int().min(1).max(65535),
   udp: z.boolean().optional(),

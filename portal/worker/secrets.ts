@@ -260,7 +260,7 @@ export async function secretsApi(req: Request, route: string, env: SecretsEnv, f
       if (current) {
         // Names are what subscriptions and groups select by: a rename would silently drop the
         // node from them (or collide), so it is a delete and re-add.
-        if (body.node.name !== undefined && body.node.name !== current.name)
+        if (body.node.name !== undefined && String(body.node.name).trim() !== current.name.trim())
           return json({ error: `renaming is not supported here: delete "${current.name}" and add it again under the new name` }, 400);
         r = nodeSchema.safeParse(mergeSecrets(current, { ...body.node, name: current.name }));
       } else {

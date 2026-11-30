@@ -163,3 +163,10 @@ describe("UDP on UDP protocols", () => {
     expect(outbound({ ...hy, udp: false })).not.toHaveProperty("network");
   });
 });
+
+describe("names are trimmed everywhere", () => {
+  it("trims Clash and native names", () => {
+    expect(fromClash({ name: " HK 01 ", type: "trojan", server: "a.example", port: 443, password: "p" }).name).toBe("HK 01");
+    expect(parseNodeValue(JSON.stringify({ format: "sub-worker/node@1", name: "N ", type: "trojan", server: "a.example", port: 443, password: "p" })).name).toBe("N");
+  });
+});

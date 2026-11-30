@@ -74,7 +74,7 @@ export function fromClash(p: Obj): Node {
   // mihomo: udp defaults to off for ss/vmess/vless/trojan; hysteria2 and tuic are UDP anyway.
   const udpDefaultOff = type === "ss" || type === "vmess" || type === "vless" || type === "trojan";
   const udp = udpDefaultOff ? (p.udp === true ? undefined : false) : undefined; // hysteria2/tuic: always UDP
-  const base = { name: s(p.name) ?? "", server: s(p.server) ?? "", port: n(p.port) ?? 0, udp };
+  const base = { name: (s(p.name) ?? "").trim(), server: s(p.server) ?? "", port: n(p.port) ?? 0, udp };
   let node: unknown;
   switch (type) {
     case "ss":
