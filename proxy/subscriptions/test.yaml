@@ -1,0 +1,6 @@
+rules: default
+nodes:
+  names:
+    - divcat
+    - xizao
+    - wasmer
