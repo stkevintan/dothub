@@ -64,10 +64,13 @@ export default {
     const body = await env.SUBS.get(`s:${name}:${f.key}`);
     if (body === null) return new Response("not rendered yet", { status: 503 });
 
+    // Shown in a browser rather than downloaded: inline, and plain text where a page is asked for
+    // (browsers download text/yaml). Clients still take the profile name from the filename.
+    const browser = (req.headers.get("accept") ?? "").includes("text/html");
     return new Response(req.method === "HEAD" ? null : body, {
       headers: {
-        "content-type": f.type,
-        "content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(`${name}.${f.ext}`)}`,
+        "content-type": browser ? "text/plain; charset=utf-8" : f.type,
+        "content-disposition": `inline; filename*=UTF-8''${encodeURIComponent(`${name}.${f.ext}`)}`,
         "profile-update-interval": "12",
         "cache-control": "no-store",
         "x-robots-tag": "noindex",

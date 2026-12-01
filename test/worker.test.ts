@@ -13,7 +13,8 @@ async function env(): Promise<Env> {
   };
   return { SUBS: { get: async (k: string) => data[k] ?? null } as unknown as KVNamespace };
 }
-const get = async (path: string, method = "GET") => worker.fetch(new Request("https://sub.test" + path, { method }), await env());
+const get = async (path: string, method = "GET", headers: Record<string, string> = {}) =>
+  worker.fetch(new Request("https://sub.test" + path, { method, headers }), await env());
 
 describe("subscription worker", () => {
   it("serves the subscription its token maps to", async () => {
@@ -23,7 +24,15 @@ describe("subscription worker", () => {
     expect(await r.text()).toBe('{"p":1}');
     const c = await get(`/${TOKEN}/clash`);
     expect(await c.text()).toBe("m: phone\n");
-    expect(c.headers.get("content-disposition")).toBe("attachment; filename*=UTF-8''phone.yaml");
+    expect(c.headers.get("content-disposition")).toBe("inline; filename*=UTF-8''phone.yaml");
+    expect(c.headers.get("content-type")).toContain("text/yaml");
+  });
+
+  it("shows the config as plain text in a browser instead of downloading it", async () => {
+    const r = await get(`/${TOKEN}/mihomo`, "GET", { accept: "text/html,application/xhtml+xml,*/*;q=0.8" });
+    expect(r.headers.get("content-type")).toBe("text/plain; charset=utf-8");
+    expect(r.headers.get("content-disposition")).toMatch(/^inline;/);
+    expect(await r.text()).toBe("m: phone\n");
   });
 
   it("answers 404 for unknown tokens, short tokens, unknown formats and other paths", async () => {
