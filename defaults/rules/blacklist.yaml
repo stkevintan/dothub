@@ -16,6 +16,7 @@ groups:
     interval: 300
 
 rule_sets:
+  my-proxy: { list: my-proxy }   # lists/my-proxy.yaml, edited in the portal
   private:
     behavior: domain
     mihomo: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/private.mrs
@@ -45,7 +46,7 @@ rule_sets:
 rules:
   - { rule_set: [private], target: DIRECT }
   - { rule_set: [ads], target: REJECT }
-  - { domain_suffix: [openai.com, chatgpt.com, anthropic.com, claude.ai], target: Proxy }
+  - { rule_set: [my-proxy], target: Proxy }
   - { rule_set: [tld-not-cn], target: Proxy }
   - { rule_set: [gfw], target: Proxy }
   - { rule_set: [telegram-ip], target: Proxy }

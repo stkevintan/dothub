@@ -5,6 +5,7 @@ import { parse } from "yaml";
 import { NoNodesError, render } from "../../src/render/index.js";
 import { fakeLookup } from "../../src/secrets.js";
 import { parseSubscription, selectNodes } from "../../src/subscriptions.js";
+import { parseList } from "../../src/lists.js";
 
 export type Validator = "proxy" | "syntax" | "keys";
 
@@ -56,6 +57,13 @@ export function validateSpace(kind: Validator, files: Map<string, string>, chang
     if (c === undefined) throw new Error(`${p} is required`);
     return c;
   };
+  // Own lists (design section 16): checked on their own, then with every rule set (one may use it).
+  if (changed.startsWith("lists/")) {
+    const m = changed.match(/^lists\/(.+)\.yaml$/);
+    if (!m) throw new Error(`${changed}: lists are files lists/<name>.yaml`);
+    if (content !== undefined) parseList(m[1]!, content);
+  }
+  const lists = Object.fromEntries(inDir(files, "lists/").map((n) => [n, files.get(`lists/${n}.yaml`)!]));
   const rules = inDir(files, "rules/");
   if (!rules.length) throw new Error("at least one rule set (rules/<name>.yaml) is required");
   // Only what the change can affect: one rule set, or all of them for shared files.
@@ -68,6 +76,7 @@ export function validateSpace(kind: Validator, files: Map<string, string>, chang
           rulesYaml: need(`rules/${r}.yaml`),
           mihomoBaseYaml: need("base/mihomo.yaml"),
           singboxBaseJson: need("base/singbox.json"),
+          lists,
         },
         fakeLookup,
       );

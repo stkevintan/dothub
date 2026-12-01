@@ -29,3 +29,6 @@ This repo renders proxy subscriptions. Read `README.md` for the architecture.
 - Route a site: in the portal, add `{ domain_suffix: [example.com], target: GROUP }` to the rule set `rules/<name>.yaml`.
 - Add a rule set: add it under `rule_sets` with both a mihomo (`.mrs`) and a sing-box (`.srs`) URL,
   e.g. from `MetaCubeX/meta-rules-dat` branches `meta` and `sing`.
+- Add your own sites: own lists live in the portal as `lists/<name>.yaml` (`domain`, `domain_suffix`,
+  `domain_keyword`, `ip_cidr`); a rule set uses one with `rule_sets: { x: { list: <name> } }`. The
+  Worker serves them at `/<token>/lists/<name>.json|.list`; edits need no republishing.

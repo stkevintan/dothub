@@ -516,3 +516,66 @@ links (`SUB_TOKENS`) stop working; nothing was published with them yet.
 | S1 | Public keys page and `/keys/<group>` |
 | S2 | SDK SSH-key items; `warden-ssh-agent` with personal and agent sockets, host allow-list, log |
 | S3 | `warden-ssh` skill |
+
+## 16. Rule store (2026-12-01)
+
+### Why
+
+Rule files came from GitHub only, downloaded by clients through a proxy node. Two problems:
+clients could not start when the first node did not work (rule files must load before url-test
+has picked a node), and there was nowhere to keep your own lists (sites to proxy, block or send
+direct) other than long `domain_suffix` arrays in each rule set.
+
+### Model
+
+- **Mirror** (PR #13): the Worker serves rule files of a few GitHub rule repositories at
+  `/gh/<owner>/<repo>/<ref>/<path>` (allowlist in `src/mirror.ts`), cached a day. Published
+  configs point there and download directly from the subscription domain.
+- **Own lists**: files `lists/<name>.yaml` in the `proxy` space, edited in the portal like rule
+  sets (history, validation on save):
+
+  ```yaml
+  # lists/my-proxy.yaml
+  domain_suffix: [example.com, foo.org]
+  domain: [api.bar.com]
+  domain_keyword: [tracker]
+  ip_cidr: [203.0.113.0/24]
+  ```
+
+  At least one entry; values checked (domains, CIDRs). Name: `[a-z0-9][a-z0-9-]*`.
+- A rule set uses a list as a rule set with `list:` instead of URLs:
+
+  ```yaml
+  rule_sets:
+    my-proxy: { list: my-proxy }
+  rules:
+    - { rule_set: [my-proxy], target: Proxy }
+  ```
+
+  Validation: the list must exist. Several rule sets can share a list.
+
+### Serving
+
+- The Worker serves lists from D1 (read-only, as for SSH keys), **behind the subscription
+  token**, so only clients with a subscription can read them:
+  - `/<token>/lists/<name>.json`: sing-box rule-set source format (`{"version": 3, "rules":
+    [{domain_suffix: […], …}]}`)
+  - `/<token>/lists/<name>.list`: mihomo `classical` text (`DOMAIN-SUFFIX,example.com`, …)
+- The renderer turns `{ list: name }` into those URLs (sing-box `format: source`, mihomo
+  `behavior: classical`, `format: text`), downloaded directly. Publishing needs the token, which
+  `render-all` already reads; `check` renders with a placeholder token.
+- Edits take effect without republishing: clients pick up a changed list on their next rule-set
+  update (sing-box and mihomo refresh remote rule sets daily; restart or update to force it).
+  `cache-control: max-age=300`.
+
+### Portal
+
+- Config → a "Lists" group next to rule sets: create, edit, delete (refused while a rule set
+  uses the list), with the same editor and history.
+- Seed: `defaults/lists/` is empty; `blacklist` gets an example `lists/my-proxy.yaml` hook only
+  when you add one.
+
+### Not in scope
+
+Editing upstream lists (e.g. removing one domain from `gfw`): add an own list with a rule above
+it instead (first match wins), e.g. `{ rule_set: [my-direct], target: DIRECT }` before `gfw`.

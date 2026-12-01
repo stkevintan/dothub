@@ -25,5 +25,5 @@ jobs:
       - run: npx tsx src/cli.ts check --out out
       - run: for d in out/*/; do scripts/verify.sh "$d"; done
       # Again with the rule-file mirror, as deploy renders.
-      - run: RULE_MIRROR=https://sub.divcat.net/gh npx tsx src/cli.ts check --out out-mirror
+      - run: SUB_BASE_URL=https://sub.divcat.net npx tsx src/cli.ts check --out out-mirror
       - run: for d in out-mirror/*/; do scripts/verify.sh "$d"; done

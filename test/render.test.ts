@@ -229,7 +229,7 @@ final: Proxy
   });
 
   it("renders the repository's blacklist rule set", () => {
-    const out = render({ nodesYaml: one, rulesYaml: read("defaults/rules/blacklist.yaml"), ...base }, fakeLookup);
+    const out = render({ nodesYaml: one, rulesYaml: read("defaults/rules/blacklist.yaml"), ...base, lists: { "my-proxy": read("defaults/lists/my-proxy.yaml") } }, fakeLookup);
     const s = JSON.parse(out.singbox);
     expect(s.dns.final).toBe("local");
     expect(s.dns.rules[0]).toEqual({ rule_set: ["private"], server: "local" });

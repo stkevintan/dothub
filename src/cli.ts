@@ -41,8 +41,16 @@ function sources(rules: string): Sources {
     rulesYaml: read(`rules/${rules}.yaml`),
     mihomoBaseYaml: read("base/mihomo.yaml"),
     singboxBaseJson: read("base/singbox.json"),
+    lists: Object.fromEntries(names("lists").map((n) => [n, read(`lists/${n}.yaml`)])),
   };
 }
+
+/** The public base URL (deploy sets SUB_BASE_URL): rule files come from its mirror, own lists from it. */
+const subBase = process.env.SUB_BASE_URL?.replace(/\/+$/, "");
+const renderOptions = (token?: string) => ({
+  ruleMirror: subBase ? `${subBase}/gh` : undefined,
+  listBase: subBase && token ? `${subBase}/${token}/lists` : undefined,
+});
 
 async function stdin(): Promise<string> {
   const chunks: Buffer[] = [];
@@ -62,7 +70,7 @@ async function main() {
   if (cmd === "check") {
     const dir = arg("--out");
     for (const r of names("rules")) {
-      const out = render(sources(r), fakeLookup, [], undefined, { ruleMirror: process.env.RULE_MIRROR });
+      const out = render(sources(r), fakeLookup, [], undefined, renderOptions());
       for (const w of out.warnings) console.warn(`warning: rules/${r}: ${w}`);
       if (dir) {
         mkdirSync(join(dir, r), { recursive: true });
@@ -108,7 +116,7 @@ async function main() {
       try {
         const sub = parseSubscription(read(`subscriptions/${name}.yaml`));
         if (!existsSync(join(root, `rules/${sub.rules}.yaml`))) throw new Error(`no rule set "${sub.rules}"`);
-        const out = render(sources(sub.rules), lookup, links, sub.nodes, { ruleMirror: process.env.RULE_MIRROR });
+        const out = render(sources(sub.rules), lookup, links, sub.nodes, renderOptions(token));
         for (const w of out.warnings) console.warn(`warning: ${name}: ${w}`);
         const d = join(dir, name);
         mkdirSync(d, { recursive: true });

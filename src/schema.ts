@@ -142,7 +142,7 @@ export const nodesFileSchema = z
   })
   .strict();
 
-export const ruleSetSchema = z
+const urlRuleSetSchema = z
   .object({
     behavior: z.enum(["domain", "ipcidr"]),
     /** mihomo rule-provider URL (.mrs / .yaml / .list) */
@@ -151,6 +151,11 @@ export const ruleSetSchema = z
     singbox: z.string().url(),
   })
   .strict();
+
+/** One of your own lists (lists/<name>.yaml, design section 16), served by the subscription Worker. */
+const listRuleSetSchema = z.object({ list: z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/, "list names are lowercase letters, digits and -") }).strict();
+
+export const ruleSetSchema = z.union([urlRuleSetSchema, listRuleSetSchema]);
 
 const matchers = {
   domain: z.array(z.string()).optional(),
@@ -180,7 +185,9 @@ export const rulesFileSchema = z
 export type Node = z.infer<typeof nodeSchema>;
 export type Provider = z.infer<typeof providerSchema>;
 export type Group = z.infer<typeof groupSchema>;
-export type RuleSet = z.infer<typeof ruleSetSchema>;
+export type RuleSetSource = z.infer<typeof ruleSetSchema>;
+/** A rule set with its download URLs; own lists also keep their name. */
+export type RuleSet = z.infer<typeof urlRuleSetSchema> & { list?: string };
 export type Rule = z.infer<typeof ruleSchema>;
 export type NodesFile = z.infer<typeof nodesFileSchema>;
 export type RulesFile = z.infer<typeof rulesFileSchema>;
@@ -188,7 +195,10 @@ export type RulesFile = z.infer<typeof rulesFileSchema>;
 export type MatcherKind = keyof typeof matchers;
 export const MATCHER_KINDS = Object.keys(matchers) as MatcherKind[];
 
-export interface Config extends NodesFile, RulesFile {}
+/** Parsed config with own lists resolved to their URLs (render/index.ts). */
+export interface Config extends NodesFile, Omit<RulesFile, "rule_sets"> {
+  rule_sets: Record<string, RuleSet>;
+}
 
 /**
  * The group rule files are downloaded through, so they load where GitHub is blocked: the final

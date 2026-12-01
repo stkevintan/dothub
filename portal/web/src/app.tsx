@@ -68,6 +68,17 @@ function Tree({ nodes, current, open, dirty }: { nodes: TreeNode[]; current?: st
   );
 }
 
+/** Starting content of a new own list (lists/<name>.yaml, design section 16). */
+const LIST_TEMPLATE = `# Your own list. Use it in a rule set:
+#   rule_sets:  { my-list: { list: <this file's name> } }
+#   rules:      - { rule_set: [my-list], target: Proxy }
+# Keep domains and IP ranges in separate lists for the best sing-box DNS.
+domain_suffix: [example.com]
+# domain: [api.example.com]
+# domain_keyword: [example]
+# ip_cidr: [203.0.113.0/24]
+`;
+
 export function App() {
   const [me, setMe] = useState<string>();
   const [spaces, setSpaces] = useState<Space[]>([]);
@@ -148,10 +159,17 @@ export function App() {
   const newFile = async () => {
     if (!space) return;
     const hint = space === "ssh" ? "keys/servers.keys" : space === "proxy" ? "rules/global.yaml" : "dot_zshrc";
-    const p = prompt(`New file in "${space}" (path)`, hint)?.trim();
+    const p = prompt(space === "proxy" ? `New file (rules/<name>.yaml for a rule set, lists/<name>.yaml for your own list)` : `New file in "${space}" (path)`, hint)?.trim();
     if (!p) return;
     if (stored.has(p)) return setError(`${p} already exists`);
-    const copy = file && confirm(`Start as a copy of ${file.path}?`) ? text : space === "ssh" ? "# ssh-ed25519 AAAA… comment\n" : "";
+    const copy =
+      file && confirm(`Start as a copy of ${file.path}?`)
+        ? text
+        : space === "ssh"
+          ? "# ssh-ed25519 AAAA… comment\n"
+          : space === "proxy" && p.startsWith("lists/")
+            ? LIST_TEMPLATE
+            : "";
     try {
       const r = await api.save(space, p, copy, 0);
       setNote(`Created ${p} (v${r.version})`);
