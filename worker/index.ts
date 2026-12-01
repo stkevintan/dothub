@@ -9,9 +9,12 @@
  *   GET /<token>/singbox
  *
  * The token alone selects the subscription. GET /keys/<group> serves public SSH keys.
+ * GET /gh/<owner>/<repo>/<ref>/<path> mirrors rule files (src/mirror.ts), cached for a day.
  * Anything else answers 404.
  * /ui and /ui/* go to the config portal (service binding).
  */
+import { mirrorUpstream } from "../src/mirror.js";
+
 export interface Env {
   SUBS: KVNamespace;
   /** The config store (portal D1); only public keys are read from it (space "ssh"). */
@@ -27,6 +30,19 @@ const FORMATS: Record<string, { key: string; type: string; ext: string }> = {
 };
 
 const notFound = () => new Response("not found", { status: 404 });
+
+/** Rule-file mirror: only the repositories and file types in src/mirror.ts. */
+async function mirror(path: string, method: string): Promise<Response> {
+  const upstream = mirrorUpstream(path);
+  if (!upstream) return notFound();
+  // Cache successes for a day; a missing file only briefly, errors not at all.
+  const r = await fetch(upstream, { cf: { cacheEverything: true, cacheTtlByStatus: { "200-299": 86400, "404": 60, "500-599": 0 } } } as RequestInit);
+  if (r.status === 404) return notFound();
+  if (!r.ok) return new Response("upstream error", { status: 502 });
+  return new Response(method === "HEAD" ? null : r.body, {
+    headers: { "content-type": "application/octet-stream", "cache-control": "public, max-age=3600", "x-robots-tag": "noindex" },
+  });
+}
 
 export async function tokenHash(token: string): Promise<string> {
   const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
@@ -53,6 +69,8 @@ export default {
         .join("\n");
       return new Response(req.method === "HEAD" ? null : body + "\n", { headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "max-age=60" } });
     }
+    if (pathname.startsWith("/gh/")) return mirror(pathname.slice(4), req.method);
+
     const parts = pathname.split("/").filter(Boolean);
     if (parts.length !== 2) return notFound();
     const [token, format] = parts as [string, string];

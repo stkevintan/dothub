@@ -33,7 +33,7 @@ Its GitHub token comes from the bot-vault item `portal-github-token`; Access set
 | | Rule set contents: proxy groups (`select` / `url-test` / `fallback`, members + regex include/exclude), rule sets, rules, final |
 | `defaults/base/mihomo.yaml`, `defaults/base/singbox.json` (seed; live copy in D1) | Everything else (DNS, inbounds, TUN, sniffing). Generated sections are merged in. With `final: DIRECT` the sing-box DNS rules are generated from the route rules (proxied domains: fake IP; the rest: the local server, the one without `detour`), and rule files download through `Proxy` |
 | `src/` | Schema, validation, secret resolution, renderers, CLI |
-| `worker/` | The Cloudflare Worker |
+| `worker/` | The Cloudflare Worker: subscriptions, public SSH keys, and a rule-file mirror at `/gh/<owner>/<repo>/<ref>/<path>` (repositories in `src/mirror.ts`); deploy renders with `RULE_MIRROR` so clients download those rule files directly |
 
 ## Secret references
 

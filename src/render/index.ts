@@ -5,6 +5,7 @@ import { fakeLookup, resolveSecrets, shapeFakes, type Lookup } from "../secrets.
 import { selectNodes, type Selection } from "../subscriptions.js";
 import { renderMihomo } from "./mihomo.js";
 import { renderSingbox } from "./singbox.js";
+import { mirrored } from "../mirror.js";
 
 export interface Sources {
   nodesYaml: string;
@@ -72,7 +73,12 @@ function load(src: Sources): Config {
 }
 
 /** Parse, validate, fill in secrets and render both client formats. */
-export function render(src: Sources, lookup: Lookup, links: VaultLink[] = [], selection?: Selection): Rendered {
+export interface RenderOptions {
+  /** Base URL of the rule-file mirror (src/mirror.ts), e.g. https://sub.example.com/gh. */
+  ruleMirror?: string;
+}
+
+export function render(src: Sources, lookup: Lookup, links: VaultLink[] = [], selection?: Selection, opts: RenderOptions = {}): Rendered {
   const fake = lookup === fakeLookup;
   const loaded = load(src);
   const skipped: string[] = [];
@@ -89,11 +95,26 @@ export function render(src: Sources, lookup: Lookup, links: VaultLink[] = [], se
   const groups = validate(raw);
   // Secrets are resolved only after validation, so error messages never contain them.
   const resolved = resolveSecrets(raw, lookup);
-  const cfg = fake ? shapeFakes(resolved) : resolved;
+  const shaped = fake ? shapeFakes(resolved) : resolved;
+  // Rule files the mirror serves are fetched from it, directly; the rest through a proxy group.
+  const direct = new Set<string>();
+  const cfg = opts.ruleMirror
+    ? {
+        ...shaped,
+        rule_sets: Object.fromEntries(
+          Object.entries(shaped.rule_sets).map(([name, rs]) => {
+            const m = mirrored(rs.mihomo, opts.ruleMirror!);
+            const s = mirrored(rs.singbox, opts.ruleMirror!);
+            if (m && s) direct.add(name);
+            return [name, { ...rs, mihomo: m && s ? m : rs.mihomo, singbox: m && s ? s : rs.singbox }];
+          }),
+        ),
+      }
+    : shaped;
   const resolvedGroups = groups.map((g) => ({ ...g, ...cfg.groups.find((x) => x.name === g.name)!, resolved: g.resolved }));
 
-  const mihomo = renderMihomo(cfg, resolvedGroups, parse(src.mihomoBaseYaml) ?? {});
-  const sb = renderSingbox(cfg, resolvedGroups, JSON.parse(src.singboxBaseJson));
+  const mihomo = renderMihomo(cfg, resolvedGroups, parse(src.mihomoBaseYaml) ?? {}, direct);
+  const sb = renderSingbox(cfg, resolvedGroups, JSON.parse(src.singboxBaseJson), direct);
   return {
     mihomo: stringify(mihomo, { lineWidth: 0 }),
     singbox: JSON.stringify(sb.config, null, 2) + "\n",

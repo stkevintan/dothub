@@ -111,7 +111,8 @@ function formatOf(url: string): string {
  * Merge generated sections into the base config. Base `rules` (if any) are kept in
  * front of the generated rules; everything else in the base is left untouched.
  */
-export function renderMihomo(cfg: Config, groups: ResolvedGroup[], baseCfg: Obj): Obj {
+/** `direct`: rule sets downloaded directly (served by the rule-file mirror). */
+export function renderMihomo(cfg: Config, groups: ResolvedGroup[], baseCfg: Obj, direct: ReadonlySet<string> = new Set()): Obj {
   const usedSets = new Set(cfg.rules.flatMap((r) => r.rule_set ?? []));
   const ruleProviders = Object.fromEntries(
     Object.entries(cfg.rule_sets)
@@ -124,7 +125,7 @@ export function renderMihomo(cfg: Config, groups: ResolvedGroup[], baseCfg: Obj)
           format: formatOf(rs.mihomo),
           url: rs.mihomo,
           interval: 86400,
-          proxy: downloadGroup(cfg),
+          proxy: direct.has(name) ? undefined : downloadGroup(cfg),
         }),
       ]),
   );

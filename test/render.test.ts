@@ -213,6 +213,21 @@ final: Proxy
     expect(out.warnings.join("\n")).toMatch(/no local server/);
   });
 
+  it("fetches mirrored rule files directly from the mirror", () => {
+    const rs = blacklist.replace("https://x.test/gfw.mrs", "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/gfw.mrs")
+      .replace("https://x.test/gfw.srs", "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/gfw.srs");
+    const out = render({ nodesYaml: one, rulesYaml: rs, ...base }, fakeLookup, [], undefined, { ruleMirror: "https://sub.test/gh/" });
+    const s = JSON.parse(out.singbox);
+    const by = Object.fromEntries(s.route.rule_set.map((r: any) => [r.tag, r]));
+    expect(by.gfw).toMatchObject({ url: "https://sub.test/gh/MetaCubeX/meta-rules-dat/sing/geo/geosite/gfw.srs", download_detour: "DIRECT" });
+    // Not on GitHub: unchanged, still through Proxy.
+    expect(by.cn).toMatchObject({ url: "https://x.test/cn.srs", download_detour: "Proxy" });
+    const m = parse(out.mihomo)["rule-providers"];
+    expect(m.gfw.url).toBe("https://sub.test/gh/MetaCubeX/meta-rules-dat/meta/geo/geosite/gfw.mrs");
+    expect(m.gfw.proxy).toBeUndefined();
+    expect(m.cn.proxy).toBe("Proxy");
+  });
+
   it("renders the repository's blacklist rule set", () => {
     const out = render({ nodesYaml: one, rulesYaml: read("defaults/rules/blacklist.yaml"), ...base }, fakeLookup);
     const s = JSON.parse(out.singbox);

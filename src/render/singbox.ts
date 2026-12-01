@@ -139,7 +139,13 @@ export interface SingboxWarnings {
  * Merge generated outbounds and route into the base config. Base outbounds and
  * route.rules (sniff, hijack-dns, ...) are kept in front of the generated ones.
  */
-export function renderSingbox(cfg: Config, groups: ResolvedGroup[], baseCfg: Obj): { config: Obj; warnings: string[] } {
+export function renderSingbox(
+  cfg: Config,
+  groups: ResolvedGroup[],
+  baseCfg: Obj,
+  /** Rule sets downloaded directly (served by the rule-file mirror). */
+  direct: ReadonlySet<string> = new Set(),
+): { config: Obj; warnings: string[] } {
   const warnings: string[] = [];
   if (cfg.providers.length)
     warnings.push(`sing-box: airport subscriptions (${cfg.providers.map((p) => p.name).join(", ")}) are mihomo-only and were skipped`);
@@ -204,7 +210,7 @@ export function renderSingbox(cfg: Config, groups: ResolvedGroup[], baseCfg: Obj
             type: "remote",
             format: rs.singbox.endsWith(".json") ? "source" : "binary",
             url: rs.singbox,
-            download_detour: detour,
+            download_detour: direct.has(name) ? DIRECT : detour,
           })),
         final: final === REJECT ? undefined : final,
       }),
