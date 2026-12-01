@@ -121,3 +121,15 @@ describe("worker: own lists", () => {
     expect((await get(`/${TOKEN}/lists/broken.json`)).status).toBe(500);
   });
 });
+
+describe("worker: list file names", () => {
+  it("needs a literal .json or .list extension", async () => {
+    const TOKEN = "t0ken-0123456789abcdef";
+    const env = {
+      SUBS: { get: async (k: string) => (k === `t:${await tokenHash(TOKEN)}` ? "phone" : null) } as unknown as KVNamespace,
+      DB: { prepare: () => ({ bind: () => ({ first: async () => ({ content: "domain: [a.com]" }) }) }) } as unknown as D1Database,
+    };
+    for (const f of ["mine-json", "minexlist", "mine.jsonx"]) expect((await worker.fetch(new Request(`https://sub.test/${TOKEN}/lists/${f}`), env)).status, f).toBe(404);
+    expect((await worker.fetch(new Request(`https://sub.test/${TOKEN}/lists/mine.json`), env)).status).toBe(200);
+  });
+});

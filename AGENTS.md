@@ -31,4 +31,4 @@ This repo renders proxy subscriptions. Read `README.md` for the architecture.
   e.g. from `MetaCubeX/meta-rules-dat` branches `meta` and `sing`.
 - Add your own sites: own lists live in the portal as `lists/<name>.yaml` (`domain`, `domain_suffix`,
   `domain_keyword`, `ip_cidr`); a rule set uses one with `rule_sets: { x: { list: <name> } }`. The
-  Worker serves them at `/<token>/lists/<name>.json|.list`; edits need no republishing.
+  Worker serves them at `/<token>/lists/<name>.json|.list`; clients get edits on their next rule-set update (saving also republishes).

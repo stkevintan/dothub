@@ -57,7 +57,7 @@ const validToken = async (env: Env, token: string) =>
 
 /** An own list for a subscription holder: <name>.json (sing-box source) or <name>.list (mihomo). */
 async function list(token: string, file: string, method: string, env: Env): Promise<Response> {
-  const m = file.match(/^(.+).(json|list)$/);
+  const m = file.match(/^(.+)\.(json|list)$/);
   if (!m || !LIST_NAME.test(m[1]!) || !env.DB || !(await validToken(env, token))) return notFound();
   const row = await env.DB.prepare("SELECT content FROM files WHERE space = 'proxy' AND path = ?1").bind(`lists/${m[1]}.yaml`).first<{ content: string }>();
   if (!row) return notFound();

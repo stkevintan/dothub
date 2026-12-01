@@ -564,9 +564,11 @@ direct) other than long `domain_suffix` arrays in each rule set.
 - The renderer turns `{ list: name }` into those URLs (sing-box `format: source`, mihomo
   `behavior: classical`, `format: text`), downloaded directly. Publishing needs the token, which
   `render-all` already reads; `check` renders with a placeholder token.
-- Edits take effect without republishing: clients pick up a changed list on their next rule-set
-  update (sing-box and mihomo refresh remote rule sets daily; restart or update to force it).
-  `cache-control: max-age=300`.
+- The list contents come from D1 on every download, so clients pick up an edit on their next
+  rule-set update (sing-box and mihomo refresh remote rule sets daily; restart or update to force
+  it). `cache-control: max-age=300`. Saving a list also republishes (as every save in the space
+  does), which matters when a list switches between domain-only and containing IP ranges: only
+  domain-only lists take part in blacklist-mode sing-box DNS, and that is decided when rendering.
 
 ### Portal
 
