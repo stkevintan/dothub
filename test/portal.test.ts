@@ -277,6 +277,21 @@ describe("portal worker", () => {
       body: { from: "rule-sets/office.yaml", to: "rule-sets/private.yaml", baseVersion: 1 },
     });
     expect(exists.status).toBe(409);
+
+    // Renaming subscriptions is refused because their tokens are tied to vault item names.
+    await put(e, "subscriptions/phone.yaml", "rules: default\n", 0);
+    const subRename = await call("/ui/api/files/rename?space=proxy", {
+      env: e,
+      method: "POST",
+      body: { from: "subscriptions/phone.yaml", to: "subscriptions/mobile.yaml", baseVersion: 1 },
+    });
+    expect(subRename.status).toBe(403);
+    const subTarget = await call("/ui/api/files/rename?space=proxy", {
+      env: e,
+      method: "POST",
+      body: { from: "rule-sets/office.yaml", to: "subscriptions/mobile.yaml", baseVersion: 1 },
+    });
+    expect(subTarget.status).toBe(403);
   });
 });
 

@@ -127,6 +127,9 @@ async function api(req: Request, url: URL, env: Env, deps: Deps, who: Identity, 
     if (!editable({ repo: space.name, paths: space.paths }, from) || !editable({ repo: space.name, paths: space.paths }, to)) {
       return json({ error: "path not editable" }, 403);
     }
+    if (space.validate === "proxy" && (from.startsWith("subscriptions/") || to.startsWith("subscriptions/"))) {
+      return json({ error: "subscriptions cannot be renamed here; manage them on the Subscriptions page" }, 403);
+    }
     const current = new Map((await store.list(space.name)).map((f) => [f.path, f.content]));
     const content = current.get(from);
     if (content === undefined) return json({ error: `${from} not found` }, 404);

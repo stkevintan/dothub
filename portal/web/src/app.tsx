@@ -54,6 +54,7 @@ function ruleSetKind(path: string, content: string): "local" | "remote" | undefi
 }
 
 function Tree({
+  space,
   nodes,
   current,
   open,
@@ -63,6 +64,7 @@ function Tree({
   onRename,
   onDelete,
 }: {
+  space?: string;
   nodes: TreeNode[];
   current?: string;
   open: (path: string) => void;
@@ -80,23 +82,26 @@ function Tree({
             <details open>
               <summary class="tree-folder">
                 <span class="tree-name">{n.name}/</span>
-                <span class="tree-actions">
-                  <button
-                    type="button"
-                    class="tree-act"
-                    title={`New file in ${n.path}/`}
-                    aria-label={`New file in ${n.path}/`}
-                    onClick={(e) => {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      onNewIn(`${n.path}/`);
-                    }}
-                  >
-                    +
-                  </button>
-                </span>
+                {!(space === "proxy" && n.path === "subscriptions") && (
+                  <span class="tree-actions">
+                    <button
+                      type="button"
+                      class="tree-act"
+                      title={`New file in ${n.path}/`}
+                      aria-label={`New file in ${n.path}/`}
+                      onClick={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        onNewIn(`${n.path}/`);
+                      }}
+                    >
+                      +
+                    </button>
+                  </span>
+                )}
               </summary>
               <Tree
+                space={space}
                 nodes={n.children}
                 current={current}
                 open={open}
@@ -112,6 +117,7 @@ function Tree({
           (() => {
             const f = stored.get(n.path);
             const tag = f ? ruleSetKind(f.path, f.content) : undefined;
+            const isSub = space === "proxy" && n.path.startsWith("subscriptions/");
             return (
               <li key={n.path} class={n.path === current ? "tree-item current" : "tree-item"}>
                 <button type="button" class={n.path === current ? "file current" : "file"} onClick={() => open(n.path)}>
@@ -121,18 +127,20 @@ function Tree({
                 </button>
                 {f && (
                   <span class="tree-actions">
-                    <button
-                      type="button"
-                      class="tree-act"
-                      title={`Rename ${f.path}`}
-                      aria-label={`Rename ${f.path}`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onRename(f);
-                      }}
-                    >
-                      ✎
-                    </button>
+                    {!isSub && (
+                      <button
+                        type="button"
+                        class="tree-act"
+                        title={`Rename ${f.path}`}
+                        aria-label={`Rename ${f.path}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onRename(f);
+                        }}
+                      >
+                        ✎
+                      </button>
+                    )}
                     <button
                       type="button"
                       class="tree-act danger"
@@ -314,6 +322,7 @@ export function App() {
           </div>
         </div>
         <Tree
+          space={space}
           nodes={tree}
           current={path}
           open={open}
