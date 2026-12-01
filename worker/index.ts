@@ -35,7 +35,8 @@ const notFound = () => new Response("not found", { status: 404 });
 async function mirror(path: string, method: string): Promise<Response> {
   const upstream = mirrorUpstream(path);
   if (!upstream) return notFound();
-  const r = await fetch(upstream, { cf: { cacheTtl: 86400, cacheEverything: true } } as RequestInit);
+  // Cache successes for a day; a missing file only briefly, errors not at all.
+  const r = await fetch(upstream, { cf: { cacheEverything: true, cacheTtlByStatus: { "200-299": 86400, "404": 60, "500-599": 0 } } } as RequestInit);
   if (r.status === 404) return notFound();
   if (!r.ok) return new Response("upstream error", { status: 502 });
   return new Response(method === "HEAD" ? null : r.body, {
