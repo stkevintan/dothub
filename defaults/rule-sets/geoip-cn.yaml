@@ -1,0 +1,4 @@
+type: remote
+behavior: ipcidr
+mihomo: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geoip/cn.mrs
+singbox: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geoip/cn.srs

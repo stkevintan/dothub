@@ -16,7 +16,7 @@
  * /ui and /ui/* go to the config portal (service binding).
  */
 import { mirrorUpstream } from "../src/mirror.js";
-import { LIST_NAME, listToMihomo, listToSingbox, parseList } from "../src/lists.js";
+import { LIST_NAME, listToMihomo, listToSingbox, parseRuleSetFile } from "../src/lists.js";
 
 export interface Env {
   SUBS: KVNamespace;
@@ -59,12 +59,16 @@ const validToken = async (env: Env, token: string) =>
 async function list(token: string, file: string, method: string, env: Env): Promise<Response> {
   const m = file.match(/^(.+)\.(json|list)$/);
   if (!m || !LIST_NAME.test(m[1]!) || !env.DB || !(await validToken(env, token))) return notFound();
-  const row = await env.DB.prepare("SELECT content FROM files WHERE space = 'proxy' AND path = ?1").bind(`lists/${m[1]}.yaml`).first<{ content: string }>();
+  const stmt = env.DB.prepare("SELECT content FROM files WHERE space = 'proxy' AND path = ?1");
+  const row =
+    (await stmt.bind(`rule-sets/${m[1]}.yaml`).first<{ content: string }>()) ??
+    (await stmt.bind(`lists/${m[1]}.yaml`).first<{ content: string }>());
   if (!row) return notFound();
   let body: string;
   try {
-    const l = parseList(m[1]!, row.content);
-    body = m[2] === "json" ? listToSingbox(l) : listToMihomo(l);
+    const parsed = parseRuleSetFile(m[1]!, row.content);
+    if (parsed.kind !== "local") return notFound();
+    body = m[2] === "json" ? listToSingbox(parsed) : listToMihomo(parsed);
   } catch {
     // Saving checks lists; this only happens if D1 was written another way.
     return new Response("invalid list", { status: 500 });

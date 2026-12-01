@@ -6,14 +6,16 @@ import { selectNodes, type Selection } from "../subscriptions.js";
 import { renderMihomo } from "./mihomo.js";
 import { renderSingbox } from "./singbox.js";
 import { mirrored } from "../mirror.js";
-import { hasDomains, parseList } from "../lists.js";
+import { hasDomains, parseList, parseRuleSetFile, type RuleList } from "../lists.js";
 
 export interface Sources {
   nodesYaml: string;
   rulesYaml: string;
   mihomoBaseYaml: string;
   singboxBaseJson: string;
-  /** Own lists: name → content of lists/<name>.yaml. */
+  /** Shared rule sets: name → content of rule-sets/<name>.yaml (local or remote). */
+  ruleSets?: Record<string, string>;
+  /** Legacy own lists: name → content of lists/<name>.yaml. */
   lists?: Record<string, string>;
 }
 
@@ -75,27 +77,43 @@ function load(src: Sources, listBase: string): Config {
   } catch (e) {
     throw where("config/rules.yaml", e);
   }
-  // Own lists become rule sets served by the subscription Worker (design section 16).
+  // Shared rule store (rule-sets/<name>.yaml, local or remote) plus legacy lists/<name>.yaml.
+  const localRuleSet = (listName: string, list: RuleList) => ({
+    list: listName,
+    // "domain" only without IP ranges: sing-box DNS rules use domain-only rule sets.
+    behavior: hasDomains(list) && !list.ip_cidr?.length ? ("domain" as const) : ("ipcidr" as const),
+    mihomo: `${listBase}/${listName}.list`,
+    singbox: `${listBase}/${listName}.json`,
+  });
   const ruleSets: Config["rule_sets"] = {};
+  for (const [name, content] of Object.entries(src.lists ?? {})) {
+    ruleSets[name] = localRuleSet(name, parseList(name, content, "lists"));
+  }
+  for (const [name, content] of Object.entries(src.ruleSets ?? {})) {
+    const parsed = parseRuleSetFile(name, content, "rule-sets");
+    ruleSets[name] = parsed.kind === "local" ? localRuleSet(name, parsed) : { behavior: parsed.behavior, mihomo: parsed.mihomo, singbox: parsed.singbox };
+  }
+  // Inline rule_sets in rules/<name>.yaml remain supported and override store entries of the same name.
   const errors: string[] = [];
   for (const [name, rs] of Object.entries(rules.rule_sets)) {
     if (!("list" in rs)) {
       ruleSets[name] = rs;
       continue;
     }
-    const content = src.lists?.[rs.list];
-    if (content === undefined) {
-      errors.push(`rule_sets.${name}: unknown list "${rs.list}" (add lists/${rs.list}.yaml)`);
-      continue;
+    const storeContent = src.ruleSets?.[rs.list];
+    const legacyContent = src.lists?.[rs.list];
+    if (storeContent !== undefined) {
+      const parsed = parseRuleSetFile(rs.list, storeContent, "rule-sets");
+      if (parsed.kind !== "local") {
+        errors.push(`rule_sets.${name}: "${rs.list}" is a remote rule set, not a local list`);
+        continue;
+      }
+      ruleSets[name] = localRuleSet(rs.list, parsed);
+    } else if (legacyContent !== undefined) {
+      ruleSets[name] = localRuleSet(rs.list, parseList(rs.list, legacyContent, "lists"));
+    } else {
+      errors.push(`rule_sets.${name}: unknown list "${rs.list}" (add rule-sets/${rs.list}.yaml)`);
     }
-    const list = parseList(rs.list, content);
-    ruleSets[name] = {
-      list: rs.list,
-      // "domain" only without IP ranges: sing-box DNS rules use domain-only rule sets.
-      behavior: hasDomains(list) && !list.ip_cidr?.length ? "domain" : "ipcidr",
-      mihomo: `${listBase}/${rs.list}.list`,
-      singbox: `${listBase}/${rs.list}.json`,
-    };
   }
   if (errors.length) throw new Error(`config/rules.yaml is invalid:\n` + errors.map((e) => `  - ${e}`).join("\n"));
   return { ...nodes, ...rules, rule_sets: ruleSets };

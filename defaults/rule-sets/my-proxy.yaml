@@ -1,0 +1,5 @@
+# Your own local rule list (design section 16): sites to send through the proxy.
+# Edit it in the portal (Files → rule-sets/my-proxy.yaml); clients pick changes up on their next
+# rule-set update.
+type: local
+domain_suffix: [openai.com, chatgpt.com, anthropic.com, claude.ai]

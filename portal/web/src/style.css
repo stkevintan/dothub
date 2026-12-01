@@ -73,27 +73,62 @@ button { font: inherit; color: inherit; }
 .side select { min-height: 44px; font: inherit; padding: 0 8px; background: var(--bg); color: var(--fg); border: 1px solid var(--line); border-radius: 6px; }
 .who { margin-top: auto; color: var(--muted); font-size: 13px; padding: 8px 4px; word-break: break-all; }
 
+.explorer-bar { display: flex; align-items: center; justify-content: space-between; padding: 2px 4px; }
+.explorer-title { font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+.explorer-actions { display: flex; gap: 2px; }
+
 .tree { list-style: none; margin: 0; padding: 0 0 0 12px; }
 .side > .tree { padding-left: 0; }
-.tree summary { min-height: 40px; display: flex; align-items: center; cursor: pointer; color: var(--muted); list-style: none; }
-.tree summary::before { content: "▸"; width: 16px; }
+.tree summary { min-height: 34px; display: flex; align-items: center; gap: 4px; cursor: pointer; color: var(--muted); list-style: none; border-radius: 6px; padding: 0 4px; }
+.tree summary:hover { background: color-mix(in srgb, var(--accent) 8%, transparent); }
+.tree summary::before { content: "▸"; width: 14px; flex-shrink: 0; }
 .tree details[open] > summary::before { content: "▾"; }
+.tree-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 600; }
+.tree-item { display: flex; align-items: center; gap: 2px; border-radius: 6px; }
+.tree-item:hover { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.tree-item.current { background: color-mix(in srgb, var(--accent) 18%, transparent); }
 .file {
-  display: block;
-  width: 100%;
-  min-height: 40px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+  min-height: 34px;
   text-align: left;
   border: 0;
   border-radius: 6px;
   background: none;
-  padding: 0 8px 0 16px;
+  padding: 0 6px 0 14px;
   cursor: pointer;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
-.file:hover { background: color-mix(in srgb, var(--accent) 10%, transparent); }
-.file.current { background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--accent); font-weight: 600; }
+.file-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
+.file.current { color: var(--accent); font-weight: 600; }
+.dirty-dot { color: var(--accent); font-size: 10px; flex-shrink: 0; }
+.tag { font-size: 10px; padding: 1px 5px; border-radius: 4px; border: 1px solid var(--line); color: var(--muted); flex-shrink: 0; font-weight: 500; }
+.tag.local { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); color: var(--accent); }
+.tag.remote { border-color: var(--line); color: var(--muted); }
+.tree-actions { display: flex; align-items: center; gap: 1px; flex-shrink: 0; padding-right: 2px; }
+@media (hover: hover) {
+  .tree-folder .tree-actions, .tree-item .tree-actions { opacity: 0; transition: opacity 0.12s; }
+  .tree-folder:hover .tree-actions, .tree-folder:focus-within .tree-actions,
+  .tree-item:hover .tree-actions, .tree-item.current .tree-actions, .tree-item:focus-within .tree-actions { opacity: 1; }
+}
+.tree-act {
+  min-width: 26px; min-height: 26px; padding: 0; border: 0; border-radius: 5px;
+  background: none; color: var(--muted); cursor: pointer; font-size: 13px;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.tree-act:hover { background: color-mix(in srgb, var(--fg) 10%, transparent); color: var(--fg); }
+.tree-act.danger:hover { color: var(--danger); }
+
+.preset-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.preset {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 2px;
+  padding: 10px !important; text-align: left; min-height: auto !important;
+}
+.preset.on { border-color: var(--accent) !important; background: color-mix(in srgb, var(--accent) 10%, var(--bg)) !important; }
+.preset strong { font-size: 14px; color: var(--fg); }
+.preset.on strong { color: var(--accent); }
 
 .main { grid-area: main; min-height: 0; min-width: 0; position: relative; display: flex; flex-direction: column; }
 .editor { flex: 1; min-height: 0; }

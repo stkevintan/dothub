@@ -116,3 +116,256 @@ export function HistorySheet({
     </div>
   );
 }
+
+type FilePresetId = "rule-local" | "rule-remote" | "routing" | "ssh-keys" | "custom";
+
+interface FilePreset {
+  id: FilePresetId;
+  label: string;
+  desc: string;
+  dir?: string;
+  ext?: string;
+  placeholder: string;
+  template: string;
+}
+
+const RULE_LOCAL_TEMPLATE = `# Local rule list: referenced by name in rules/*.yaml (e.g. rule_set: [my-list]).
+# Keep domains and IP ranges in separate lists for the best sing-box DNS.
+type: local
+domain_suffix:
+  - example.com
+# domain: [api.example.com]
+# domain_keyword: [example]
+# ip_cidr: [203.0.113.0/24]
+`;
+
+const RULE_REMOTE_TEMPLATE = `# Remote rule set: referenced by name in rules/*.yaml.
+type: remote
+behavior: domain
+mihomo: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/google.mrs
+singbox: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/google.srs
+`;
+
+const ROUTING_TEMPLATE = `groups:
+  - name: Proxy
+    type: select
+    members: [Auto, DIRECT]
+    include: ".*"
+
+  - name: Auto
+    type: url-test
+    include: ".*"
+    interval: 300
+
+rules:
+  - { rule_set: [private], target: DIRECT }
+  - { rule_set: [ads], target: REJECT }
+  - { rule_set: [geosite-cn], target: DIRECT }
+  - { rule_set: [geoip-cn], target: DIRECT }
+
+final: Proxy
+`;
+
+function presetsFor(space: string): FilePreset[] {
+  if (space === "proxy") {
+    return [
+      { id: "rule-local", label: "rule-local", desc: "Local domain/IP list → rule-sets/<name>.yaml", dir: "rule-sets/", ext: ".yaml", placeholder: "my-work", template: RULE_LOCAL_TEMPLATE },
+      { id: "rule-remote", label: "rule-remote", desc: "Remote rule set URL → rule-sets/<name>.yaml", dir: "rule-sets/", ext: ".yaml", placeholder: "google", template: RULE_REMOTE_TEMPLATE },
+      { id: "routing", label: "routing", desc: "Routing profile → rules/<name>.yaml", dir: "rules/", ext: ".yaml", placeholder: "global", template: ROUTING_TEMPLATE },
+      { id: "custom", label: "custom", desc: "Any editable path in this space", placeholder: "base/custom.yaml", template: "" },
+    ];
+  }
+  if (space === "ssh") {
+    return [
+      { id: "ssh-keys", label: "ssh-keys", desc: "Authorized public keys → keys/<name>.keys", dir: "keys/", ext: ".keys", placeholder: "servers", template: "# ssh-ed25519 AAAA… comment\n" },
+      { id: "custom", label: "custom", desc: "Any editable path in this space", placeholder: "keys/extra.keys", template: "" },
+    ];
+  }
+  return [{ id: "custom", label: "custom", desc: "File path in this space", placeholder: "dot_zshrc", template: "" }];
+}
+
+function defaultPresetFor(space: string, initialDir?: string): FilePresetId {
+  if (space === "proxy") {
+    if (initialDir === "rule-sets/") return "rule-local";
+    if (initialDir === "rules/") return "routing";
+    if (initialDir) return "custom";
+    return "rule-local";
+  }
+  if (space === "ssh") return !initialDir || initialDir === "keys/" ? "ssh-keys" : "custom";
+  return "custom";
+}
+
+/** Create a new file from a predefined type (rule-local, rule-remote, routing, custom). */
+export function NewFileSheet({
+  space,
+  initialDir,
+  existing,
+  close,
+  created,
+}: {
+  space: string;
+  initialDir?: string;
+  existing: Map<string, StoredFile>;
+  close: () => void;
+  created: (path: string, version: number) => void;
+}) {
+  const presets = presetsFor(space);
+  const [presetId, setPresetId] = useState<FilePresetId>(() => defaultPresetFor(space, initialDir));
+  const preset = presets.find((p) => p.id === presetId) ?? presets[0]!;
+  const [name, setName] = useState(() => (preset.id === "custom" && initialDir ? initialDir : ""));
+  const [copyFrom, setCopyFrom] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+
+  const routingFiles = [...existing.keys()].filter((p) => p.startsWith("rules/") && p.endsWith(".yaml")).sort();
+
+  const fullPath = (() => {
+    const raw = name.trim().replace(/^\/+/, "");
+    if (!raw) return "";
+    if (!preset.dir) return raw;
+    const stripped = preset.ext && raw.endsWith(preset.ext) ? raw.slice(0, -preset.ext.length) : raw;
+    const base = stripped.startsWith(preset.dir) ? stripped.slice(preset.dir.length) : stripped;
+    return base ? `${preset.dir}${base}${preset.ext ?? ""}` : "";
+  })();
+
+  const pickPreset = (id: FilePresetId) => {
+    setPresetId(id);
+    setError(undefined);
+    if (id === "custom" && initialDir && !name) setName(initialDir);
+    if (id !== "custom" && name === initialDir) setName("");
+  };
+
+  const submit = async (e: Event) => {
+    e.preventDefault();
+    if (!fullPath) return setError("Enter a file name");
+    if (existing.has(fullPath)) return setError(`${fullPath} already exists`);
+    const content = preset.id === "routing" && copyFrom && existing.has(copyFrom) ? existing.get(copyFrom)!.content : preset.template;
+    setBusy(true);
+    setError(undefined);
+    try {
+      const r = await api.save(space, fullPath, content, 0);
+      created(fullPath, r.version);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div class="sheet-backdrop" onClick={close}>
+      <form class="sheet" onClick={(e) => e.stopPropagation()} onSubmit={submit}>
+        <h2>New file in {space}</h2>
+        {presets.length > 1 && (
+          <div class="preset-grid" role="radiogroup" aria-label="File type">
+            {presets.map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                role="radio"
+                aria-checked={preset.id === p.id}
+                class={preset.id === p.id ? "preset on" : "preset"}
+                onClick={() => pickPreset(p.id)}
+              >
+                <strong>{p.label}</strong>
+                <span class="hint">{p.desc}</span>
+              </button>
+            ))}
+          </div>
+        )}
+        <label>
+          {preset.dir ? "Name" : "Path"}
+          <input
+            autoFocus
+            value={name}
+            placeholder={preset.placeholder}
+            onInput={(e) => setName((e.target as HTMLInputElement).value)}
+          />
+        </label>
+        {preset.id === "routing" && routingFiles.length > 0 && (
+          <label>
+            Start from
+            <select value={copyFrom} onChange={(e) => setCopyFrom((e.target as HTMLSelectElement).value)}>
+              <option value="">Default template</option>
+              {routingFiles.map((p) => (
+                <option key={p} value={p}>
+                  Copy of {p}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        {fullPath && (
+          <p class="hint">
+            Path: <code>{fullPath}</code>
+          </p>
+        )}
+        {error && <p class="error-text">{error}</p>}
+        <div class="actions">
+          <button type="button" onClick={close}>Cancel</button>
+          <button type="submit" class="primary" disabled={busy || !fullPath}>
+            {busy ? "Creating…" : "Create"}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
+/** Rename a file (validates the whole space before committing). */
+export function RenameSheet({
+  space,
+  file,
+  existing,
+  close,
+  renamed,
+}: {
+  space: string;
+  file: StoredFile;
+  existing: Map<string, StoredFile>;
+  close: () => void;
+  renamed: (from: string, to: string, version: number) => void;
+}) {
+  const [to, setTo] = useState(file.path);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  const target = to.trim().replace(/^\/+/, "");
+
+  const submit = async (e: Event) => {
+    e.preventDefault();
+    if (!target || target === file.path) return close();
+    if (existing.has(target)) return setError(`${target} already exists`);
+    setBusy(true);
+    setError(undefined);
+    try {
+      const r = await api.rename(space, file.path, target, file.version);
+      renamed(file.path, target, r.version);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div class="sheet-backdrop" onClick={close}>
+      <form class="sheet" onClick={(e) => e.stopPropagation()} onSubmit={submit}>
+        <h2>Rename file</h2>
+        <p class="hint">
+          From: <code>{file.path}</code>
+        </p>
+        <label>
+          New path
+          <input autoFocus value={to} onInput={(e) => setTo((e.target as HTMLInputElement).value)} />
+        </label>
+        {error && <p class="error-text">{error}</p>}
+        <div class="actions">
+          <button type="button" onClick={close}>Cancel</button>
+          <button type="submit" class="primary" disabled={busy || !target || target === file.path}>
+            {busy ? "Renaming…" : "Rename"}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}

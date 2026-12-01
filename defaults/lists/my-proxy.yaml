@@ -1,4 +1,0 @@
-# Your own list (design section 16): sites to send through the proxy that the upstream lists miss.
-# Edit it in the portal (Config → lists/my-proxy.yaml); clients pick changes up on their next
-# rule-set update.
-domain_suffix: [openai.com, chatgpt.com, anthropic.com, claude.ai]

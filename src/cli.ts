@@ -41,6 +41,7 @@ function sources(rules: string): Sources {
     rulesYaml: read(`rules/${rules}.yaml`),
     mihomoBaseYaml: read("base/mihomo.yaml"),
     singboxBaseJson: read("base/singbox.json"),
+    ruleSets: Object.fromEntries(names("rule-sets").map((n) => [n, read(`rule-sets/${n}.yaml`)])),
     lists: Object.fromEntries(names("lists").map((n) => [n, read(`lists/${n}.yaml`)])),
   };
 }

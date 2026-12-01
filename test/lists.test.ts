@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
-import { listToMihomo, listToSingbox, parseList } from "../src/lists.js";
+import { listToMihomo, listToSingbox, parseList, parseRuleSetFile } from "../src/lists.js";
 import { render } from "../src/render/index.js";
 import { fakeLookup } from "../src/secrets.js";
 import { validateSpace } from "../portal/worker/validate.js";
@@ -72,7 +72,41 @@ describe("rule sets from own lists", () => {
   });
 
   it("refuses a rule set that uses a missing list", () => {
-    expect(() => render({ nodesYaml: one, rulesYaml: rules, ...base, lists: { mine: lists.mine } }, fakeLookup)).toThrow(/unknown list "ips" \(add lists\/ips.yaml\)/);
+    expect(() => render({ nodesYaml: one, rulesYaml: rules, ...base, lists: { mine: lists.mine } }, fakeLookup)).toThrow(/unknown list "ips" \(add rule-sets\/ips.yaml\)/);
+  });
+
+  it("supports shared rule-sets/<name>.yaml (local and remote) without inline rule_sets", () => {
+    const cleanRules = `
+groups:
+  - { name: Proxy, type: select, include: ".*" }
+rules:
+  - { rule_set: [my-local], target: Proxy }
+  - { rule_set: [gfw], target: Proxy }
+final: DIRECT
+`;
+    const ruleSets = {
+      "my-local": "type: local\ndomain_suffix: [example.com]\n",
+      gfw: "type: remote\nbehavior: domain\nmihomo: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/gfw.mrs\nsingbox: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/gfw.srs\n",
+      unused: "type: remote\nbehavior: ipcidr\nmihomo: https://x.test/u.mrs\nsingbox: https://x.test/u.srs\n",
+    };
+    const parsedLocal = parseRuleSetFile("my-local", ruleSets["my-local"]);
+    const parsedRemote = parseRuleSetFile("gfw", ruleSets.gfw);
+    expect(parsedLocal.kind).toBe("local");
+    expect(parsedRemote.kind).toBe("remote");
+    expect(() => parseRuleSetFile("bad", "type: bogus\n")).toThrow(/type must be "local" or "remote"/);
+
+    const out = render({ nodesYaml: one, rulesYaml: cleanRules, ...base, ruleSets }, fakeLookup, [], undefined, {
+      ruleMirror: "https://sub.test/gh",
+      listBase: "https://sub.test/TOK/lists",
+    });
+    const s = JSON.parse(out.singbox);
+    expect(s.route.rule_set.map((r: any) => r.tag)).toEqual(["my-local", "gfw"]);
+    expect(s.route.rule_set[0]).toMatchObject({ format: "source", url: "https://sub.test/TOK/lists/my-local.json", download_detour: "DIRECT" });
+    expect(s.route.rule_set[1]).toMatchObject({
+      format: "binary",
+      url: "https://sub.test/gh/MetaCubeX/meta-rules-dat/sing/geo/geosite/gfw.srs",
+      download_detour: "DIRECT",
+    });
   });
 
   it("portal: checks a saved list, and refuses deleting one a rule set uses", () => {
@@ -97,7 +131,11 @@ describe("worker: own lists", () => {
   const TOKEN = "t0ken-0123456789abcdef";
   async function env(): Promise<Env> {
     const kv: Record<string, string> = { [`t:${await tokenHash(TOKEN)}`]: "phone" };
-    const rows: Record<string, string> = { "lists/mine.yaml": lists.mine, "lists/broken.yaml": "nope: 1" };
+    const rows: Record<string, string> = {
+      "rule-sets/mine.yaml": "type: local\n" + lists.mine,
+      "rule-sets/gfw.yaml": "type: remote\nbehavior: domain\nmihomo: https://x.test/gfw.mrs\nsingbox: https://x.test/gfw.srs\n",
+      "lists/broken.yaml": "nope: 1",
+    };
     const DB = {
       prepare: (sql: string) => ({
         bind: (path: string) => ({ first: async () => (sql.includes("space = 'proxy'") && rows[path] !== undefined ? { content: rows[path] } : null) }),
@@ -115,8 +153,8 @@ describe("worker: own lists", () => {
     expect(await t.text()).toBe("DOMAIN-SUFFIX,example.com\n");
   });
 
-  it("answers 404 without a valid token, for unknown lists and other names", async () => {
-    for (const p of ["/wrong-token-0123456789/lists/mine.json", `/${TOKEN}/lists/none.json`, `/${TOKEN}/lists/mine.yaml`, `/${TOKEN}/lists/..json`, `/${TOKEN}/lists/Mine.json`])
+  it("answers 404 without a valid token, for remote/unknown lists and other names", async () => {
+    for (const p of ["/wrong-token-0123456789/lists/mine.json", `/${TOKEN}/lists/gfw.json`, `/${TOKEN}/lists/none.json`, `/${TOKEN}/lists/mine.yaml`, `/${TOKEN}/lists/..json`, `/${TOKEN}/lists/Mine.json`])
       expect((await get(p)).status, p).toBe(404);
     expect((await get(`/${TOKEN}/lists/broken.json`)).status).toBe(500);
   });

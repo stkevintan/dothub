@@ -117,6 +117,37 @@ async function api(req: Request, url: URL, env: Env, deps: Deps, who: Identity, 
     }
   }
 
+  if (route === "/files/rename" && req.method === "POST") {
+    const body = (await req.json().catch(() => null)) as { from?: unknown; to?: unknown; baseVersion?: unknown } | null;
+    const from = typeof body?.from === "string" ? body.from.trim() : "";
+    const to = typeof body?.to === "string" ? body.to.trim() : "";
+    const base = Number(body?.baseVersion ?? -1);
+    if (!from || !to || from === to) return json({ error: "from and to must be different non-empty paths" }, 400);
+    if (!Number.isInteger(base) || base < 1) return json({ error: "baseVersion is required" }, 400);
+    if (!editable({ repo: space.name, paths: space.paths }, from) || !editable({ repo: space.name, paths: space.paths }, to)) {
+      return json({ error: "path not editable" }, 403);
+    }
+    const current = new Map((await store.list(space.name)).map((f) => [f.path, f.content]));
+    const content = current.get(from);
+    if (content === undefined) return json({ error: `${from} not found` }, 404);
+    if (current.has(to)) return json({ error: `${to} already exists` }, 409);
+    current.delete(from);
+    current.set(to, content);
+    try {
+      validateSpace(space.validate, current, to);
+      validateSpace(space.validate, current, from);
+    } catch (e) {
+      return json({ error: (e as Error).message }, 422);
+    }
+    try {
+      const version = await store.rename(space.name, from, to, base, who.email);
+      return json({ ok: true, version, publish: space.publish ? await publish(env, gh) : "off" });
+    } catch (e) {
+      if (e instanceof ConflictError) return json({ error: e.message, version: e.current }, 409);
+      throw e;
+    }
+  }
+
   if (route === "/history" && req.method === "GET") {
     if (!checkPath()) return json({ error: "path not editable" }, 403);
     const v = url.searchParams.get("version");

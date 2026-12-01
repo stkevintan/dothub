@@ -18,24 +18,7 @@ groups:
     members: [Proxy]
     include: "Azure"
 
-rule_sets:
-  private:
-    behavior: domain
-    mihomo: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/private.mrs
-    singbox: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/private.srs
-  ads:
-    behavior: domain
-    mihomo: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/category-ads-all.mrs
-    singbox: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/category-ads-all.srs
-  geosite-cn:
-    behavior: domain
-    mihomo: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/cn.mrs
-    singbox: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/cn.srs
-  geoip-cn:
-    behavior: ipcidr
-    mihomo: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geoip/cn.mrs
-    singbox: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geoip/cn.srs
-
+# Rule sets live in rule-sets/<name>.yaml (both local and remote) and are referenced by name.
 # First match wins.
 rules:
   - { rule_set: [private], target: DIRECT }

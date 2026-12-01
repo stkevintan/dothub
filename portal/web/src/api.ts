@@ -45,6 +45,8 @@ export const api = {
     send<{ ok: true; version: number; publish: string }>("PUT", `/files?${new URLSearchParams({ space, path })}`, { content, baseVersion }),
   remove: (space: string, path: string, baseVersion: number) =>
     send<{ ok: true; publish: string }>("DELETE", `/files?${new URLSearchParams({ space, path })}`, { baseVersion }),
+  rename: (space: string, from: string, to: string, baseVersion: number) =>
+    send<{ ok: true; version: number; publish: string }>("POST", `/files/rename?${new URLSearchParams({ space })}`, { from, to, baseVersion }),
   history: (space: string, path: string) => get<{ versions: Version[] }>("/history", { space, path }),
   version: (space: string, path: string, version: number) => get<{ content: string }>("/history", { space, path, version: String(version) }),
 };

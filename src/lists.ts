@@ -1,6 +1,11 @@
 /**
- * Own rule lists (design section 16): files lists/<name>.yaml in the proxy space, served by the
- * subscription Worker as sing-box source rule sets (.json) and mihomo classical text (.list).
+ * Rule store (design section 16): files `rule-sets/<name>.yaml` in the proxy space.
+ * Each file is either:
+ *   - local  (`type: local` or domain/ip fields): own list served by the subscription Worker as
+ *     sing-box source rule sets (.json) and mihomo classical text (.list).
+ *   - remote (`type: remote` or behavior/mihomo/singbox URLs): upstream rule set shared across
+ *     all `rules/*.yaml` files without repeating URLs.
+ * Legacy `lists/<name>.yaml` files remain supported as local lists.
  */
 import { parse } from "yaml";
 import { z } from "zod";
@@ -29,19 +34,64 @@ const entries = (check: (v: string) => boolean, what: string) =>
 
 export const listSchema = z
   .object({
+    type: z.literal("local").optional(),
     domain: entries((v) => DOMAIN.test(v), "domain"),
     domain_suffix: entries((v) => DOMAIN.test(v.replace(/^\./, "")), "domain suffix"),
     domain_keyword: entries((v) => KEYWORD.test(v), "keyword"),
     ip_cidr: entries(isCidr, "CIDR (e.g. 203.0.113.0/24)"),
   })
   .strict()
-  .refine((l) => Object.values(l).some((v) => v?.length), { message: "a list needs at least one entry (domain, domain_suffix, domain_keyword or ip_cidr)" });
+  .refine((l) => !!(l.domain?.length || l.domain_suffix?.length || l.domain_keyword?.length || l.ip_cidr?.length), {
+    message: "a list needs at least one entry (domain, domain_suffix, domain_keyword or ip_cidr)",
+  });
+
+export const remoteRuleSetSchema = z
+  .object({
+    type: z.literal("remote").optional(),
+    behavior: z.enum(["domain", "ipcidr"]),
+    mihomo: z.string().url(),
+    singbox: z.string().url(),
+  })
+  .strict();
 
 export type RuleList = z.infer<typeof listSchema>;
+export type RemoteRuleSet = z.infer<typeof remoteRuleSetSchema>;
+export type StoredRuleSet = ({ kind: "local" } & RuleList) | ({ kind: "remote" } & RemoteRuleSet);
 
-/** Parse and check lists/<name>.yaml. Throws an Error naming the file and the problem. */
-export function parseList(name: string, yaml: string): RuleList {
-  const file = `lists/${name}.yaml`;
+function formatIssues(file: string, issues: z.ZodIssue[]): Error {
+  return new Error(`${file} is invalid:\n` + issues.map((i) => `  - ${i.path.join(".") || "(root)"}: ${i.message}`).join("\n"));
+}
+
+/** Parse and check a rule-store file (`rule-sets/<name>.yaml`, or legacy `lists/<name>.yaml`). */
+export function parseRuleSetFile(name: string, yaml: string, dir = "rule-sets"): StoredRuleSet {
+  const file = `${dir}/${name}.yaml`;
+  if (!LIST_NAME.test(name)) throw new Error(`${file}: list names are lowercase letters, digits and "-"`);
+  let data: unknown;
+  try {
+    data = parse(yaml) ?? {};
+  } catch (e) {
+    throw new Error(`${file}: ${(e as Error).message.split("\n")[0]}`);
+  }
+  if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error(`${file}: expected a YAML mapping`);
+  const obj = data as Record<string, unknown>;
+  if (obj.type !== undefined && obj.type !== "local" && obj.type !== "remote") {
+    throw new Error(`${file}: type must be "local" or "remote"`);
+  }
+  const isRemote =
+    obj.type === "remote" || (obj.type === undefined && ("behavior" in obj || "mihomo" in obj || "singbox" in obj));
+  if (isRemote) {
+    const r = remoteRuleSetSchema.safeParse(obj);
+    if (!r.success) throw formatIssues(file, r.error.issues);
+    return { kind: "remote", ...r.data };
+  }
+  const r = listSchema.safeParse(obj);
+  if (!r.success) throw formatIssues(file, r.error.issues);
+  return { kind: "local", ...r.data };
+}
+
+/** Parse and check a local list file. Throws an Error naming the file and the problem. */
+export function parseList(name: string, yaml: string, dir = "lists"): RuleList {
+  const file = `${dir}/${name}.yaml`;
   if (!LIST_NAME.test(name)) throw new Error(`${file}: list names are lowercase letters, digits and "-"`);
   let data: unknown;
   try {
@@ -50,7 +100,7 @@ export function parseList(name: string, yaml: string): RuleList {
     throw new Error(`${file}: ${(e as Error).message.split("\n")[0]}`);
   }
   const r = listSchema.safeParse(data);
-  if (!r.success) throw new Error(`${file} is invalid:\n` + r.error.issues.map((i) => `  - ${i.path.join(".") || "(root)"}: ${i.message}`).join("\n"));
+  if (!r.success) throw formatIssues(file, r.error.issues);
   return r.data;
 }
 
