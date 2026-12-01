@@ -10,10 +10,13 @@
  *
  * The token alone selects the subscription. GET /keys/<group> serves public SSH keys.
  * GET /gh/<owner>/<repo>/<ref>/<path> mirrors rule files (src/mirror.ts), cached for a day.
+ * GET /<token>/lists/<name>.json | .list serves an own list (lists/<name>.yaml in D1, design
+ * section 16) as a sing-box source rule set or mihomo classical text, to subscription holders.
  * Anything else answers 404.
  * /ui and /ui/* go to the config portal (service binding).
  */
 import { mirrorUpstream } from "../src/mirror.js";
+import { LIST_NAME, listToMihomo, listToSingbox, parseRuleSetFile } from "../src/lists.js";
 
 export interface Env {
   SUBS: KVNamespace;
@@ -49,6 +52,36 @@ export async function tokenHash(token: string): Promise<string> {
   return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+const validToken = async (env: Env, token: string) =>
+  token.length >= 16 && token.length <= 128 && (await env.SUBS.get(`t:${await tokenHash(token)}`)) !== null;
+
+/** An own list for a subscription holder: <name>.json (sing-box source) or <name>.list (mihomo). */
+async function list(token: string, file: string, method: string, env: Env): Promise<Response> {
+  const m = file.match(/^(.+)\.(json|list)$/);
+  if (!m || !LIST_NAME.test(m[1]!) || !env.DB || !(await validToken(env, token))) return notFound();
+  const stmt = env.DB.prepare("SELECT content FROM files WHERE space = 'proxy' AND path = ?1");
+  const row =
+    (await stmt.bind(`rule-sets/${m[1]}.yaml`).first<{ content: string }>()) ??
+    (await stmt.bind(`lists/${m[1]}.yaml`).first<{ content: string }>());
+  if (!row) return notFound();
+  let body: string;
+  try {
+    const parsed = parseRuleSetFile(m[1]!, row.content);
+    if (parsed.kind !== "local") return notFound();
+    body = m[2] === "json" ? listToSingbox(parsed) : listToMihomo(parsed);
+  } catch {
+    // Saving checks lists; this only happens if D1 was written another way.
+    return new Response("invalid list", { status: 500 });
+  }
+  return new Response(method === "HEAD" ? null : body, {
+    headers: {
+      "content-type": m[2] === "json" ? "application/json; charset=utf-8" : "text/plain; charset=utf-8",
+      "cache-control": "private, max-age=300",
+      "x-robots-tag": "noindex",
+    },
+  });
+}
+
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
     const { pathname } = new URL(req.url);
@@ -72,6 +105,7 @@ export default {
     if (pathname.startsWith("/gh/")) return mirror(pathname.slice(4), req.method);
 
     const parts = pathname.split("/").filter(Boolean);
+    if (parts.length === 3 && parts[1] === "lists") return list(parts[0]!, parts[2]!, req.method, env);
     if (parts.length !== 2) return notFound();
     const [token, format] = parts as [string, string];
     const f = FORMATS[format];

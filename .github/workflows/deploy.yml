@@ -80,8 +80,8 @@ jobs:
           # The config lives in D1 (design section 13); render from a fresh copy of it.
           npx tsx scripts/d1-config.ts pull --space proxy --dir "$RUNNER_TEMP/config"
           export CONFIG_ROOT="$RUNNER_TEMP/config"
-          # Rule files are served by this Worker's mirror (src/mirror.ts) and downloaded directly.
-          export RULE_MIRROR="https://sub.divcat.net/gh"
+          # Rule files come from this Worker's mirror (src/mirror.ts), own lists from /<token>/lists.
+          export SUB_BASE_URL="https://sub.divcat.net"
           code=0
           npx tsx src/cli.ts render-all --out out < "$RUNNER_TEMP/vault.json" || code=$?
           if [ "$code" = 3 ]; then

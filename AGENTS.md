@@ -27,5 +27,9 @@ This repo renders proxy subscriptions. Read `README.md` for the architecture.
   `config/nodes.yaml`); the owner adds them in the portal (Secrets → Add node: form or import). Agents never handle the
   values. Groups with a matching `include` regex pick new nodes up by name.
 - Route a site: in the portal, add `{ domain_suffix: [example.com], target: GROUP }` to the rule set `rules/<name>.yaml`.
-- Add a rule set: add it under `rule_sets` with both a mihomo (`.mrs`) and a sing-box (`.srs`) URL,
-  e.g. from `MetaCubeX/meta-rules-dat` branches `meta` and `sing`.
+- Add a rule set: create `rule-sets/<name>.yaml` in the portal (`rule-remote` with `behavior`,
+  `mihomo`, `singbox` URLs, or `rule-local` with `domain`, `domain_suffix`, `domain_keyword`,
+  `ip_cidr`), then reference it by name in `rules/<name>.yaml` (`rule_set: [<name>]`). Local rule
+  sets are served by the Worker at `/<token>/lists/<name>.json|.list`; clients get edits on their
+  next rule-set update (saving also republishes). Inline `rule_sets:` in `rules/<name>.yaml` and
+  legacy `lists/<name>.yaml` remain supported.

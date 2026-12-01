@@ -28,7 +28,7 @@ ACCESS_AUD = "a52043f69ae6eb5df44545c83cc23cbd9f932f6028cbf3670b8b7ff48ca2c56f"
 # Comma-separated emails allowed in (also enforced by the Access policy).
 ALLOWED_EMAILS = "stkevintan@hotmail.com"
 # Config spaces stored in D1 (design section 13).
-SPACES = '[{"name":"proxy","paths":["rules/","base/","subscriptions/","config/"],"validate":"proxy","publish":true},{"name":"dotfiles","paths":[""],"validate":"syntax"},{"name":"ssh","paths":["keys/"],"validate":"keys"}]'
+SPACES = '[{"name":"proxy","paths":["rules/","rule-sets/","lists/","base/","subscriptions/","config/"],"validate":"proxy","publish":true},{"name":"dotfiles","paths":[""],"validate":"syntax"},{"name":"ssh","paths":["keys/"],"validate":"keys"}]'
 # Spaces machines may download with an Access service token (cfg sync).
 EXPORT_SPACES = "dotfiles"
 

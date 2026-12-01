@@ -121,7 +121,7 @@ describe("portal worker", () => {
     ACCESS_AUD: AUD,
     ALLOWED_EMAILS: "me@example.com",
     SPACES: JSON.stringify([
-      { name: "proxy", paths: ["rules/", "base/", "subscriptions/", "config/"], validate: "proxy", publish: true },
+      { name: "proxy", paths: ["rules/", "rule-sets/", "base/", "subscriptions/", "config/"], validate: "proxy", publish: true },
       { name: "dotfiles", paths: [""], validate: "syntax" },
     ]),
     GITHUB_TOKEN: "ghp_test",
@@ -143,8 +143,12 @@ describe("portal worker", () => {
     call(`/ui/api/files?space=${space}&path=${encodeURIComponent(path)}`, { env: e, method: "PUT", body: { content, baseVersion } });
   const seeded = async () => {
     const e = env();
-    // The proxy space is validated as a whole, so seed the base files before rules.yaml.
+    // The proxy space is validated as a whole, so seed the base files and shared rule sets before rules/default.yaml.
     await e.DB.prepare("INSERT INTO files VALUES ('proxy','base/mihomo.yaml',?1,1,'t','seed'), ('proxy','base/singbox.json',?2,1,'t','seed')").bind(MIHOMO, SINGBOX).run();
+    for (const rs of ["private", "ads", "geosite-cn", "geoip-cn"]) {
+      const content = readFileSync(new URL(`../defaults/rule-sets/${rs}.yaml`, import.meta.url), "utf8");
+      await e.DB.prepare("INSERT INTO files VALUES ('proxy',?1,?2,1,'t','seed')").bind(`rule-sets/${rs}.yaml`, content).run();
+    }
     expect((await put(e, "rules/default.yaml", RULES, 0)).status).toBe(200);
     return e;
   };
@@ -168,7 +172,7 @@ describe("portal worker", () => {
     const e = await seeded();
     expect(await (await call("/ui/api/me", { env: e })).json()).toEqual({ email: "me@example.com" });
     expect(await (await call("/ui/api/spaces", { env: e })).json()).toEqual([
-      { name: "proxy", paths: ["rules/", "base/", "subscriptions/", "config/"] },
+      { name: "proxy", paths: ["rules/", "rule-sets/", "base/", "subscriptions/", "config/"] },
       { name: "dotfiles", paths: [""] },
     ]);
     const r = await call("/ui/api/files?space=proxy", { env: e });
@@ -177,6 +181,10 @@ describe("portal worker", () => {
     expect(files.map((f) => [f.path, f.version, f.updated_by])).toEqual([
       ["base/mihomo.yaml", 1, "seed"],
       ["base/singbox.json", 1, "seed"],
+      ["rule-sets/ads.yaml", 1, "seed"],
+      ["rule-sets/geoip-cn.yaml", 1, "seed"],
+      ["rule-sets/geosite-cn.yaml", 1, "seed"],
+      ["rule-sets/private.yaml", 1, "seed"],
       ["rules/default.yaml", 1, "me@example.com"],
     ]);
   });
@@ -240,6 +248,50 @@ describe("portal worker", () => {
     expect(h.versions.map((v) => [v.version, v.deleted])).toEqual([[2, true], [1, false]]);
     // Recreating continues the numbering.
     expect(await (await put(e, ".vimrc", "set nu rnu\n", 0, "dotfiles")).json()).toMatchObject({ version: 3 });
+  });
+
+  it("renames files with validation and conflict checks", async () => {
+    const e = await seeded();
+    // Create an unused local rule set, then rename it.
+    expect((await put(e, "rule-sets/work.yaml", "type: local\ndomain_suffix: [work.test]\n", 0)).status).toBe(200);
+    const ok = await call("/ui/api/files/rename?space=proxy", {
+      env: e,
+      method: "POST",
+      body: { from: "rule-sets/work.yaml", to: "rule-sets/office.yaml", baseVersion: 1 },
+    });
+    expect(ok.status).toBe(200);
+    expect(await ok.json()).toMatchObject({ ok: true, version: 1 });
+
+    // Renaming a rule set that is referenced by rules/default.yaml is refused (422).
+    const inUse = await call("/ui/api/files/rename?space=proxy", {
+      env: e,
+      method: "POST",
+      body: { from: "rule-sets/private.yaml", to: "rule-sets/private2.yaml", baseVersion: 1 },
+    });
+    expect(inUse.status).toBe(422);
+
+    // Renaming onto an existing file is refused (409).
+    const exists = await call("/ui/api/files/rename?space=proxy", {
+      env: e,
+      method: "POST",
+      body: { from: "rule-sets/office.yaml", to: "rule-sets/private.yaml", baseVersion: 1 },
+    });
+    expect(exists.status).toBe(409);
+
+    // Renaming subscriptions is refused because their tokens are tied to vault item names.
+    await put(e, "subscriptions/phone.yaml", "rules: default\n", 0);
+    const subRename = await call("/ui/api/files/rename?space=proxy", {
+      env: e,
+      method: "POST",
+      body: { from: "subscriptions/phone.yaml", to: "subscriptions/mobile.yaml", baseVersion: 1 },
+    });
+    expect(subRename.status).toBe(403);
+    const subTarget = await call("/ui/api/files/rename?space=proxy", {
+      env: e,
+      method: "POST",
+      body: { from: "rule-sets/office.yaml", to: "subscriptions/mobile.yaml", baseVersion: 1 },
+    });
+    expect(subTarget.status).toBe(403);
   });
 });
 

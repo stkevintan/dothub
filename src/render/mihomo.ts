@@ -121,7 +121,8 @@ export function renderMihomo(cfg: Config, groups: ResolvedGroup[], baseCfg: Obj,
         name,
         clean({
           type: "http",
-          behavior: rs.behavior,
+          // Own lists are served as classical text (domains and IP ranges in one file).
+          behavior: rs.list ? "classical" : rs.behavior,
           format: formatOf(rs.mihomo),
           url: rs.mihomo,
           interval: 86400,

@@ -5,6 +5,7 @@ import { parse } from "yaml";
 import { NoNodesError, render } from "../../src/render/index.js";
 import { fakeLookup } from "../../src/secrets.js";
 import { parseSubscription, selectNodes } from "../../src/subscriptions.js";
+import { parseList, parseRuleSetFile } from "../../src/lists.js";
 
 export type Validator = "proxy" | "syntax" | "keys";
 
@@ -56,6 +57,19 @@ export function validateSpace(kind: Validator, files: Map<string, string>, chang
     if (c === undefined) throw new Error(`${p} is required`);
     return c;
   };
+  // Shared rule store (rule-sets/<name>.yaml, local or remote) and legacy lists/<name>.yaml.
+  if (changed.startsWith("rule-sets/")) {
+    const m = changed.match(/^rule-sets\/(.+)\.yaml$/);
+    if (!m) throw new Error(`${changed}: rule sets are files rule-sets/<name>.yaml`);
+    if (content !== undefined) parseRuleSetFile(m[1]!, content, "rule-sets");
+  }
+  if (changed.startsWith("lists/")) {
+    const m = changed.match(/^lists\/(.+)\.yaml$/);
+    if (!m) throw new Error(`${changed}: lists are files lists/<name>.yaml`);
+    if (content !== undefined) parseList(m[1]!, content, "lists");
+  }
+  const ruleSets = Object.fromEntries(inDir(files, "rule-sets/").map((n) => [n, files.get(`rule-sets/${n}.yaml`)!]));
+  const lists = Object.fromEntries(inDir(files, "lists/").map((n) => [n, files.get(`lists/${n}.yaml`)!]));
   const rules = inDir(files, "rules/");
   if (!rules.length) throw new Error("at least one rule set (rules/<name>.yaml) is required");
   // Only what the change can affect: one rule set, or all of them for shared files.
@@ -68,6 +82,8 @@ export function validateSpace(kind: Validator, files: Map<string, string>, chang
           rulesYaml: need(`rules/${r}.yaml`),
           mihomoBaseYaml: need("base/mihomo.yaml"),
           singboxBaseJson: need("base/singbox.json"),
+          ruleSets,
+          lists,
         },
         fakeLookup,
       );

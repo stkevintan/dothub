@@ -18,8 +18,11 @@ export interface Version {
 }
 
 export class ConflictError extends Error {
-  constructor(public current: number) {
-    super(`the file changed since you opened it (now version ${current}); reload and try again`);
+  constructor(
+    public current: number,
+    message?: string,
+  ) {
+    super(message ?? `the file changed since you opened it (now version ${current}); reload and try again`);
   }
 }
 
@@ -98,6 +101,39 @@ export class FileStore {
         .prepare("INSERT INTO file_versions (space, path, version, content, deleted, updated_at, updated_by) VALUES (?1, ?2, ?3, NULL, 1, ?4, ?5)")
         .bind(space, path, cur.version + 1, at, by),
     ]);
+  }
+
+  /** Rename `from` to `to` when `from` is still at `baseVersion` and `to` does not exist. */
+  async rename(space: string, from: string, to: string, baseVersion: number, by: string): Promise<number> {
+    const cur = await this.get(space, from);
+    if (!cur) throw new ConflictError(0);
+    if (cur.version !== baseVersion) throw new ConflictError(cur.version);
+    const dest = await this.get(space, to);
+    if (dest) throw new ConflictError(dest.version, `${to} already exists`);
+    const nextDest = (await this.lastVersion(space, to)) + 1;
+    const at = this.now();
+    const [del] = await this.db.batch([
+      this.db.prepare("DELETE FROM files WHERE space = ?1 AND path = ?2 AND version = ?3").bind(space, from, baseVersion),
+      this.db
+        .prepare("INSERT INTO file_versions (space, path, version, content, deleted, updated_at, updated_by) VALUES (?1, ?2, ?3, NULL, 1, ?4, ?5)")
+        .bind(space, from, cur.version + 1, at, by),
+      this.db
+        .prepare("INSERT INTO files (space, path, content, version, updated_at, updated_by) VALUES (?1, ?2, ?3, ?4, ?5, ?6)")
+        .bind(space, to, cur.content, nextDest, at, by),
+      this.db
+        .prepare("INSERT INTO file_versions (space, path, version, content, deleted, updated_at, updated_by) VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6)")
+        .bind(space, to, nextDest, cur.content, at, by),
+      this.prune(space, to),
+    ]);
+    if (del!.meta.changes === 0) {
+      await this.db.batch([
+        this.db.prepare("DELETE FROM files WHERE space = ?1 AND path = ?2 AND version = ?3").bind(space, to, nextDest),
+        this.db.prepare("DELETE FROM file_versions WHERE space = ?1 AND path = ?2 AND version = ?3").bind(space, to, nextDest),
+        this.db.prepare("DELETE FROM file_versions WHERE space = ?1 AND path = ?2 AND version = ?3").bind(space, from, cur.version + 1),
+      ]);
+      throw new ConflictError((await this.get(space, from))?.version ?? 0);
+    }
+    return nextDest;
   }
 
   async history(space: string, path: string): Promise<Version[]> {

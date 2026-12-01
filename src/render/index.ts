@@ -6,12 +6,17 @@ import { selectNodes, type Selection } from "../subscriptions.js";
 import { renderMihomo } from "./mihomo.js";
 import { renderSingbox } from "./singbox.js";
 import { mirrored } from "../mirror.js";
+import { hasDomains, parseList, parseRuleSetFile, type RuleList } from "../lists.js";
 
 export interface Sources {
   nodesYaml: string;
   rulesYaml: string;
   mihomoBaseYaml: string;
   singboxBaseJson: string;
+  /** Shared rule sets: name → content of rule-sets/<name>.yaml (local or remote). */
+  ruleSets?: Record<string, string>;
+  /** Legacy own lists: name → content of lists/<name>.yaml. */
+  lists?: Record<string, string>;
 }
 
 /** Bot-vault items that may hold share links: name and password (the link). */
@@ -50,7 +55,10 @@ export interface Rendered {
   warnings: string[];
 }
 
-function load(src: Sources): Config {
+/** Where clients download own lists when rendering without a token (check, portal validation). */
+export const PLACEHOLDER_LIST_BASE = "https://sub.invalid/TOKEN/lists";
+
+function load(src: Sources, listBase: string): Config {
   const where = (file: string, e: unknown) => {
     const err = e as { issues?: { path: PropertyKey[]; message: string }[] };
     if (err.issues)
@@ -69,18 +77,59 @@ function load(src: Sources): Config {
   } catch (e) {
     throw where("config/rules.yaml", e);
   }
-  return { ...nodes, ...rules };
+  // Shared rule store (rule-sets/<name>.yaml, local or remote) plus legacy lists/<name>.yaml.
+  const localRuleSet = (listName: string, list: RuleList) => ({
+    list: listName,
+    // "domain" only without IP ranges: sing-box DNS rules use domain-only rule sets.
+    behavior: hasDomains(list) && !list.ip_cidr?.length ? ("domain" as const) : ("ipcidr" as const),
+    mihomo: `${listBase}/${listName}.list`,
+    singbox: `${listBase}/${listName}.json`,
+  });
+  const ruleSets: Config["rule_sets"] = {};
+  for (const [name, content] of Object.entries(src.lists ?? {})) {
+    ruleSets[name] = localRuleSet(name, parseList(name, content, "lists"));
+  }
+  for (const [name, content] of Object.entries(src.ruleSets ?? {})) {
+    const parsed = parseRuleSetFile(name, content, "rule-sets");
+    ruleSets[name] = parsed.kind === "local" ? localRuleSet(name, parsed) : { behavior: parsed.behavior, mihomo: parsed.mihomo, singbox: parsed.singbox };
+  }
+  // Inline rule_sets in rules/<name>.yaml remain supported and override store entries of the same name.
+  const errors: string[] = [];
+  for (const [name, rs] of Object.entries(rules.rule_sets)) {
+    if (!("list" in rs)) {
+      ruleSets[name] = rs;
+      continue;
+    }
+    const storeContent = src.ruleSets?.[rs.list];
+    const legacyContent = src.lists?.[rs.list];
+    if (storeContent !== undefined) {
+      const parsed = parseRuleSetFile(rs.list, storeContent, "rule-sets");
+      if (parsed.kind !== "local") {
+        errors.push(`rule_sets.${name}: "${rs.list}" is a remote rule set, not a local list`);
+        continue;
+      }
+      ruleSets[name] = localRuleSet(rs.list, parsed);
+    } else if (legacyContent !== undefined) {
+      ruleSets[name] = localRuleSet(rs.list, parseList(rs.list, legacyContent, "lists"));
+    } else {
+      errors.push(`rule_sets.${name}: unknown list "${rs.list}" (add rule-sets/${rs.list}.yaml)`);
+    }
+  }
+  if (errors.length) throw new Error(`config/rules.yaml is invalid:\n` + errors.map((e) => `  - ${e}`).join("\n"));
+  return { ...nodes, ...rules, rule_sets: ruleSets };
 }
 
 /** Parse, validate, fill in secrets and render both client formats. */
 export interface RenderOptions {
   /** Base URL of the rule-file mirror (src/mirror.ts), e.g. https://sub.example.com/gh. */
   ruleMirror?: string;
+  /** Where clients download own lists, e.g. https://sub.example.com/<token>/lists. */
+  listBase?: string;
 }
 
 export function render(src: Sources, lookup: Lookup, links: VaultLink[] = [], selection?: Selection, opts: RenderOptions = {}): Rendered {
   const fake = lookup === fakeLookup;
-  const loaded = load(src);
+  const loaded = load(src, (opts.listBase ?? PLACEHOLDER_LIST_BASE).replace(/\/+$/, ""));
   const skipped: string[] = [];
   const fromVault = loaded.vault_nodes ? (fake ? [FAKE_VAULT_NODE] : vaultNodes(loaded.vault_nodes.prefix, links, skipped)) : [];
   const all = [...loaded.nodes, ...fromVault];
@@ -96,13 +145,14 @@ export function render(src: Sources, lookup: Lookup, links: VaultLink[] = [], se
   // Secrets are resolved only after validation, so error messages never contain them.
   const resolved = resolveSecrets(raw, lookup);
   const shaped = fake ? shapeFakes(resolved) : resolved;
-  // Rule files the mirror serves are fetched from it, directly; the rest through a proxy group.
-  const direct = new Set<string>();
+  // Own lists and rule files the mirror serves are fetched directly; the rest through a proxy group.
+  const direct = new Set(Object.entries(shaped.rule_sets).filter(([, rs]) => rs.list).map(([n]) => n));
   const cfg = opts.ruleMirror
     ? {
         ...shaped,
         rule_sets: Object.fromEntries(
           Object.entries(shaped.rule_sets).map(([name, rs]) => {
+            if (rs.list) return [name, rs];
             const m = mirrored(rs.mihomo, opts.ruleMirror!);
             const s = mirrored(rs.singbox, opts.ruleMirror!);
             if (m && s) direct.add(name);

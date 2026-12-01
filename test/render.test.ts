@@ -134,12 +134,16 @@ describe("render", () => {
 
   it("renders the repository's own config with fake secrets", () => {
     const read = (p: string) => readFileSync(new URL("../" + p, import.meta.url), "utf8");
+    const ruleSets = Object.fromEntries(
+      ["private", "ads", "geosite-cn", "geoip-cn"].map((n) => [n, read(`defaults/rule-sets/${n}.yaml`)]),
+    );
     const r = render(
       {
         nodesYaml: "",
         rulesYaml: read("defaults/rules/default.yaml"),
         mihomoBaseYaml: read("defaults/base/mihomo.yaml"),
         singboxBaseJson: read("defaults/base/singbox.json"),
+        ruleSets,
       },
       fakeLookup,
     );
@@ -229,7 +233,10 @@ final: Proxy
   });
 
   it("renders the repository's blacklist rule set", () => {
-    const out = render({ nodesYaml: one, rulesYaml: read("defaults/rules/blacklist.yaml"), ...base }, fakeLookup);
+    const ruleSets = Object.fromEntries(
+      ["my-proxy", "private", "ads", "tld-not-cn", "gfw", "telegram-ip", "geosite-cn"].map((n) => [n, read(`defaults/rule-sets/${n}.yaml`)]),
+    );
+    const out = render({ nodesYaml: one, rulesYaml: read("defaults/rules/blacklist.yaml"), ...base, ruleSets }, fakeLookup);
     const s = JSON.parse(out.singbox);
     expect(s.dns.final).toBe("local");
     expect(s.dns.rules[0]).toEqual({ rule_set: ["private"], server: "local" });

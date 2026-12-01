@@ -516,3 +516,88 @@ links (`SUB_TOKENS`) stop working; nothing was published with them yet.
 | S1 | Public keys page and `/keys/<group>` |
 | S2 | SDK SSH-key items; `warden-ssh-agent` with personal and agent sockets, host allow-list, log |
 | S3 | `warden-ssh` skill |
+
+## 16. Rule store (2026-12-01)
+
+### Why
+
+Rule files came from GitHub only, downloaded by clients through a proxy node. Two problems:
+clients could not start when the first node did not work (rule files must load before url-test
+has picked a node), and there was nowhere to keep your own lists (sites to proxy, block or send
+direct) other than long `domain_suffix` arrays in each rule set.
+
+### Model
+
+- **Mirror** (PR #13): the Worker serves rule files of a few GitHub rule repositories at
+  `/gh/<owner>/<repo>/<ref>/<path>` (allowlist in `src/mirror.ts`), cached a day. Published
+  configs point there and download directly from the subscription domain.
+- **Unified rule sets** (`rule-sets/<name>.yaml` in the `proxy` space, edited in the portal with
+  history and validation on save):
+  - `type: local` (`rule-local`): your own domains/IPs (`domain_suffix`, `domain`, `domain_keyword`,
+    `ip_cidr`), served dynamically by the Worker:
+
+    ```yaml
+    # rule-sets/my-proxy.yaml
+    type: local
+    domain_suffix: [example.com, foo.org]
+    domain: [api.bar.com]
+    domain_keyword: [tracker]
+    ip_cidr: [203.0.113.0/24]
+    ```
+
+  - `type: remote` (`rule-remote`): upstream `.mrs`/`.srs` URLs shared across all routing profiles
+    (mirrored through `/gh/...` automatically on publish):
+
+    ```yaml
+    # rule-sets/gfw.yaml
+    type: remote
+    behavior: domain
+    mihomo: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/gfw.mrs
+    singbox: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/gfw.srs
+    ```
+
+  Name: `[a-z0-9][a-z0-9-]*`.
+- Routing profiles (`rules/<name>.yaml`) reference shared rule sets directly by filename without
+  repeating `rule_sets:` blocks (inline `rule_sets:` and legacy `lists/<name>.yaml` remain
+  supported for backwards compatibility):
+
+  ```yaml
+  rules:
+    - { rule_set: [my-proxy], target: Proxy }
+  ```
+
+  Validation: every referenced rule set must exist; deleting or renaming a rule set used by any
+  `rules/*.yaml` is refused with 422.
+
+### Serving
+
+- The Worker serves `type: local` rule sets from D1 (read-only, as for SSH keys), **behind the
+  subscription token**, so only clients with a subscription can read them:
+  - `/<token>/lists/<name>.json`: sing-box rule-set source format (`{"version": 3, "rules":
+    [{domain_suffix: […], …}]}`)
+  - `/<token>/lists/<name>.list`: mihomo `classical` text (`DOMAIN-SUFFIX,example.com`, …)
+- `type: remote` rule sets return 404 on `/<token>/lists/...`.
+- The renderer turns local rule sets into those URLs (sing-box `format: source`, mihomo
+  `behavior: classical`, `format: text`), downloaded directly. Publishing needs the token, which
+  `render-all` already reads; `check` renders with a placeholder token.
+- The list contents come from D1 on every download, so clients pick up an edit on their next
+  rule-set update (sing-box and mihomo refresh remote rule sets daily; restart or update to force
+  it). `cache-control: max-age=300`. Saving a rule set also republishes (as every save in the space
+  does), which matters when a local rule set switches between domain-only and containing IP ranges:
+  only domain-only rule sets take part in blacklist-mode sing-box DNS, and that is decided when
+  rendering.
+
+### Portal
+
+- Config → VS Code-style file tree on the left with per-folder create (`+`), per-file rename (`✎`)
+  and delete (`🗑`), and `local` / `remote` badges on `rule-sets/*.yaml`.
+- Creating a file opens a sheet with predefined types (`rule-local`, `rule-remote`, `routing` with
+  optional copy-from, `ssh-keys`, `custom`) that chooses the target directory and seeds a valid
+  template.
+- Seed: `defaults/rule-sets/` contains the shared remote rule sets (`private`, `ads`, `geosite-cn`,
+  `geoip-cn`, `tld-not-cn`, `gfw`, `telegram-ip`) plus `my-proxy.yaml`.
+
+### Not in scope
+
+Editing upstream lists (e.g. removing one domain from `gfw`): add an own list with a rule above
+it instead (first match wins), e.g. `{ rule_set: [my-direct], target: DIRECT }` before `gfw`.

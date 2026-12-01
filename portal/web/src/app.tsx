@@ -3,7 +3,7 @@ import { api, type Space, type StoredFile } from "./api.js";
 import { Editor } from "./editor.js";
 import { Secrets } from "./secrets.js";
 import { Subscriptions } from "./subscriptions.js";
-import { HistorySheet, SaveSheet } from "./sheets.js";
+import { HistorySheet, NewFileSheet, RenameSheet, SaveSheet } from "./sheets.js";
 
 const LAST = "cfg-portal:last";
 
@@ -44,24 +44,120 @@ export function buildTree(files: { path: string }[]): TreeNode[] {
   return root.children!;
 }
 
-function Tree({ nodes, current, open, dirty }: { nodes: TreeNode[]; current?: string; open: (path: string) => void; dirty: Set<string> }) {
+/** Lightweight label for rule-store files so the tree shows local vs remote at a glance. */
+function ruleSetKind(path: string, content: string): "local" | "remote" | undefined {
+  if (path.startsWith("lists/") && path.endsWith(".yaml")) return "local";
+  if (!path.startsWith("rule-sets/") || !path.endsWith(".yaml")) return undefined;
+  if (/^\s*type:\s*remote\b/m.test(content)) return "remote";
+  if (/^\s*type:\s*local\b/m.test(content)) return "local";
+  return /^\s*(mihomo|singbox|behavior):/m.test(content) ? "remote" : "local";
+}
+
+function Tree({
+  space,
+  nodes,
+  current,
+  open,
+  dirty,
+  stored,
+  onNewIn,
+  onRename,
+  onDelete,
+}: {
+  space?: string;
+  nodes: TreeNode[];
+  current?: string;
+  open: (path: string) => void;
+  dirty: Set<string>;
+  stored: Map<string, StoredFile>;
+  onNewIn: (dir: string) => void;
+  onRename: (file: StoredFile) => void;
+  onDelete: (file: StoredFile) => void;
+}) {
   return (
     <ul class="tree">
       {nodes.map((n) =>
         n.children ? (
           <li key={n.path}>
             <details open>
-              <summary>{n.name}/</summary>
-              <Tree nodes={n.children} current={current} open={open} dirty={dirty} />
+              <summary class="tree-folder">
+                <span class="tree-name">{n.name}/</span>
+                {!(space === "proxy" && n.path === "subscriptions") && (
+                  <span class="tree-actions">
+                    <button
+                      type="button"
+                      class="tree-act"
+                      title={`New file in ${n.path}/`}
+                      aria-label={`New file in ${n.path}/`}
+                      onClick={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        onNewIn(`${n.path}/`);
+                      }}
+                    >
+                      +
+                    </button>
+                  </span>
+                )}
+              </summary>
+              <Tree
+                space={space}
+                nodes={n.children}
+                current={current}
+                open={open}
+                dirty={dirty}
+                stored={stored}
+                onNewIn={onNewIn}
+                onRename={onRename}
+                onDelete={onDelete}
+              />
             </details>
           </li>
         ) : (
-          <li key={n.path}>
-            <button class={n.path === current ? "file current" : "file"} onClick={() => open(n.path)}>
-              {n.name}
-              {dirty.has(n.path) ? " ●" : ""}
-            </button>
-          </li>
+          (() => {
+            const f = stored.get(n.path);
+            const tag = f ? ruleSetKind(f.path, f.content) : undefined;
+            const isSub = space === "proxy" && n.path.startsWith("subscriptions/");
+            return (
+              <li key={n.path} class={n.path === current ? "tree-item current" : "tree-item"}>
+                <button type="button" class={n.path === current ? "file current" : "file"} onClick={() => open(n.path)}>
+                  <span class="file-label">{n.name}</span>
+                  {tag && <span class={`tag ${tag}`}>{tag}</span>}
+                  {dirty.has(n.path) && <span class="dirty-dot" title="Unsaved changes">●</span>}
+                </button>
+                {f && (
+                  <span class="tree-actions">
+                    {!isSub && (
+                      <button
+                        type="button"
+                        class="tree-act"
+                        title={`Rename ${f.path}`}
+                        aria-label={`Rename ${f.path}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onRename(f);
+                        }}
+                      >
+                        ✎
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      class="tree-act danger"
+                      title={`Delete ${f.path}`}
+                      aria-label={`Delete ${f.path}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onDelete(f);
+                      }}
+                    >
+                      🗑
+                    </button>
+                  </span>
+                )}
+              </li>
+            );
+          })()
         ),
       )}
     </ul>
@@ -79,6 +175,8 @@ export function App() {
   const [path, setPath] = useState<string>();
   const [docKey, setDocKey] = useState("");
   const [sheet, setSheet] = useState<"save" | "history">();
+  const [newFileDir, setNewFileDir] = useState<string | null>(null);
+  const [renaming, setRenaming] = useState<StoredFile | null>(null);
   const [drawer, setDrawer] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string>();
@@ -144,30 +242,30 @@ export function App() {
     setDrafts((d) => new Map(d).set(path, t));
   };
 
-  // New file: optionally a copy of the open one (e.g. a new rule set from rules/default.yaml).
-  const newFile = async () => {
-    if (!space) return;
-    const hint = space === "ssh" ? "keys/servers.keys" : space === "proxy" ? "rules/global.yaml" : "dot_zshrc";
-    const p = prompt(`New file in "${space}" (path)`, hint)?.trim();
-    if (!p) return;
-    if (stored.has(p)) return setError(`${p} already exists`);
-    const copy = file && confirm(`Start as a copy of ${file.path}?`) ? text : space === "ssh" ? "# ssh-ed25519 AAAA… comment\n" : "";
-    try {
-      const r = await api.save(space, p, copy, 0);
-      setNote(`Created ${p} (v${r.version})`);
-      await reload(p);
-      open(p);
-    } catch (e) {
-      setError((e as Error).message);
-    }
+  const openNewFile = (dir = "") => {
+    setError(undefined);
+    setView("files");
+    setNewFileDir(dir);
   };
-  const deleteFile = async () => {
-    if (!space || !file || !confirm(`Delete ${file.path}? It stays in History.`)) return;
+  const openRename = (target: StoredFile) => {
+    if (drafts.has(target.path) && drafts.get(target.path) !== target.content) {
+      return setError(`Save or discard unsaved changes in ${target.path} before renaming.`);
+    }
+    setError(undefined);
+    setRenaming(target);
+  };
+  const deleteFile = async (target: StoredFile | undefined = file) => {
+    if (!space || !target || !confirm(`Delete ${target.path}? It stays in History.`)) return;
     try {
-      await api.remove(space, file.path, file.version);
-      setNote(`Deleted ${file.path}`);
-      setPath(undefined);
-      await reload();
+      await api.remove(space, target.path, target.version);
+      setNote(`Deleted ${target.path}`);
+      setDrafts((d) => {
+        const n = new Map(d);
+        n.delete(target.path);
+        return n;
+      });
+      if (target.path === path) setPath(undefined);
+      await reload(target.path === path ? undefined : path);
     } catch (e) {
       setError((e as Error).message);
     }
@@ -189,9 +287,6 @@ export function App() {
         {loading && <span class="spinner" aria-label="Loading" />}
         {view === "files" && file && (
           <>
-            <button class="bar-btn" onClick={deleteFile} aria-label="Delete file">
-              🗑
-            </button>
             <button class="bar-btn" onClick={() => setSheet("history")}>History</button>
             <button class="bar-btn primary" disabled={!dirty} onClick={() => setSheet("save")}>Save</button>
           </>
@@ -215,12 +310,28 @@ export function App() {
             ))}
           </select>
         )}
-        {view === "files" && (
-          <button class="small new-file" onClick={newFile}>
-            + New file
-          </button>
-        )}
-        <Tree nodes={tree} current={path} open={open} dirty={new Set([...drafts].filter(([p, t]) => stored.get(p)?.content !== t).map(([p]) => p))} />
+        <div class="explorer-bar">
+          <span class="explorer-title">Files</span>
+          <div class="explorer-actions">
+            <button type="button" class="tree-act" title="New file" aria-label="New file" onClick={() => openNewFile("")}>
+              +
+            </button>
+            <button type="button" class="tree-act" title="Refresh files" aria-label="Refresh files" onClick={() => reload(path)}>
+              ↻
+            </button>
+          </div>
+        </div>
+        <Tree
+          space={space}
+          nodes={tree}
+          current={path}
+          open={open}
+          dirty={new Set([...drafts].filter(([p, t]) => stored.get(p)?.content !== t).map(([p]) => p))}
+          stored={stored}
+          onNewIn={openNewFile}
+          onRename={openRename}
+          onDelete={deleteFile}
+        />
         {view === "files" && space === "ssh" && <p class="hint">Each keys/&lt;group&gt;.keys is published at {location.origin}/keys/&lt;group&gt;</p>}
         {view === "files" && space === "dotfiles" && <p class="hint">chezmoi source names (dot_zshrc, private_dot_ssh/config.tmpl). Machines apply them with machine/cfg.</p>}
         <footer class="who">{me ?? ""}</footer>
@@ -288,6 +399,41 @@ export function App() {
             setDrafts((d) => new Map(d).set(file.path, content));
             setDocKey(`${file.path}@restore${v}@${Date.now()}`);
             setNote(`Loaded v${v} into the editor; review and Save to make it current`);
+          }}
+        />
+      )}
+      {newFileDir !== null && space && (
+        <NewFileSheet
+          space={space}
+          initialDir={newFileDir || undefined}
+          existing={stored}
+          close={() => setNewFileDir(null)}
+          created={async (p, version) => {
+            setNewFileDir(null);
+            setNote(`Created ${p} (v${version})`);
+            await reload(p);
+            setPath(p);
+            setView("files");
+            setDrawer(false);
+            localStorage.setItem(LAST, JSON.stringify({ space, path: p }));
+          }}
+        />
+      )}
+      {renaming && space && (
+        <RenameSheet
+          space={space}
+          file={renaming}
+          existing={stored}
+          close={() => setRenaming(null)}
+          renamed={async (from, to, version) => {
+            setRenaming(null);
+            setNote(`Renamed ${from} → ${to} (v${version})`);
+            const nextOpen = path === from ? to : path;
+            await reload(nextOpen);
+            if (path === from) {
+              setPath(to);
+              localStorage.setItem(LAST, JSON.stringify({ space, path: to }));
+            }
           }}
         />
       )}

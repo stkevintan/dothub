@@ -15,37 +15,12 @@ groups:
     include: ".*"
     interval: 300
 
-rule_sets:
-  private:
-    behavior: domain
-    mihomo: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/private.mrs
-    singbox: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/private.srs
-  ads:
-    behavior: domain
-    mihomo: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/category-ads-all.mrs
-    singbox: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/category-ads-all.srs
-  tld-not-cn:
-    behavior: domain
-    mihomo: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/tld-!cn.mrs
-    singbox: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/tld-!cn.srs
-  gfw:
-    behavior: domain
-    mihomo: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/gfw.mrs
-    singbox: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/gfw.srs
-  telegram-ip:
-    behavior: ipcidr
-    mihomo: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geoip/telegram.mrs
-    singbox: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geoip/telegram.srs
-  geosite-cn:
-    behavior: domain
-    mihomo: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/cn.mrs
-    singbox: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/cn.srs
-
+# Rule sets live in rule-sets/<name>.yaml (both local and remote) and are referenced by name.
 # First match wins.
 rules:
   - { rule_set: [private], target: DIRECT }
   - { rule_set: [ads], target: REJECT }
-  - { domain_suffix: [openai.com, chatgpt.com, anthropic.com, claude.ai], target: Proxy }
+  - { rule_set: [my-proxy], target: Proxy }
   - { rule_set: [tld-not-cn], target: Proxy }
   - { rule_set: [gfw], target: Proxy }
   - { rule_set: [telegram-ip], target: Proxy }
