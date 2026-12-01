@@ -62,7 +62,7 @@ async function main() {
   if (cmd === "check") {
     const dir = arg("--out");
     for (const r of names("rules")) {
-      const out = render(sources(r), fakeLookup);
+      const out = render(sources(r), fakeLookup, [], undefined, { ruleMirror: process.env.RULE_MIRROR });
       for (const w of out.warnings) console.warn(`warning: rules/${r}: ${w}`);
       if (dir) {
         mkdirSync(join(dir, r), { recursive: true });
@@ -108,7 +108,7 @@ async function main() {
       try {
         const sub = parseSubscription(read(`subscriptions/${name}.yaml`));
         if (!existsSync(join(root, `rules/${sub.rules}.yaml`))) throw new Error(`no rule set "${sub.rules}"`);
-        const out = render(sources(sub.rules), lookup, links, sub.nodes);
+        const out = render(sources(sub.rules), lookup, links, sub.nodes, { ruleMirror: process.env.RULE_MIRROR });
         for (const w of out.warnings) console.warn(`warning: ${name}: ${w}`);
         const d = join(dir, name);
         mkdirSync(d, { recursive: true });

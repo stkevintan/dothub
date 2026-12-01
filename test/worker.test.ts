@@ -49,3 +49,45 @@ describe("subscription worker", () => {
     expect(await tokenHash("abc")).toBe("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
   });
 });
+
+describe("rule-file mirror", () => {
+  const calls: string[] = [];
+  const realFetch = globalThis.fetch;
+  const fake = (status: number) => {
+    globalThis.fetch = (async (u: string) => (calls.push(String(u)), new Response(status === 200 ? "SRS" : "x", { status }))) as typeof fetch;
+  };
+
+  it("serves allowed rule files from raw.githubusercontent.com", async () => {
+    fake(200);
+    try {
+      const r = await get("/gh/MetaCubeX/meta-rules-dat/sing/geo/geosite/tld-!cn.srs");
+      expect(r.status).toBe(200);
+      expect(await r.text()).toBe("SRS");
+      expect(calls.at(-1)).toBe("https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/tld-!cn.srs");
+      fake(404);
+      expect((await get("/gh/MetaCubeX/meta-rules-dat/sing/geo/geosite/nope.srs")).status).toBe(404);
+      fake(500);
+      expect((await get("/gh/MetaCubeX/meta-rules-dat/sing/geo/geosite/cn.srs")).status).toBe(502);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
+  it("refuses other repositories, file types and path tricks without fetching", async () => {
+    calls.length = 0;
+    fake(200);
+    try {
+      for (const p of [
+        "/gh/someone/else/main/x.srs",
+        "/gh/MetaCubeX/meta-rules-dat/sing/geo/geosite/cn.exe",
+        "/gh/MetaCubeX/meta-rules-dat/sing/../../../x.srs",
+        "/gh/MetaCubeX/meta-rules-dat/x.srs",
+        "/gh/",
+      ])
+        expect((await get(p)).status, p).toBe(404);
+      expect(calls).toEqual([]);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+});
