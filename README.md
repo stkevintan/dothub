@@ -97,6 +97,8 @@ Edited in the portal (**Dotfiles** tab), stored in D1 with full history and nigh
     (installs `~/.local/bin/dotfiles-sync`, backs up any existing unmanaged files to `~/.dotfiles-backup/`,
     and enables silent 5-minute polling via macOS `launchd` LaunchAgent or Linux `systemd --user` timer / `cron`).
   - **Windows**: `irm https://<domain>/d/<token>/windows/install.ps1 | iex`
-    (installs `%LOCALAPPDATA%\dotfiles-sync\sync.ps1` and registers a hidden 5-minute Scheduled Task).
+    (installs `%USERPROFILE%\.local\bin\dotfiles-sync.ps1` with state in `%USERPROFILE%\.config\dotfiles-sync\`
+    and registers a hidden 5-minute Scheduled Task `DotfilesSync`).
 - **Zero-bandwidth idle polling**: `manifest.json` and `bundle.tar` support `ETag` / `If-None-Match` (`304 Not Modified`),
   so unchanged polls do no disk writes. Deleting a file in the portal automatically removes it from synced machines on the next poll.
+- *(Legacy note)*: `machine/cfg` (chezmoi export via `/ui/api/export/dotfiles.tar`) is superseded by per-system sync; any pre-existing unlayered files remain visible and editable under **Unlayered / Legacy** in the Dotfiles tab with a one-click move to `common/`.

@@ -103,6 +103,18 @@ export function Dotfiles({ me }: { me?: string }) {
       .sort((a, b) => a.path.localeCompare(b.path));
   }, [files, layer, layerFiles]);
 
+  // Any legacy/unlayered files at the root of the dotfiles space (e.g. old chezmoi files)
+  // that do not belong to common/ or any system layer. Kept visible, editable, and 1-click movable.
+  const unlayeredFiles = useMemo(() => {
+    const known = new Set(allLayers);
+    return [...files.values()]
+      .filter((f) => {
+        const slash = f.path.indexOf("/");
+        return slash <= 0 || !known.has(f.path.slice(0, slash));
+      })
+      .sort((a, b) => a.path.localeCompare(b.path));
+  }, [files, allLayers]);
+
   const file = selected ? files.get(selected) : undefined;
   const text = selected ? (drafts.get(selected) ?? file?.content ?? "") : "";
   const dirty = !!file && drafts.has(file.path) && drafts.get(file.path) !== file.content;
@@ -169,6 +181,19 @@ export function Dotfiles({ me }: { me?: string }) {
       });
       if (target.path === selected) setSelected(undefined);
       await reload(target.path === selected ? undefined : selected);
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+
+  const moveUnlayeredToCommon = async (f: StoredFile) => {
+    const target = `common/${f.path.replace(/^\/+/, "")}`;
+    if (files.has(target)) return setError(`${target} already exists`);
+    try {
+      await api.rename("dotfiles", f.path, target, f.version);
+      setLayer("common");
+      setNote(`Moved ${f.path} → ${target}`);
+      await reload(target);
     } catch (err) {
       setError((err as Error).message);
     }
@@ -392,6 +417,32 @@ export function Dotfiles({ me }: { me?: string }) {
                     );
                   })}
                   {inheritedFiles.length === 0 && <li class="sec-empty">None</li>}
+                </ul>
+              </>
+            )}
+
+            {unlayeredFiles.length > 0 && (
+              <>
+                <div class="df-side-hd df-inherited-hd" title="Files outside common/ or system folders are not synced until moved into a layer">
+                  <span>UNLAYERED / LEGACY ({unlayeredFiles.length})</span>
+                </div>
+                <ul class="sec-list">
+                  {unlayeredFiles.map((uf) => {
+                    const isDirty = drafts.has(uf.path) && drafts.get(uf.path) !== uf.content;
+                    return (
+                      <li key={uf.path} class={uf.path === selected ? "tree-item current" : "tree-item"}>
+                        <button type="button" class={uf.path === selected ? "file current" : "file"} onClick={() => openFile(uf.path)} title={uf.path}>
+                          <span class="file-label">{uf.path}</span>
+                          {isDirty && <span class="dirty-dot">●</span>}
+                        </button>
+                        <span class="tree-actions">
+                          <button type="button" class="tree-act" title="Move to common/" onClick={() => moveUnlayeredToCommon(uf)}>→</button>
+                          <button type="button" class="tree-act" title="Rename" onClick={() => setRenaming(uf)}>✎</button>
+                          <button type="button" class="tree-act danger" title="Delete" onClick={() => deleteFile(uf)}>🗑</button>
+                        </span>
+                      </li>
+                    );
+                  })}
                 </ul>
               </>
             )}

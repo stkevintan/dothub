@@ -338,6 +338,7 @@ const WINDOWS_INSTALL_TEMPLATE = [
   "  New-Item -ItemType Directory -Force -Path $Stage | Out-Null",
   "  if ((Get-Item $TarPath).Length -gt 0) {",
   "    & tar.exe -xf $TarPath -C $Stage",
+  '    if ($LASTEXITCODE -ne 0) { throw "tar.exe failed with exit code $LASTEXITCODE" }',
   "  }",
   "",
   "  $OldManaged = if (Test-Path $ManagedPath) { @(Get-Content $ManagedPath | Where-Object { $_ }) } else { @() }",

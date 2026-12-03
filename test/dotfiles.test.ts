@@ -167,6 +167,7 @@ describe("dotfiles layering & manifest", () => {
     const ps = renderWindowsInstallScript("https://sub.divcat.net", "tok123", "windows", "devbox1");
     expect(ps).toContain("$BundleUrl = 'https://sub.divcat.net/d/tok123/windows/bundle.tar'");
     expect(ps).toContain("Register-ScheduledTask");
+    expect(ps).toContain("$LASTEXITCODE -ne 0");
   });
 });
 
