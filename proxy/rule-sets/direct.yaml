@@ -1,0 +1,6 @@
+# Remote rule set: provide mihomo, singbox, or both.
+# Single-source text/yaml Clash or .json sing-box URLs are auto-converted for the other client.
+type: remote
+behavior: domain # domain | ipcidr | classical
+mihomo: https://cdn.jsdelivr.net/gh/Loyalsoldier/clash-rules@release/direct.txt
+# singbox: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/gfw.srs
