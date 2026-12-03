@@ -94,7 +94,6 @@ export function buildTree(files: { path: string }[], extraDirs: Iterable<string>
   return root.children!;
 }
 
-const STRICT_SEGMENT = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const RESERVED_TEMPLATE_ROOTS = new Set(["rules", "rule-sets", "lists", "subscriptions", "config"]);
 
 /** Validate a user-entered folder name (optionally nested like `cn/apps`) for a given proxy section or generic space. */
@@ -107,11 +106,11 @@ export function validateFolderName(raw: string, section?: "routing" | "ruleSets"
     return `"${segments[0]}" is a reserved folder name in TEMPLATES.`;
   }
   for (const seg of segments) {
-    if (!seg || seg === "." || seg === ".." || /[\\<>:"|?*\x00-\x1f]/.test(seg)) {
+    if (!seg || seg === "." || seg === ".." || /[\\<>:"|?*\x00-\x1f]/.test(seg) || seg.length > 64) {
       return `Invalid folder name segment: "${seg}"`;
     }
-    if ((section === "routing" || section === "ruleSets") && !STRICT_SEGMENT.test(seg)) {
-      return "Folder names in ROUTING / RULE SETS must use lowercase letters, digits, and '-' (starting with a letter or digit).";
+    if (section === "ruleSets" && seg.includes(",")) {
+      return `Folder names in RULE SETS cannot contain ",".`;
     }
   }
   return undefined;

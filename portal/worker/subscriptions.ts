@@ -95,8 +95,10 @@ export async function subscriptionsApi(
   }
 
   const input = (await req.json().catch(() => ({}))) as { name?: unknown; rules?: unknown; nodes?: unknown; baseVersion?: unknown };
-  const name = m[1] ? decodeURIComponent(m[1]) : typeof input.name === "string" ? input.name.trim().toLowerCase() : "";
-  if (!SUB_NAME.test(name)) return json({ error: "name: lower-case letters, digits and -, up to 40 characters" }, 400);
+  const name = m[1] ? decodeURIComponent(m[1]) : typeof input.name === "string" ? input.name.trim() : "";
+  if (!SUB_NAME.test(name)) {
+    return json({ error: 'name: 1–64 characters, not "." or "..", and cannot contain / \\ < > : " | ? * or control characters' }, 400);
+  }
 
   const parseInput = (): Subscription => {
     const r = subscriptionSchema.safeParse({ rules: input.rules ?? "default", nodes: input.nodes ?? undefined });

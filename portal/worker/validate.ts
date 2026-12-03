@@ -185,3 +185,63 @@ export function validateRename(
     validateSpace(kind, files, to, referencedRules);
   }
 }
+
+/**
+ * Structural check for batch folder rename or delete. `files` is the candidate space state after
+ * removing `removed` and adding `added`.
+ */
+export function validateFolderMutation(
+  kind: Validator,
+  files: Map<string, string>,
+  removed: string[],
+  added: string[],
+  referencedRules?: Map<string, string[]>,
+): void {
+  if (kind !== "proxy") return;
+  if (!files.has("base/mihomo.yaml")) throw new Error("base/mihomo.yaml is required");
+  if (!files.has("base/singbox.json")) throw new Error("base/singbox.json is required");
+  for (const to of added) {
+    if (to.startsWith("rule-sets/") && !parseRuleSetPath(to)) {
+      throw new Error(`${to}: rule sets are files rule-sets/<name>.yaml or rule-sets/<name>.json`);
+    }
+    if (to.startsWith("lists/") && !/^lists\/(.+)\.yaml$/.test(to)) {
+      throw new Error(`${to}: lists are files lists/<name>.yaml`);
+    }
+  }
+  const ruleSets = collectRuleSets(files);
+  const rules = inDir(files, "rules/");
+  if (!rules.length) throw new Error("at least one rule set (rules/<name>.yaml) is required");
+  if (referencedRules) {
+    for (const [ruleName, subs] of referencedRules.entries()) {
+      if (!rules.includes(ruleName)) {
+        throw new Error(`rule set "${ruleName}" is used by subscription(s): ${subs.join(", ")}`);
+      }
+    }
+  }
+  for (const from of removed) {
+    const fromStem = ruleSetStem(from);
+    if (fromStem && !(fromStem in ruleSets) && !files.has(`lists/${fromStem}.yaml`)) {
+      const ref = findRuleSetRef(files, rules, fromStem);
+      if (ref) throw new Error(`${from} is referenced by ${ref}`);
+    }
+  }
+  for (const to of added) {
+    const toStem = ruleSetStem(to);
+    if (toStem) {
+      const ref = findRuleSetRef(files, rules, toStem);
+      if (ref) {
+        const content = files.get(to)!;
+        const rs = parseRuleSetPath(to);
+        try {
+          if (rs) parseRuleSetFile(rs.name, content, "rule-sets", rs.ext);
+          else parseRuleSetFile(toStem, content, "lists");
+        } catch (e) {
+          throw new Error(`${to} is referenced by ${ref}: ${(e as Error).message}`);
+        }
+      }
+    }
+    if (to.startsWith("rules/") && to.endsWith(".yaml")) {
+      validateSpace(kind, files, to, referencedRules);
+    }
+  }
+}

@@ -19,7 +19,7 @@ import { collectRuleSets } from "../src/lists.js";
 import { render, type TaggedNode } from "../src/render/index.js";
 import type { Node } from "../src/schema.js";
 import type { Selection } from "../src/subscriptions.js";
-import { q, upsertSql } from "./d1-sql.js";
+import { insertIfMissingSql, q, upsertSql } from "./d1-sql.js";
 
 const noSecrets = () => {
   throw new Error("Bitwarden ${bw:...} references are no longer supported");
@@ -88,11 +88,22 @@ async function main() {
     }
     const at = new Date().toISOString();
     const by = arg("--by") ?? "ci";
+    const prefix = (arg("--prefix") ?? "").replace(/^\/+|\/+$/g, "");
+    const missingOnly = process.argv.includes("--missing-only");
     const files = walk(dir);
     const sqlFile = join(mkdtempSync(join(tmpdir(), "d1-")), "push.sql");
-    writeFileSync(sqlFile, files.map((p) => upsertSql(space, p, readFileSync(join(dir, p), "utf8"), at, by)).join("\n"));
+    writeFileSync(
+      sqlFile,
+      files
+        .map((p) => {
+          const target = prefix ? `${prefix}/${p}` : p;
+          const content = readFileSync(join(dir, p), "utf8");
+          return missingOnly ? insertIfMissingSql(space, target, content, at, by) : upsertSql(space, target, content, at, by);
+        })
+        .join("\n"),
+    );
     wrangler("--file", sqlFile, "--yes");
-    console.log(`pushed ${files.length} file(s) into space "${space}" (unchanged ones keep their version)`);
+    console.log(`pushed ${files.length} file(s) into space "${space}" (${missingOnly ? "only paths never previously created" : "unchanged ones keep their version"})`);
     return;
   }
 

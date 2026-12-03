@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { api, type StoredFile } from "../api.js";
+import { serializeRemoteRuleSetConfig, type RemoteBehavior, type RemoteFormat } from "../remote-preview.js";
 import { Button } from "./ui/button.js";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "./ui/dialog.js";
 import { Input } from "./ui/input.js";
@@ -7,7 +8,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from ".
 
 export type FilePresetId = "rule-local" | "rule-remote" | "routing" | "custom";
 type LocalFormat = "yaml" | "json";
-type Behavior = "domain" | "ipcidr" | "classical";
+type Behavior = RemoteBehavior;
 
 const LOCAL_YAML_TPL = `type: local
 domain_suffix:
@@ -30,12 +31,6 @@ const LOCAL_JSON_TPL = `{
     }
   ]
 }
-`;
-
-const REMOTE_TPL = (b: Behavior) => `type: remote
-behavior: ${b}
-mihomo: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/example.yaml
-singbox: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/example.srs
 `;
 
 const ROUTING_TPL = `final: Proxy
@@ -80,6 +75,9 @@ export function NewFileDialog({ space, initialDir = "", lockedPreset, existing, 
   const [name, setName] = useState("");
   const [localFmt, setLocalFmt] = useState<LocalFormat>("yaml");
   const [behavior, setBehavior] = useState<Behavior>("domain");
+  const [remoteFormat, setRemoteFormat] = useState<RemoteFormat | "__auto__">("__auto__");
+  const [mihomoUrl, setMihomoUrl] = useState("");
+  const [singboxUrl, setSingboxUrl] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
 
@@ -109,15 +107,18 @@ export function NewFileDialog({ space, initialDir = "", lockedPreset, existing, 
   }, [folder, name, preset, localFmt]);
 
   const title =
-    lockedPreset === "routing"
+    preset === "routing"
       ? "New Routing Profile"
-      : lockedPreset === "rule-local"
+      : preset === "rule-local"
         ? "New Local Rule List"
-        : lockedPreset === "rule-remote"
+        : preset === "rule-remote"
           ? "New Remote Rule Set"
           : lockedPreset === "custom"
             ? "New File"
             : `New file in ${space}`;
+
+  const isRulePresetLocked = lockedPreset === "rule-local" || lockedPreset === "rule-remote";
+  const remoteJsonHint = preset === "rule-remote" && name.trim().toLowerCase().endsWith(".json");
 
   async function submit() {
     const p = targetPath;
@@ -130,13 +131,37 @@ export function NewFileDialog({ space, initialDir = "", lockedPreset, existing, 
       setError(`${p} already exists.`);
       return;
     }
+    if (preset === "rule-remote") {
+      const m = mihomoUrl.trim();
+      const s = singboxUrl.trim();
+      if (!m && !s) {
+        setError("Enter at least one of Mihomo URL or Sing-box URL.");
+        return;
+      }
+      if (m && !/^https:\/\//i.test(m)) {
+        setError("Mihomo URL must start with https://");
+        return;
+      }
+      if (s && !/^https:\/\//i.test(s)) {
+        setError("Sing-box URL must start with https://");
+        return;
+      }
+    }
     const content =
       preset === "rule-local"
         ? p.endsWith(".json")
           ? LOCAL_JSON_TPL
           : LOCAL_YAML_TPL
         : preset === "rule-remote"
-          ? REMOTE_TPL(behavior)
+          ? serializeRemoteRuleSetConfig(
+              {
+                behavior,
+                format: remoteFormat === "__auto__" ? undefined : remoteFormat,
+                mihomo: mihomoUrl.trim() || undefined,
+                singbox: singboxUrl.trim() || undefined,
+              },
+              p,
+            )
           : preset === "routing"
             ? (copyFrom !== "__blank__" ? existing.get(copyFrom)?.content : undefined) ?? ROUTING_TPL
             : "";
@@ -183,6 +208,30 @@ export function NewFileDialog({ space, initialDir = "", lockedPreset, existing, 
                     {label}
                   </Button>
                 ))}
+              </div>
+            </div>
+          )}
+
+          {isProxy && isRulePresetLocked && (
+            <div className="flex flex-col gap-1.5">
+              <label className="text-xs font-medium">Rule set type</label>
+              <div className="grid grid-cols-2 gap-1.5">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={preset === "rule-local" ? "default" : "outline"}
+                  onClick={() => setPreset("rule-local")}
+                >
+                  Local Rule (.yaml / .json)
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={preset === "rule-remote" ? "default" : "outline"}
+                  onClick={() => setPreset("rule-remote")}
+                >
+                  Remote Rule (.yaml)
+                </Button>
               </div>
             </div>
           )}
@@ -252,18 +301,75 @@ export function NewFileDialog({ space, initialDir = "", lockedPreset, existing, 
           )}
 
           {preset === "rule-remote" && (
-            <div className="flex flex-col gap-1.5">
-              <label className="text-xs font-medium">Behavior</label>
-              <Select value={behavior} onValueChange={(v) => setBehavior(v as Behavior)}>
-                <SelectTrigger>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="domain">domain</SelectItem>
-                  <SelectItem value="ipcidr">ipcidr</SelectItem>
-                  <SelectItem value="classical">classical</SelectItem>
-                </SelectContent>
-              </Select>
+            <div className="flex flex-col gap-2.5">
+              <div className="grid grid-cols-2 gap-3">
+                <div className="flex flex-col gap-1.5">
+                  <label className="text-xs font-medium">Behavior</label>
+                  <Select value={behavior} onValueChange={(v) => setBehavior(v as Behavior)}>
+                    <SelectTrigger>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="domain">domain</SelectItem>
+                      <SelectItem value="ipcidr">ipcidr</SelectItem>
+                      <SelectItem value="classical">classical</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="flex flex-col gap-1.5">
+                  <label className="text-xs font-medium">Mihomo format</label>
+                  <Select value={remoteFormat} onValueChange={(v) => setRemoteFormat(v as RemoteFormat | "__auto__")}>
+                    <SelectTrigger>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="__auto__">Auto-detect</SelectItem>
+                      <SelectItem value="yaml">yaml</SelectItem>
+                      <SelectItem value="text">text</SelectItem>
+                      <SelectItem value="mrs">mrs (binary)</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
+              <div className="flex flex-col gap-1.5">
+                <label className="text-xs font-medium">Mihomo URL</label>
+                <Input
+                  value={mihomoUrl}
+                  onChange={(e) => setMihomoUrl(e.target.value)}
+                  placeholder="https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/proxy.txt"
+                  className="font-mono text-xs"
+                  onKeyDown={(e) => e.key === "Enter" && submit()}
+                />
+              </div>
+              <div className="flex flex-col gap-1.5">
+                <label className="text-xs font-medium">Sing-box URL (optional)</label>
+                <Input
+                  value={singboxUrl}
+                  onChange={(e) => setSingboxUrl(e.target.value)}
+                  placeholder="https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/gfw.srs"
+                  className="font-mono text-xs"
+                  onKeyDown={(e) => e.key === "Enter" && submit()}
+                />
+                <p className="text-[11px] text-muted-foreground">
+                  Provide at least one URL. Text/YAML Clash sources are auto-converted for sing-box if Sing-box URL is left empty.
+                </p>
+              </div>
+              {remoteJsonHint && (
+                <div className="flex items-center justify-between gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-700 dark:text-amber-300">
+                  <span>Need a sing-box JSON rule set? Switch to Local Rule.</span>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    onClick={() => {
+                      setPreset("rule-local");
+                      setLocalFmt("json");
+                    }}
+                  >
+                    Switch to Local (.json)
+                  </Button>
+                </div>
+              )}
             </div>
           )}
 

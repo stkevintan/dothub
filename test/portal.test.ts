@@ -463,7 +463,8 @@ describe("portal D1 nodes, subscriptions & check API", () => {
     const created = await call("POST", "/ui/api/subscriptions", { name: "phone", rules: "default", nodes: { tags: ["hk"] } });
     expect(await created.json()).toMatchObject({ ok: true, name: "phone", version: 1 });
     expect((await call("POST", "/ui/api/subscriptions", { name: "phone" })).status).toBe(409);
-    expect((await call("POST", "/ui/api/subscriptions", { name: "Bad Name" })).status).toBe(400);
+    expect((await call("POST", "/ui/api/subscriptions", { name: "bad/name" })).status).toBe(400);
+    expect((await call("POST", "/ui/api/subscriptions", { name: ".." })).status).toBe(400);
     expect((await call("POST", "/ui/api/subscriptions", { name: "x", rules: "nope" })).status).toBe(422);
     expect((await call("POST", "/ui/api/subscriptions", { name: "x", nodes: { include: "(" } })).status).toBe(422);
 
@@ -515,6 +516,17 @@ describe("portal D1 nodes, subscriptions & check API", () => {
     // Delete subscription.
     expect((await call("DELETE", "/ui/api/subscriptions/phone")).status).toBe(200);
     expect(((await (await call("GET", "/ui/api/subscriptions")).json()) as { subscriptions: unknown[] }).subscriptions).toEqual([]);
+
+    // Mixed-case subscription name preserves case and works with PUT + /ui/api/check.
+    const createMixed = await call("POST", "/ui/api/subscriptions", { name: "MyPhone", rules: "default" });
+    expect(createMixed.status).toBe(201);
+    expect(await createMixed.json()).toMatchObject({ ok: true, name: "MyPhone" });
+    const putMixed = await call("PUT", "/ui/api/subscriptions/MyPhone", { rules: "default" });
+    expect(putMixed.status).toBe(200);
+    expect(await putMixed.json()).toMatchObject({ ok: true, name: "MyPhone" });
+    // Check accepts relaxed names with spaces/uppercase (reaches 404 for nonexistent profile instead of 400).
+    expect((await call("POST", "/ui/api/check", { kind: "rules", name: "Work Rules" })).status).toBe(404);
+    expect((await call("POST", "/ui/api/check", { kind: "subscription", name: "MyPhone" })).status).toBe(200);
   });
 
   it("blocks disabling, retagging, deleting, or renaming a node when it would break a subscription", async () => {
@@ -665,10 +677,12 @@ describe("portal explorer grouping", async () => {
     expect(nodes[1]!.children![0]!.children!.map((c) => c.label)).toEqual(["apps"]);
     expect(nodes[2]!.children!.map((c) => c.label)).toEqual(["base", "custom-tpl"]);
 
-    // Folder name validation
+    // Folder name validation (uppercase & common characters allowed; traversal / commas / reserved roots rejected)
     expect(validateFolderName("work", "routing")).toBeUndefined();
     expect(validateFolderName("cn/apps", "ruleSets")).toBeUndefined();
-    expect(validateFolderName("Work", "routing")).toBeTruthy();
+    expect(validateFolderName("Work", "routing")).toBeUndefined();
+    expect(validateFolderName("Loyalsoldier_Rules", "ruleSets")).toBeUndefined();
+    expect(validateFolderName("a,b", "ruleSets")).toBeTruthy();
     expect(validateFolderName("../evil", "templates")).toBeTruthy();
     expect(validateFolderName("a/b/c/d/e/f", "ruleSets")).toBeTruthy();
     expect(validateFolderName("Custom_Folder", "templates")).toBeUndefined();
@@ -1126,5 +1140,151 @@ describe("remote rule-set preview API & helpers", () => {
 
     // Upstream 404 returns 502
     expect((await callPreview({ url: "https://example.com/missing.list" })).status).toBe(502);
+  });
+
+  it("renames and deletes non-empty folders while protecting referenced rule sets and preserving history", async () => {
+    const { FileStore } = await import("../portal/worker/store.js");
+    const db = memoryD1();
+    const store = new FileStore(db);
+    const read = (f: string) => readFileSync(new URL(`../defaults/${f}`, import.meta.url), "utf8");
+    await store.put("proxy", "rules/default.yaml", read("rules/default.yaml"), 0, "seed");
+    await store.put("proxy", "base/mihomo.yaml", read("base/mihomo.yaml"), 0, "seed");
+    await store.put("proxy", "base/singbox.json", read("base/singbox.json"), 0, "seed");
+    for (const rs of ["private", "ads", "geosite-cn", "geoip-cn"]) {
+      await store.put("proxy", `rule-sets/${rs}.yaml`, read(`rule-sets/${rs}.yaml`), 0, "seed");
+    }
+    await store.put("proxy", "rule-sets/custom/My_One.yaml", "type: local\ndomain_suffix:\n  - one.example\n", 0, "seed");
+    await store.put("proxy", "rule-sets/custom/Sub/Two.json", JSON.stringify({ version: 3, rules: [{ domain_suffix: ["two.example"] }] }), 0, "seed");
+
+    const env: Env = {
+      ASSETS: { fetch: async () => new Response("ok") } as unknown as Fetcher,
+      DB: db,
+      ACCESS_TEAM_DOMAIN: TEAM,
+      ACCESS_AUD: AUD,
+      ALLOWED_EMAILS: "me@example.com",
+      SPACES: JSON.stringify([{ name: "proxy", paths: [""], validate: "proxy" }]),
+    };
+    const jwt = await sign(claims());
+    const post = (route: string, body: unknown) =>
+      handle(
+        new Request(`https://sub.example.com/ui/api${route}?space=proxy`, {
+          method: "POST",
+          headers: { "cf-access-jwt-assertion": jwt, "content-type": "application/json", "x-portal": "1" },
+          body: JSON.stringify(body),
+        }),
+        env,
+        { fetchCerts, fetch: async () => new Response("ok"), now: NOW },
+      );
+
+    // Rename folder including uppercase destination
+    const rRename = await post("/folders/rename", { fromDir: "rule-sets/custom/", toDir: "rule-sets/Custom_Renamed/" });
+    expect(rRename.status).toBe(200);
+    expect(await rRename.json()).toEqual({ ok: true, count: 2 });
+    const afterRename = (await store.list("proxy")).map((f) => f.path);
+    expect(afterRename).toContain("rule-sets/Custom_Renamed/My_One.yaml");
+    expect(afterRename).toContain("rule-sets/Custom_Renamed/Sub/Two.json");
+    expect(afterRename).not.toContain("rule-sets/custom/My_One.yaml");
+
+    // Cannot move a folder into itself
+    expect((await post("/folders/rename", { fromDir: "rule-sets/Custom_Renamed/", toDir: "rule-sets/Custom_Renamed/Inner/" })).status).toBe(400);
+
+    // Cannot delete required base/ folder
+    expect((await post("/folders/delete", { dir: "base/" })).status).toBe(422);
+
+    // Cannot delete folder containing referenced rule-sets
+    expect((await post("/folders/delete", { dir: "rule-sets/" })).status).toBe(422);
+
+    // Deleting unreferenced folder succeeds and keeps history
+    const rDel = await post("/folders/delete", { dir: "rule-sets/Custom_Renamed/" });
+    expect(rDel.status).toBe(200);
+    expect(await rDel.json()).toEqual({ ok: true, count: 2 });
+    const afterDel = (await store.list("proxy")).map((f) => f.path);
+    expect(afterDel).not.toContain("rule-sets/Custom_Renamed/My_One.yaml");
+    const hist = await store.history("proxy", "rule-sets/Custom_Renamed/My_One.yaml");
+    expect(hist[0]?.deleted).toBe(true);
+  });
+
+  it("ships all 13 built-in Loyalsoldier/clash-rules remote rule sets and seeds them idempotently", async () => {
+    const { parseRuleSetFile, isSafeUpstreamUrl } = await import("../src/lists.js");
+    const { insertIfMissingSql } = await import("../scripts/d1-sql.js");
+    const expected = [
+      ["direct", "domain"],
+      ["proxy", "domain"],
+      ["reject", "domain"],
+      ["private", "domain"],
+      ["apple", "domain"],
+      ["icloud", "domain"],
+      ["google", "domain"],
+      ["gfw", "domain"],
+      ["tld-not-cn", "domain"],
+      ["telegramcidr", "ipcidr"],
+      ["lancidr", "ipcidr"],
+      ["cncidr", "ipcidr"],
+      ["applications", "classical"],
+    ] as const;
+
+    for (const [name, behavior] of expected) {
+      const content = readFileSync(new URL(`../defaults/rule-sets/loyalsoldier/${name}.yaml`, import.meta.url), "utf8");
+      const parsed = parseRuleSetFile(`loyalsoldier/${name}`, content);
+      expect(parsed.kind).toBe("remote");
+      if (parsed.kind === "remote") {
+        expect(parsed.behavior).toBe(behavior);
+        expect(parsed.mihomo).toBe(`https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/${name}.txt`);
+        expect(isSafeUpstreamUrl(parsed.mihomo!)).toBe(true);
+      }
+    }
+
+    // insertIfMissingSql guards on file_versions so user-deleted defaults are never resurrected
+    const sql = insertIfMissingSql("proxy", "rule-sets/loyalsoldier/direct.yaml", "type: remote\n", "2026-12-03T00:00:00Z", "seed");
+    expect(sql).toContain("WHERE NOT EXISTS (SELECT 1 FROM file_versions");
+  });
+
+  it("parses, serializes, and describes remote rule-set configs for the modal editor", async () => {
+    const {
+      parseRemoteRuleSetConfig,
+      serializeRemoteRuleSetConfig,
+      describeRemoteFormat,
+      isMirroredUpstreamUrl,
+    } = await import("../portal/web/src/remote-preview.js");
+
+    const yaml = serializeRemoteRuleSetConfig({
+      behavior: "domain",
+      mihomo: "https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/proxy.txt",
+      singbox: "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/gfw.srs",
+    });
+    expect(yaml).toContain("type: remote");
+    const parsed = parseRemoteRuleSetConfig("rule-sets/gfw.yaml", yaml);
+    expect(parsed).toEqual({
+      behavior: "domain",
+      mihomo: "https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/proxy.txt",
+      singbox: "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/gfw.srs",
+    });
+
+    // Serializing to a .json remote descriptor writes valid JSON instead of YAML
+    const jsonOut = serializeRemoteRuleSetConfig(
+      {
+        behavior: "domain",
+        mihomo: "https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/proxy.txt",
+      },
+      "rule-sets/gfw.json",
+    );
+    expect(JSON.parse(jsonOut)).toEqual({
+      type: "remote",
+      behavior: "domain",
+      mihomo: "https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/proxy.txt",
+    });
+    expect(parseRemoteRuleSetConfig("rule-sets/gfw.json", jsonOut)).toEqual({
+      behavior: "domain",
+      mihomo: "https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/proxy.txt",
+    });
+    expect(parseRemoteRuleSetConfig("rule-sets/local.yaml", "type: local\ndomain: [a.com]\n")).toBeNull();
+    expect(describeRemoteFormat("https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/gfw.srs")).toBe(
+      "sing-box binary (.srs)",
+    );
+    expect(describeRemoteFormat("https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/proxy.txt")).toBe(
+      "Clash YAML (.txt)",
+    );
+    expect(isMirroredUpstreamUrl("https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/proxy.txt")).toBe(true);
+    expect(isMirroredUpstreamUrl("https://example.com/custom.list")).toBe(false);
   });
 });

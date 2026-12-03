@@ -2,12 +2,10 @@
  * /ui/api/check: on-demand real client (sing-box / mihomo) verification for a single
  * subscription or routing profile via GitHub Actions (verify-profile.yml).
  */
+import { RULES_NAME, SUB_NAME } from "../../src/subscriptions.js";
 import type { GitHub } from "./github.js";
 import type { ProxyStore } from "./proxy-store.js";
 import type { FileStore } from "./store.js";
-
-const SUB_NAME = /^[A-Za-z0-9._-]{1,64}$/;
-const RULES_NAME = /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}(\/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}){0,5}$/;
 
 const json = (data: unknown, status = 200) =>
   new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });

@@ -45,7 +45,9 @@ describe("own lists", () => {
     expect(() => parseList("x", "ip_cidr: [10.0.0.0/33]")).toThrow(/not a valid CIDR/);
     expect(() => parseList("x", "ip_cidr: [10.0.0.0]")).toThrow(/not a valid CIDR/);
     expect(() => parseList("x", "domains: [a.com]")).toThrow(/domains/);
-    expect(() => parseList("Bad_Name", "domain: [a.com]")).toThrow(/list names/);
+    expect(parseList("My_Rule.List", "domain: [a.com]").domain).toEqual(["a.com"]);
+    expect(() => parseList("bad,name", "domain: [a.com]")).toThrow(/invalid rule-set name/);
+    expect(() => parseList("../evil", "domain: [a.com]")).toThrow(/invalid rule-set name/);
     expect(() => parseList("x", "domain: [a.com")).toThrow(/lists\/x.yaml/);
   });
 });

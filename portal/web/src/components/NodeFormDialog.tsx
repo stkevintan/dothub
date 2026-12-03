@@ -77,7 +77,7 @@ export function NodeFormDialog({ edit, onClose, onSaved }: NodeFormDialogProps) 
       ...new Set(
         tagsText
           .split(/[,\s]+/)
-          .map((s) => s.trim().toLowerCase())
+          .map((s) => s.trim())
           .filter(Boolean),
       ),
     ];

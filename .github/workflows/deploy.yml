@@ -31,6 +31,7 @@ jobs:
         run: |
           npx wrangler d1 migrations apply cfg-portal --remote -c wrangler.toml
           npx tsx scripts/d1-config.ts push --space proxy --dir defaults --if-empty --by seed
+          npx tsx scripts/d1-config.ts push --space proxy --dir defaults/rule-sets/loyalsoldier --prefix rule-sets/loyalsoldier --missing-only --by seed
 
       - name: Build portal and deploy single Worker
         env:

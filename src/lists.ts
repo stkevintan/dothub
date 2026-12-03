@@ -10,7 +10,7 @@
 import { parse } from "yaml";
 import { z } from "zod";
 
-export const LIST_NAME = /^[a-z0-9][a-z0-9-]{0,63}(\/[a-z0-9][a-z0-9-]{0,63}){0,5}$/;
+export const LIST_NAME = /^(?!\.\.?(?:\/|$))[^\x00-\x1f/\\,<>:"|?*]{1,64}(\/(?!\.\.?(?:\/|$))[^\x00-\x1f/\\,<>:"|?*]{1,64}){0,5}$/;
 
 const DOMAIN = /^(?=.{1,253}$)([a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?\.)*[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?$/i;
 const KEYWORD = /^[a-z0-9_.-]{1,253}$/i;
@@ -452,7 +452,9 @@ export function collectRuleSets(files: Iterable<[string, string]>): Record<strin
 /** Parse and check a rule-store file (`rule-sets/<name>.yaml`, `rule-sets/<name>.json`, or legacy `lists/<name>.yaml`). */
 export function parseRuleSetFile(name: string, content: string, dir = "rule-sets", ext: "yaml" | "json" = "yaml"): StoredRuleSet {
   const file = `${dir}/${name}.${ext}`;
-  if (!LIST_NAME.test(name)) throw new Error(`${file}: list names are lowercase letters, digits, "-" and optional "/" folders`);
+  if (!LIST_NAME.test(name)) {
+    throw new Error(`${file}: invalid rule-set name (avoid ".", "..", commas, control or path characters; max 6 folders)`);
+  }
   if (!content.trim()) {
     throw formatIssues(file, [{ code: "custom", path: [], message: "a list needs at least one entry (domain, domain_suffix, domain_keyword, domain_regex, ip_cidr or process_name)" }]);
   }

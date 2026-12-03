@@ -82,15 +82,16 @@ function load(src: Sources, listBase: string): Config {
     throw where("config/rules.yaml", e);
   }
   // Shared rule store (rule-sets/<name>.yaml, local or remote) plus legacy lists/<name>.yaml.
+  const encodeListPath = (n: string) => n.split("/").map(encodeURIComponent).join("/");
   const localRuleSet = (listName: string, list: RuleList) => ({
     list: listName,
     // "domain" only without IP ranges or process rules: sing-box DNS rules use domain-only rule sets.
     behavior: isDomainOnly(list) ? ("domain" as const) : ("ipcidr" as const),
-    mihomo: `${listBase}/${listName}.list`,
+    mihomo: `${listBase}/${encodeListPath(listName)}.list`,
     mihomoBehavior: "classical" as const,
     mihomoFormat: "text" as const,
     mihomoDirect: true,
-    singbox: `${listBase}/${listName}.json`,
+    singbox: `${listBase}/${encodeListPath(listName)}.json`,
     singboxDirect: true,
   });
   const needed = new Set<string>();
@@ -130,8 +131,8 @@ function load(src: Sources, listBase: string): Config {
     if (parsed.kind === "local") {
       ruleSets[name] = localRuleSet(name, parsed);
     } else {
-      const mihomo = parsed.mihomo ?? `${listBase}/${name}.list`;
-      const singbox = parsed.singbox ?? `${listBase}/${name}.json`;
+      const mihomo = parsed.mihomo ?? `${listBase}/${encodeListPath(name)}.list`;
+      const singbox = parsed.singbox ?? `${listBase}/${encodeListPath(name)}.json`;
       ruleSets[name] = {
         behavior: parsed.behavior ?? "classical",
         mihomo,

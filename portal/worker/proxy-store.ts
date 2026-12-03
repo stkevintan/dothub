@@ -63,7 +63,7 @@ export function normalizeTags(tags: unknown): string[] {
   const out: string[] = [];
   for (const t of tags) {
     if (typeof t !== "string") continue;
-    const clean = t.trim().toLowerCase().slice(0, 32);
+    const clean = t.trim().slice(0, 32);
     if (clean && !seen.has(clean)) {
       seen.add(clean);
       out.push(clean);

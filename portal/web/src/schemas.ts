@@ -223,7 +223,7 @@ export const YAML_SCHEMAS: SchemaEntry[] = [
                 properties: {
                   list: {
                     type: "string",
-                    pattern: "^[a-z0-9][a-z0-9-]{0,63}(\\/[a-z0-9][a-z0-9-]{0,63}){0,5}$",
+                    pattern: '^[^\\x00-\\x1f/\\\\,<>:"|?*]{1,64}(\\/[^\\x00-\\x1f/\\\\,<>:"|?*]{1,64}){0,5}$',
                     description: "Name of a rule-sets/<name>.yaml or lists/<name>.yaml file.",
                   },
                 },

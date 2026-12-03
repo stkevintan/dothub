@@ -49,17 +49,16 @@ jobs:
         env:
           ENCRYPTION_KEY: ${{ secrets.ENCRYPTION_KEY }}
         run: |
-          if [ "$PROFILE_KIND" = "rules" ]; then
-            if ! [[ "$PROFILE_NAME" =~ ^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}(/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}){0,5}$ ]]; then
-              echo "::error::invalid profile name: $PROFILE_NAME"
-              exit 1
-            fi
-          else
-            if ! [[ "$PROFILE_NAME" =~ ^[A-Za-z0-9._-]{1,64}$ ]]; then
-              echo "::error::invalid profile name: $PROFILE_NAME"
-              exit 1
-            fi
-          fi
+          npx tsx -e '
+            import { RULES_NAME, SUB_NAME } from "./src/subscriptions.js";
+            const kind = process.env.PROFILE_KIND ?? "";
+            const name = process.env.PROFILE_NAME ?? "";
+            const re = kind === "rules" ? RULES_NAME : SUB_NAME;
+            if (!re.test(name)) {
+              console.error(`::error::invalid profile name: ${name}`);
+              process.exit(1);
+            }
+          '
           umask 077
           mkdir -p out
           export SUB_BASE_URL="https://sub.divcat.net"

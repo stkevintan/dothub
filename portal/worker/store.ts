@@ -136,6 +136,51 @@ export class FileStore {
     return nextDest;
   }
 
+  /** Atomically rename a batch of files (used for folder renames). */
+  async renameMany(space: string, moves: { from: string; to: string; version: number; content: string }[], by: string): Promise<number> {
+    if (!moves.length) return 0;
+    const at = this.now();
+    const deleteStmts: D1PreparedStatement[] = [];
+    const insertStmts: D1PreparedStatement[] = [];
+    for (const m of moves) {
+      const nextDest = (await this.lastVersion(space, m.to)) + 1;
+      deleteStmts.push(
+        this.db.prepare("DELETE FROM files WHERE space = ?1 AND path = ?2 AND version = ?3").bind(space, m.from, m.version),
+        this.db
+          .prepare("INSERT INTO file_versions (space, path, version, content, deleted, updated_at, updated_by) VALUES (?1, ?2, ?3, NULL, 1, ?4, ?5)")
+          .bind(space, m.from, m.version + 1, at, by),
+      );
+      insertStmts.push(
+        this.db
+          .prepare("INSERT INTO files (space, path, content, version, updated_at, updated_by) VALUES (?1, ?2, ?3, ?4, ?5, ?6)")
+          .bind(space, m.to, m.content, nextDest, at, by),
+        this.db
+          .prepare("INSERT INTO file_versions (space, path, version, content, deleted, updated_at, updated_by) VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6)")
+          .bind(space, m.to, nextDest, m.content, at, by),
+        this.prune(space, m.to),
+      );
+    }
+    await this.db.batch([...deleteStmts, ...insertStmts]);
+    return moves.length;
+  }
+
+  /** Atomically delete a batch of files (used for folder deletes), keeping history. */
+  async deleteMany(space: string, targets: { path: string; version: number }[], by: string): Promise<number> {
+    if (!targets.length) return 0;
+    const at = this.now();
+    const stmts: D1PreparedStatement[] = [];
+    for (const t of targets) {
+      stmts.push(
+        this.db.prepare("DELETE FROM files WHERE space = ?1 AND path = ?2 AND version = ?3").bind(space, t.path, t.version),
+        this.db
+          .prepare("INSERT INTO file_versions (space, path, version, content, deleted, updated_at, updated_by) VALUES (?1, ?2, ?3, NULL, 1, ?4, ?5)")
+          .bind(space, t.path, t.version + 1, at, by),
+      );
+    }
+    await this.db.batch(stmts);
+    return targets.length;
+  }
+
   async history(space: string, path: string): Promise<Version[]> {
     const r = await this.db
       .prepare("SELECT version, deleted, updated_at, updated_by FROM file_versions WHERE space = ?1 AND path = ?2 ORDER BY version DESC")
