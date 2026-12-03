@@ -115,7 +115,7 @@ function load(src: Sources, listBase: string): Config {
   const errors: string[] = [];
   for (const [name, rs] of Object.entries(rules.rule_sets)) {
     if (!("list" in rs)) {
-      ruleSets[name] = rs;
+      ruleSets[name] = { ...rs, mihomoFormat: rs.format };
       continue;
     }
     const storeContent = src.ruleSets?.[rs.list];

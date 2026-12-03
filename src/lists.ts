@@ -89,7 +89,7 @@ export function inferMihomoFormat(url: string): MihomoFormat {
   const p = urlPathname(url);
   if (p.endsWith(".mrs")) return "mrs";
   if (p.endsWith(".yaml") || p.endsWith(".yml")) return "yaml";
-  if (p.endsWith(".txt") && /(?:^|\/)loyalsoldier\/clash-rules\//.test(p)) return "yaml";
+  if (p.endsWith(".txt") && /(?:^|\/)loyalsoldier\/clash-rules(?:\/|@)/.test(p)) return "yaml";
   return "text";
 }
 
@@ -318,11 +318,17 @@ function asStrings(v: unknown): string[] {
   return [];
 }
 
+const SINGBOX_DOMAIN_KEYS = new Set(["domain", "domain_suffix", "domain_keyword", "domain_regex"]);
+const SINGBOX_SUPPORTED_KEYS = new Set([...SINGBOX_DOMAIN_KEYS, "ip_cidr", "process_name", "type", "invert"]);
+
 /**
  * Parse a sing-box source rule-set JSON (or equivalent YAML object) into a RuleList.
+ * Combined (AND) rules mixing multiple matcher groups or unsupported matchers are skipped
+ * (or refused when `strict` is true) so conversion never broadens what a rule matches.
  */
-export function parseSingboxRuleSet(input: string | Record<string, unknown>, opts: { context?: string } = {}): RuleList {
+export function parseSingboxRuleSet(input: string | Record<string, unknown>, opts: { strict?: boolean; context?: string } = {}): RuleList {
   const ctx = opts.context ?? "sing-box rule set";
+  const strict = opts.strict ?? false;
   let data: unknown;
   if (typeof input === "string") {
     try {
@@ -351,17 +357,42 @@ export function parseSingboxRuleSet(input: string | Record<string, unknown>, opt
   const visit = (rule: unknown) => {
     if (!rule || typeof rule !== "object" || Array.isArray(rule)) return;
     const r = rule as Record<string, unknown>;
-    if (r.invert === true) return;
-    if (r.type === "logical") {
-      if (r.mode === "or" && Array.isArray(r.rules)) r.rules.forEach(visit);
+    if (r.invert === true) {
+      if (strict) throw new Error(`${ctx}: inverted sing-box rules cannot be converted to Clash`);
       return;
     }
-    for (const v of asStrings(r.domain)) if (DOMAIN.test(v.trim())) buckets.domain.push(v.trim());
-    for (const v of asStrings(r.domain_suffix)) if (DOMAIN.test(v.trim().replace(/^\./, ""))) buckets.domain_suffix.push(v.trim());
-    for (const v of asStrings(r.domain_keyword)) if (KEYWORD.test(v.trim())) buckets.domain_keyword.push(v.trim());
-    for (const v of asStrings(r.domain_regex)) if (v.trim() && !/[\r\n]/.test(v.trim())) buckets.domain_regex.push(v.trim());
-    for (const v of asStrings(r.ip_cidr)) if (isCidr(v.trim())) buckets.ip_cidr.push(v.trim());
-    for (const v of asStrings(r.process_name)) if (v.trim() && !/[\r\n,]/.test(v.trim())) buckets.process_name.push(v.trim());
+    if (r.type === "logical") {
+      if (r.mode === "or" && Array.isArray(r.rules)) {
+        r.rules.forEach(visit);
+        return;
+      }
+      if (strict) throw new Error(`${ctx}: logical "${String(r.mode ?? "")}" sing-box rules cannot be converted to Clash`);
+      return;
+    }
+    const keys = Object.keys(r).filter((k) => r[k] !== undefined);
+    const unsupported = keys.filter((k) => !SINGBOX_SUPPORTED_KEYS.has(k));
+    if (unsupported.length) {
+      if (strict) throw new Error(`${ctx}: unsupported sing-box matcher(s) "${unsupported.join(", ")}" cannot be converted safely`);
+      return;
+    }
+    const hasDomain = keys.some((k) => SINGBOX_DOMAIN_KEYS.has(k) && asStrings(r[k]).length > 0);
+    const hasIp = asStrings(r.ip_cidr).length > 0;
+    const hasProcess = asStrings(r.process_name).length > 0;
+    const groupCount = Number(hasDomain) + Number(hasIp) + Number(hasProcess);
+    if (groupCount > 1) {
+      if (strict) throw new Error(`${ctx}: combined sing-box rule (mixing domain, ip_cidr, or process_name) cannot be split into OR rules`);
+      return;
+    }
+    if (hasDomain) {
+      for (const v of asStrings(r.domain)) if (DOMAIN.test(v.trim())) buckets.domain.push(v.trim());
+      for (const v of asStrings(r.domain_suffix)) if (DOMAIN.test(v.trim().replace(/^\./, ""))) buckets.domain_suffix.push(v.trim());
+      for (const v of asStrings(r.domain_keyword)) if (KEYWORD.test(v.trim())) buckets.domain_keyword.push(v.trim());
+      for (const v of asStrings(r.domain_regex)) if (v.trim() && !/[\r\n]/.test(v.trim())) buckets.domain_regex.push(v.trim());
+    } else if (hasIp) {
+      for (const v of asStrings(r.ip_cidr)) if (isCidr(v.trim())) buckets.ip_cidr.push(v.trim());
+    } else if (hasProcess) {
+      for (const v of asStrings(r.process_name)) if (v.trim() && !/[\r\n,]/.test(v.trim())) buckets.process_name.push(v.trim());
+    }
   };
   rules.forEach(visit);
   return buildRuleList(buckets, ctx);
@@ -385,7 +416,7 @@ function parseLocalObject(file: string, obj: Record<string, unknown>): RuleList 
     const allowed = new Set(["type", "version", "rules"]);
     const extra = Object.keys(obj).filter((k) => !allowed.has(k));
     if (extra.length) throw new Error(`${file}: unexpected key(s) with sing-box rules: ${extra.join(", ")}`);
-    return parseSingboxRuleSet(obj, { context: file });
+    return parseSingboxRuleSet(obj, { strict: true, context: file });
   }
   const r = listSchema.safeParse(obj);
   if (!r.success) throw formatIssues(file, r.error.issues);

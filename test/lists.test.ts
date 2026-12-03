@@ -241,6 +241,7 @@ describe("native local formats & single-source remote conversion", () => {
   it("renders single-source remote rule sets with automatic conversion and Loyalsoldier yaml format", () => {
     expect(inferMihomoFormat("https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/proxy.txt")).toBe("yaml");
     expect(inferMihomoFormat("https://sub.test/gh/Loyalsoldier/clash-rules/release/proxy.txt")).toBe("yaml");
+    expect(inferMihomoFormat("https://cdn.jsdelivr.net/gh/Loyalsoldier/clash-rules@release/proxy.txt")).toBe("yaml");
     expect(inferMihomoFormat("https://x.test/other.txt")).toBe("text");
 
     const cleanRules = `
@@ -310,7 +311,8 @@ final: DIRECT
     const realFetch = globalThis.fetch;
     globalThis.fetch = (async (u: string) => {
       if (String(u).includes("proxy.txt")) return new Response("payload:\n  - '+.google.com'\n  - 'github.com'\n", { status: 200 });
-      if (String(u).includes("rules.json")) return new Response(JSON.stringify({ version: 3, rules: [{ domain_suffix: ["openai.com"], ip_cidr: ["1.1.1.0/24"] }] }), { status: 200 });
+      if (String(u).includes("rules.json"))
+        return new Response(JSON.stringify({ version: 3, rules: [{ domain_suffix: ["openai.com"] }, { ip_cidr: ["1.1.1.0/24"] }] }), { status: 200 });
       return new Response("nope", { status: 404 });
     }) as typeof fetch;
     try {
@@ -329,10 +331,42 @@ final: DIRECT
     }
   });
 
-  it("direct parser helpers skip unsupported classical entries cleanly", () => {
+  it("direct parser helpers skip unsupported classical and combined sing-box AND rules safely", () => {
     const parsed = parseClashRuleSet("payload:\n  - 'DOMAIN-SUFFIX,foo.com'\n  - 'GEOIP,CN'\n  - 'DST-PORT,443'\n", "classical");
     expect(parsed).toEqual({ domain_suffix: ["foo.com"] });
-    const sb = parseSingboxRuleSet(JSON.stringify({ version: 3, rules: [{ domain: "a.com" }, { invert: true, domain: "bad.com" }] }));
-    expect(sb).toEqual({ domain: ["a.com"] });
+    const sb = parseSingboxRuleSet(
+      JSON.stringify({
+        version: 3,
+        rules: [
+          { domain: "a.com" },
+          { invert: true, domain: "bad.com" },
+          { domain_suffix: ["example.com"], process_name: ["curl"] },
+          { domain_suffix: ["x.com"], port: [443] },
+          { process_name: ["git"] },
+        ],
+      }),
+    );
+    expect(sb).toEqual({ domain: ["a.com"], process_name: ["git"] });
+
+    // Local pasted sing-box JSON is strict and refuses combined/unsupported rules rather than broadening them.
+    expect(() =>
+      parseRuleSetFile("combined", JSON.stringify({ version: 3, rules: [{ domain_suffix: ["example.com"], process_name: ["curl"] }] })),
+    ).toThrow(/combined sing-box rule/);
+    expect(() =>
+      parseRuleSetFile("with-port", JSON.stringify({ version: 3, rules: [{ domain_suffix: ["x.com"], port: [443] }] })),
+    ).toThrow(/unsupported sing-box matcher/);
+
+    // Inline rule_sets format override is respected by renderMihomo.
+    const inlineRules = `
+groups:
+  - { name: Proxy, type: select, include: ".*" }
+rule_sets:
+  custom: { behavior: domain, format: yaml, mihomo: "https://cdn.example/x.txt", singbox: "https://cdn.example/x.srs" }
+rules:
+  - { rule_set: [custom], target: Proxy }
+final: DIRECT
+`;
+    const rendered = render({ nodesYaml: one, rulesYaml: inlineRules, ...base }, fakeLookup);
+    expect(parse(rendered.mihomo)["rule-providers"].custom.format).toBe("yaml");
   });
 });

@@ -117,7 +117,7 @@ export function renderMihomo(cfg: Config, groups: ResolvedGroup[], baseCfg: Obj,
           type: "http",
           // Own lists and converted sing-box sources are served as classical text.
           behavior: rs.mihomoBehavior ?? (rs.list ? "classical" : rs.behavior),
-          format: rs.mihomoFormat ?? inferMihomoFormat(rs.mihomo),
+          format: rs.mihomoFormat ?? rs.format ?? inferMihomoFormat(rs.mihomo),
           url: rs.mihomo,
           interval: 86400,
           proxy: rs.mihomoDirect || direct.has(name) ? undefined : downloadGroup(cfg),
