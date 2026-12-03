@@ -47,6 +47,7 @@ import {
   validateFolderName,
   type ExplorerTreeNode,
 } from "./explorer.js";
+import { cn } from "./lib/utils.js";
 
 const VIRTUAL_FOLDERS_KEY = "portal.virtualFolders.v1";
 const NO_DIRS: string[] = [];
@@ -674,10 +675,10 @@ export function App() {
                               : "templates";
                       const isEmpty = !node.children || node.children.length === 0;
                       return (
-                        <div className="flex min-w-0 flex-1 items-center justify-between gap-1">
+                        <div className="flex h-5 min-w-0 flex-1 items-center justify-between gap-1">
                           <span className="truncate text-xs">{node.label}</span>
                           <div
-                            className="flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100"
+                            className="hidden shrink-0 items-center gap-0.5 group-hover:flex"
                             onClick={(e) => e.stopPropagation()}
                           >
                             {isRuleSetDir ? (
@@ -755,18 +756,35 @@ export function App() {
                     }
 
                     const isFileDirty = drafts[path] !== undefined && drafts[path] !== node.data.file.content;
+                    const isSelected = selected === path;
                     return (
-                      <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                      <div className="flex h-5 min-w-0 flex-1 items-center gap-1.5">
                         {isFileDirty && (
                           <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500" title="Unsaved changes" />
                         )}
                         <span className="min-w-0 flex-1 truncate font-mono text-xs" title={path}>
                           {node.label}
                         </span>
-                        {tag === "local" && <Badge variant="success">local</Badge>}
-                        {tag === "remote" && <Badge variant="info">remote</Badge>}
+                        {(tag === "local" || tag === "remote") && (
+                          <span
+                            className={cn(
+                              "w-4 shrink-0 text-center font-mono text-[11px] font-semibold",
+                              isSelected ? "hidden" : "group-hover:hidden",
+                              tag === "local"
+                                ? "text-emerald-600 dark:text-emerald-400"
+                                : "text-sky-600 dark:text-sky-400",
+                            )}
+                            title={tag === "local" ? "Local rule set" : "Remote rule set"}
+                            aria-label={tag === "local" ? "Local rule set" : "Remote rule set"}
+                          >
+                            {tag === "local" ? "L" : "R"}
+                          </span>
+                        )}
                         <div
-                          className="flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100"
+                          className={cn(
+                            "shrink-0 items-center gap-0.5",
+                            isSelected ? "flex" : "hidden group-hover:flex",
+                          )}
                           onClick={(e) => e.stopPropagation()}
                         >
                           <Button
