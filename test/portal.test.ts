@@ -1227,4 +1227,35 @@ describe("remote rule-set preview API & helpers", () => {
     const sql = insertIfMissingSql("proxy", "rule-sets/loyalsoldier/direct.yaml", "type: remote\n", "2026-12-03T00:00:00Z", "seed");
     expect(sql).toContain("WHERE NOT EXISTS (SELECT 1 FROM file_versions");
   });
+
+  it("parses, serializes, and describes remote rule-set configs for the modal editor", async () => {
+    const {
+      parseRemoteRuleSetConfig,
+      serializeRemoteRuleSetConfig,
+      describeRemoteFormat,
+      isMirroredUpstreamUrl,
+    } = await import("../portal/web/src/remote-preview.js");
+
+    const yaml = serializeRemoteRuleSetConfig({
+      behavior: "domain",
+      mihomo: "https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/proxy.txt",
+      singbox: "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/gfw.srs",
+    });
+    expect(yaml).toContain("type: remote");
+    const parsed = parseRemoteRuleSetConfig("rule-sets/gfw.yaml", yaml);
+    expect(parsed).toEqual({
+      behavior: "domain",
+      mihomo: "https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/proxy.txt",
+      singbox: "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/gfw.srs",
+    });
+    expect(parseRemoteRuleSetConfig("rule-sets/local.yaml", "type: local\ndomain: [a.com]\n")).toBeNull();
+    expect(describeRemoteFormat("https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/gfw.srs")).toBe(
+      "sing-box binary (.srs)",
+    );
+    expect(describeRemoteFormat("https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/proxy.txt")).toBe(
+      "Clash YAML (.txt)",
+    );
+    expect(isMirroredUpstreamUrl("https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/proxy.txt")).toBe(true);
+    expect(isMirroredUpstreamUrl("https://example.com/custom.list")).toBe(false);
+  });
 });

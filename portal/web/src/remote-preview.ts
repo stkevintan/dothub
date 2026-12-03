@@ -1,7 +1,16 @@
-import { parse } from "yaml";
+import { parse, stringify } from "yaml";
 import { ruleSetKind } from "./explorer.js";
 
 export type RemoteTarget = "mihomo" | "singbox";
+export type RemoteBehavior = "domain" | "ipcidr" | "classical";
+export type RemoteFormat = "mrs" | "yaml" | "text";
+
+export interface RemoteRuleSetConfig {
+  behavior?: RemoteBehavior;
+  format?: RemoteFormat;
+  mihomo?: string;
+  singbox?: string;
+}
 
 export interface RemoteSource {
   target: RemoteTarget;
@@ -28,9 +37,61 @@ export function previewLanguageForUrl(url: string): string {
 
 export function unsupportedReasonForUrl(url: string): string | undefined {
   const p = pathnameOf(url);
-  if (p.endsWith(".srs")) return "Binary .srs rule sets are not supported for preview.";
-  if (p.endsWith(".mrs")) return "Binary .mrs rule sets are not supported for preview.";
+  if (p.endsWith(".srs")) return "Binary .srs rule sets cannot be previewed as text.";
+  if (p.endsWith(".mrs")) return "Binary .mrs rule sets cannot be previewed as text.";
   return undefined;
+}
+
+export function describeRemoteFormat(url: string, explicit?: RemoteFormat): string {
+  const p = pathnameOf(url);
+  if (p.endsWith(".srs")) return "sing-box binary (.srs)";
+  if (p.endsWith(".mrs") || explicit === "mrs") return "mihomo binary (.mrs)";
+  if (p.endsWith(".json")) return "sing-box source JSON (.json)";
+  if (explicit === "yaml" || p.endsWith(".yaml") || p.endsWith(".yml")) return "Clash YAML";
+  if (p.endsWith(".txt") && /(?:^|\/)loyalsoldier\/clash-rules(?:\/|@)/.test(p)) return "Clash YAML (.txt)";
+  if (explicit === "text") return "Plain text";
+  return "Plain text / list";
+}
+
+export function isMirroredUpstreamUrl(url: string): boolean {
+  try {
+    const u = new URL(url);
+    if (u.hostname !== "raw.githubusercontent.com") return false;
+    return /^\/(?:MetaCubeX\/meta-rules-dat|SagerNet\/sing-geosite|SagerNet\/sing-geoip|Loyalsoldier\/clash-rules)\//i.test(u.pathname);
+  } catch {
+    return false;
+  }
+}
+
+export function parseRemoteRuleSetConfig(path: string, content: string): RemoteRuleSetConfig | null {
+  if (ruleSetKind(path, content) !== "remote") return null;
+  let parsed: unknown;
+  try {
+    parsed = path.endsWith(".json") ? JSON.parse(content) : parse(content);
+  } catch {
+    return {};
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+  const obj = parsed as Record<string, unknown>;
+  const cfg: RemoteRuleSetConfig = {};
+  if (obj.behavior === "domain" || obj.behavior === "ipcidr" || obj.behavior === "classical") {
+    cfg.behavior = obj.behavior;
+  }
+  if (obj.format === "mrs" || obj.format === "yaml" || obj.format === "text") {
+    cfg.format = obj.format;
+  }
+  if (typeof obj.mihomo === "string" && obj.mihomo.trim()) cfg.mihomo = obj.mihomo.trim();
+  if (typeof obj.singbox === "string" && obj.singbox.trim()) cfg.singbox = obj.singbox.trim();
+  return cfg;
+}
+
+export function serializeRemoteRuleSetConfig(cfg: RemoteRuleSetConfig): string {
+  const doc: Record<string, string> = { type: "remote" };
+  if (cfg.behavior) doc.behavior = cfg.behavior;
+  if (cfg.format) doc.format = cfg.format;
+  if (cfg.mihomo?.trim()) doc.mihomo = cfg.mihomo.trim();
+  if (cfg.singbox?.trim()) doc.singbox = cfg.singbox.trim();
+  return stringify(doc);
 }
 
 /**

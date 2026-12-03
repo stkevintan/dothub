@@ -1,9 +1,8 @@
 import {
   CheckCircle2,
-  Code2,
+  Copy,
   Download,
   ExternalLink,
-  Eye,
   FileCode2,
   FolderPlus,
   History,
@@ -17,6 +16,7 @@ import {
   Save,
   Server,
   Shield,
+  SlidersHorizontal,
   Sun,
   Terminal,
   Trash2,
@@ -24,7 +24,16 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast, Toaster } from "sonner";
 import { api, checkApi, remotePreviewApi, type RemotePreviewResult, type Run, type Space, type StoredFile } from "./api.js";
-import { extractRemoteSources, formatBytes, pickDefaultRemoteTarget, type RemoteSource, type RemoteTarget } from "./remote-preview.js";
+import {
+  describeRemoteFormat,
+  extractRemoteSources,
+  formatBytes,
+  isMirroredUpstreamUrl,
+  parseRemoteRuleSetConfig,
+  pickDefaultRemoteTarget,
+  type RemoteSource,
+  type RemoteTarget,
+} from "./remote-preview.js";
 import { schemaForPath } from "./schemas.js";
 import { CodeEditor } from "./components/CodeEditor.js";
 import { DotfilesView } from "./components/DotfilesView.js";
@@ -32,6 +41,7 @@ import { HistoryDialog } from "./components/HistoryDialog.js";
 import { InlineRenameInput } from "./components/InlineRenameInput.js";
 import { NewFileDialog, type FilePresetId } from "./components/NewFileDialog.js";
 import { NodesView } from "./components/NodesView.js";
+import { RemoteConfigDialog } from "./components/RemoteConfigDialog.js";
 import { SaveDialog } from "./components/SaveDialog.js";
 import { SubscriptionsView } from "./components/SubscriptionsView.js";
 import {
@@ -231,7 +241,7 @@ export function App() {
   const pollRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const mountedRef = useRef(true);
 
-  const [previewMode, setPreviewMode] = useState(false);
+  const [remoteConfigOpen, setRemoteConfigOpen] = useState(false);
   const [previewTarget, setPreviewTarget] = useState<RemoteTarget | undefined>(undefined);
   const [remoteCache, setRemoteCache] = useState<
     Record<string, { loading: boolean; data?: RemotePreviewResult; error?: string; epoch: number }>
@@ -253,6 +263,10 @@ export function App() {
     [files, drafts],
   );
 
+  const remoteConfig = useMemo(
+    () => (section === "proxy" && current ? parseRemoteRuleSetConfig(current.path, draft) : null),
+    [section, current, draft],
+  );
   const remoteSources = useMemo(
     () => (section === "proxy" && current ? extractRemoteSources(current.path, draft) : null),
     [section, current, draft],
@@ -270,13 +284,18 @@ export function App() {
   const activeRemoteEntry = activeRemoteSource ? remoteCache[activeRemoteSource.url] : undefined;
 
   useEffect(() => {
-    setPreviewMode(false);
+    setRemoteConfigOpen(false);
     setPreviewTarget(undefined);
   }, [section, selected]);
 
+  // Auto-load text-previewable remote files on selection.
   useEffect(() => {
-    if (!isRemoteFile && previewMode) setPreviewMode(false);
-  }, [isRemoteFile, previewMode]);
+    if (!isRemoteFile || !activeRemoteSource || activeRemoteSource.unsupportedReason) return;
+    const entry = remoteCache[activeRemoteSource.url];
+    if (!entry) {
+      void loadRemoteSource(activeRemoteSource, false);
+    }
+  }, [isRemoteFile, activeRemoteSource, remoteCache]);
 
   async function loadRemoteSource(source: RemoteSource, force: boolean) {
     if (source.unsupportedReason) return;
@@ -321,19 +340,7 @@ export function App() {
   function handleLoadRemoteClick() {
     if (!activeRemoteSource || activeRemoteSource.unsupportedReason) return;
     const force = !!activeRemoteEntry?.data;
-    setPreviewMode(true);
     void loadRemoteSource(activeRemoteSource, force);
-  }
-
-  function handleTogglePreview() {
-    if (previewMode) {
-      setPreviewMode(false);
-      return;
-    }
-    setPreviewMode(true);
-    if (activeRemoteSource && !activeRemoteSource.unsupportedReason && !activeRemoteEntry?.data && !activeRemoteEntry?.loading) {
-      void loadRemoteSource(activeRemoteSource, false);
-    }
   }
 
   function handleSelectRemoteTarget(src: RemoteSource) {
@@ -1048,15 +1055,26 @@ export function App() {
                       <div className="flex min-w-0 items-center gap-2">
                         <span className="truncate font-mono text-xs font-medium">{current.path}</span>
                         <Badge variant="outline">v{current.version}</Badge>
-                        {(() => {
-                          const schema = schemaForPath(current.path);
-                          return schema ? (
-                            <Badge variant="secondary" title={`Schema validation & completion: ${schema.title}`}>
-                              {schema.title}
-                            </Badge>
-                          ) : null;
-                        })()}
-                        {dirty && <Badge variant="warning">unsaved</Badge>}
+                        {isRemoteFile ? (
+                          <>
+                            <Badge variant="secondary">Remote</Badge>
+                            {remoteConfig?.behavior && (
+                              <Badge variant="outline" className="font-mono text-[10px]">
+                                {remoteConfig.behavior}
+                              </Badge>
+                            )}
+                          </>
+                        ) : (
+                          (() => {
+                            const schema = schemaForPath(current.path);
+                            return schema ? (
+                              <Badge variant="secondary" title={`Schema validation & completion: ${schema.title}`}>
+                                {schema.title}
+                              </Badge>
+                            ) : null;
+                          })()
+                        )}
+                        {!isRemoteFile && dirty && <Badge variant="warning">unsaved</Badge>}
                         {currentRuleCheck &&
                           (currentRuleCheck.url ? (
                             <a href={currentRuleCheck.url} target="_blank" rel="noopener noreferrer">
@@ -1069,6 +1087,14 @@ export function App() {
                       <div className="flex items-center gap-1.5">
                         {isRemoteFile && (
                           <>
+                            <Button
+                              variant="outline"
+                              size="xs"
+                              onClick={() => setRemoteConfigOpen(true)}
+                            >
+                              <SlidersHorizontal className="h-3 w-3" />
+                              Configure
+                            </Button>
                             <Button
                               variant="outline"
                               size="xs"
@@ -1093,15 +1119,6 @@ export function App() {
                               )}
                               {activeRemoteEntry?.loading ? "Loading…" : activeRemoteEntry?.data ? "Refresh" : "Load"}
                             </Button>
-                            <Button
-                              variant={previewMode ? "secondary" : "outline"}
-                              size="xs"
-                              title={previewMode ? "Switch to edit mode" : "Preview downloaded remote file"}
-                              onClick={handleTogglePreview}
-                            >
-                              {previewMode ? <Code2 className="h-3 w-3" /> : <Eye className="h-3 w-3" />}
-                              {previewMode ? "Edit" : "Preview"}
-                            </Button>
                           </>
                         )}
                         {currentRuleName && (
@@ -1119,20 +1136,22 @@ export function App() {
                           <History className="h-3 w-3" />
                           History
                         </Button>
-                        {dirty && (
+                        {!isRemoteFile && dirty && (
                           <Button variant="ghost" size="xs" onClick={() => { setCurrentDraft(current.content); setDocEpoch((n) => n + 1); }}>
                             <RotateCcw className="h-3 w-3" />
                             Revert
                           </Button>
                         )}
-                        <Button size="xs" disabled={!dirty} onClick={() => setSaving(true)}>
-                          <Save className="h-3 w-3" />
-                          Save
-                        </Button>
+                        {!isRemoteFile && (
+                          <Button size="xs" disabled={!dirty} onClick={() => setSaving(true)}>
+                            <Save className="h-3 w-3" />
+                            Save
+                          </Button>
+                        )}
                       </div>
                     </div>
 
-                    {previewMode && isRemoteFile ? (
+                    {isRemoteFile ? (
                       <div className="flex min-h-0 flex-1 flex-col">
                         <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/10 px-4 py-1.5 text-xs">
                           <div className="flex min-w-0 items-center gap-2">
@@ -1200,21 +1219,90 @@ export function App() {
                         </div>
 
                         {!activeRemoteSource ? (
-                          <div className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center text-xs text-muted-foreground">
-                            <p>No remote URL (`mihomo` or `singbox`) found in this file.</p>
-                            <Button variant="outline" size="xs" onClick={() => setPreviewMode(false)}>
-                              <Code2 className="h-3 w-3" />
-                              Back to Edit
+                          <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center text-xs text-muted-foreground">
+                            <p>No remote URL (`mihomo` or `singbox`) configured yet.</p>
+                            <Button variant="outline" size="xs" onClick={() => setRemoteConfigOpen(true)}>
+                              <SlidersHorizontal className="h-3 w-3" />
+                              Configure Source
                             </Button>
                           </div>
                         ) : activeRemoteSource.unsupportedReason ? (
-                          <div className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center text-xs text-muted-foreground">
-                            <p className="font-medium text-foreground">{activeRemoteSource.unsupportedReason}</p>
-                            <p className="max-w-md break-all font-mono text-[11px]">{activeRemoteSource.url}</p>
-                            <Button variant="outline" size="xs" onClick={() => setPreviewMode(false)}>
-                              <Code2 className="h-3 w-3" />
-                              Back to Edit
-                            </Button>
+                          <div className="flex flex-1 items-center justify-center p-6">
+                            <div className="w-full max-w-xl rounded-lg border bg-card p-5 text-xs shadow-xs">
+                              <div className="flex items-start justify-between gap-3">
+                                <div>
+                                  <div className="font-mono text-sm font-medium text-foreground">
+                                    {current.path.replace(/^rule-sets\//, "").replace(/\.(?:yaml|json)$/, "")}
+                                  </div>
+                                  <p className="mt-0.5 text-muted-foreground">{activeRemoteSource.unsupportedReason}</p>
+                                </div>
+                                <Badge variant="secondary" className="shrink-0 font-mono text-[10px]">
+                                  {activeRemoteSource.target}
+                                </Badge>
+                              </div>
+
+                              <dl className="mt-4 grid grid-cols-[110px_1fr] gap-x-3 gap-y-2 border-t pt-4">
+                                <dt className="text-muted-foreground">Format</dt>
+                                <dd className="font-mono text-foreground">
+                                  {describeRemoteFormat(activeRemoteSource.url, remoteConfig?.format)}
+                                </dd>
+                                <dt className="text-muted-foreground">Behavior</dt>
+                                <dd className="font-mono text-foreground">{remoteConfig?.behavior ?? "—"}</dd>
+                                <dt className="text-muted-foreground">Delivery</dt>
+                                <dd className="text-foreground">
+                                  {isMirroredUpstreamUrl(activeRemoteSource.url) ? "Mirrored via Worker" : "Direct upstream"}
+                                </dd>
+                                <dt className="text-muted-foreground">Upstream URL</dt>
+                                <dd className="break-all font-mono text-[11px] text-foreground">{activeRemoteSource.url}</dd>
+                              </dl>
+
+                              <div className="mt-4 flex flex-wrap items-center gap-2 border-t pt-4">
+                                <Button variant="outline" size="xs" onClick={() => setRemoteConfigOpen(true)}>
+                                  <SlidersHorizontal className="h-3 w-3" />
+                                  Configure Source
+                                </Button>
+                                <Button
+                                  variant="outline"
+                                  size="xs"
+                                  onClick={() => {
+                                    void navigator.clipboard.writeText(activeRemoteSource.url);
+                                    toast.success("Copied URL");
+                                  }}
+                                >
+                                  <Copy className="h-3 w-3" />
+                                  Copy URL
+                                </Button>
+                                {/^https?:\/\//i.test(activeRemoteSource.url) && (
+                                  <Button variant="outline" size="xs" asChild>
+                                    <a href={activeRemoteSource.url} target="_blank" rel="noopener noreferrer">
+                                      <ExternalLink className="h-3 w-3" />
+                                      Open URL
+                                    </a>
+                                  </Button>
+                                )}
+                                {remoteSources &&
+                                  remoteSources.find((s) => s.target !== activeRemoteSource.target && !s.unsupportedReason) && (
+                                    <Button
+                                      variant="secondary"
+                                      size="xs"
+                                      onClick={() => {
+                                        const alt = remoteSources.find(
+                                          (s) => s.target !== activeRemoteSource.target && !s.unsupportedReason,
+                                        );
+                                        if (alt) handleSelectRemoteTarget(alt);
+                                      }}
+                                    >
+                                      Preview{" "}
+                                      {
+                                        remoteSources.find(
+                                          (s) => s.target !== activeRemoteSource.target && !s.unsupportedReason,
+                                        )?.target
+                                      }{" "}
+                                      instead
+                                    </Button>
+                                  )}
+                              </div>
+                            </div>
                           </div>
                         ) : activeRemoteEntry?.loading && !activeRemoteEntry.data ? (
                           <div className="flex flex-1 items-center justify-center gap-2 text-xs text-muted-foreground">
@@ -1224,10 +1312,16 @@ export function App() {
                         ) : activeRemoteEntry?.error && !activeRemoteEntry.data ? (
                           <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center text-xs">
                             <p className="max-w-lg text-destructive">{activeRemoteEntry.error}</p>
-                            <Button variant="outline" size="xs" onClick={() => void loadRemoteSource(activeRemoteSource, true)}>
-                              <RefreshCw className="h-3 w-3" />
-                              Retry
-                            </Button>
+                            <div className="flex items-center gap-2">
+                              <Button variant="outline" size="xs" onClick={() => void loadRemoteSource(activeRemoteSource, true)}>
+                                <RefreshCw className="h-3 w-3" />
+                                Retry
+                              </Button>
+                              <Button variant="outline" size="xs" onClick={() => setRemoteConfigOpen(true)}>
+                                <SlidersHorizontal className="h-3 w-3" />
+                                Configure Source
+                              </Button>
+                            </div>
                           </div>
                         ) : activeRemoteEntry?.data ? (
                           <div className="flex min-h-0 flex-1">
@@ -1279,7 +1373,10 @@ export function App() {
             space={section}
             file={current}
             text={draft}
-            onClose={() => setSaving(false)}
+            onClose={() => {
+              setSaving(false);
+              if (isRemoteFile) setCurrentDraft(current.content);
+            }}
             onSaved={async () => {
               setSaving(false);
               await loadSpaceFiles(section, current.path, { clearPath: current.path });
@@ -1298,7 +1395,25 @@ export function App() {
               setHistoryOpen(false);
               setCurrentDraft(content);
               setDocEpoch((n) => n + 1);
-              toast.info("Loaded historical version into editor — click Save to apply.");
+              if (isRemoteFile) {
+                setSaving(true);
+              } else {
+                toast.info("Loaded historical version into editor — click Save to apply.");
+              }
+            }}
+          />
+        )}
+
+        {remoteConfigOpen && current && remoteConfig && (
+          <RemoteConfigDialog
+            space={section}
+            file={current}
+            initial={remoteConfig}
+            onClose={() => setRemoteConfigOpen(false)}
+            onSaved={async () => {
+              setRemoteConfigOpen(false);
+              await loadSpaceFiles(section, current.path, { clearPath: current.path });
+              toast.success(`Updated ${current.path}`);
             }}
           />
         )}
