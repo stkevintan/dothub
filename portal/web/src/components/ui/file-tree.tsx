@@ -173,7 +173,7 @@ export function FileTree({
               onDropNode?.(src, node);
             }}
             className={cn(
-              "group flex items-center gap-1 rounded-md px-1.5 py-1 text-[13px] select-none transition-colors",
+              "group flex items-center gap-1 rounded-md px-1.5 py-1.5 md:py-1 text-[13px] select-none transition-colors",
               isSection
                 ? "mt-1.5 first:mt-0 text-[11px] font-semibold tracking-wider text-muted-foreground hover:bg-accent/50 cursor-pointer"
                 : "cursor-pointer hover:bg-accent hover:text-accent-foreground",
@@ -232,7 +232,7 @@ export function FileTree({
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           placeholder={filterPlaceholder}
-          className="h-7 pl-7 pr-6 text-xs"
+          className="h-8 md:h-7 pl-7 pr-6 text-xs"
           aria-label={filterPlaceholder}
         />
         {query && (

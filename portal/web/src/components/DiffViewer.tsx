@@ -27,13 +27,18 @@ export function DiffViewer({ path, original, modified }: DiffViewerProps) {
     const origModel = monaco.editor.createModel(original, lang, monaco.Uri.parse(modelUriFor(path, `diff-orig-${seq}`)));
     const modModel = monaco.editor.createModel(modified, lang, monaco.Uri.parse(modelUriFor(path, `diff-mod-${seq}`)));
 
+    const compact = window.matchMedia?.("(max-width: 767px)").matches ?? false;
     const diffEditor = monaco.editor.createDiffEditor(host, {
       theme: currentTheme(),
       readOnly: true,
       renderSideBySide: false,
       automaticLayout: true,
       minimap: { enabled: false },
-      fontSize: 12.5,
+      fontSize: compact ? 12 : 12.5,
+      lineNumbersMinChars: compact ? 3 : 5,
+      lineDecorationsWidth: compact ? 4 : 10,
+      glyphMargin: !compact,
+      folding: !compact,
       wordWrap: "on",
       scrollBeyondLastLine: false,
       enableSplitViewResizing: false,
@@ -54,5 +59,5 @@ export function DiffViewer({ path, original, modified }: DiffViewerProps) {
     };
   }, [path, original, modified]);
 
-  return <div ref={hostRef} className="h-[54vh] w-full overflow-hidden rounded-md border" />;
+  return <div ref={hostRef} className="h-[46dvh] sm:h-[54vh] w-full overflow-hidden rounded-md border" />;
 }

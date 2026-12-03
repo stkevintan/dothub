@@ -1,8 +1,9 @@
-import { Copy, KeyRound, Pencil, Plus, Trash2 } from "lucide-react";
+import { Copy, KeyRound, PanelLeft, Pencil, Plus, Trash2, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { api, dotfilesApi, type DotfilesTokenView, type StoredFile } from "../api.js";
 import { buildRelativeTreeNodes, type ExplorerTreeNode } from "../explorer.js";
+import { cn } from "../lib/utils.js";
 import { schemaForPath } from "../schemas.js";
 import { CodeEditor } from "./CodeEditor.js";
 import { HistoryDialog } from "./HistoryDialog.js";
@@ -71,6 +72,7 @@ export function DotfilesView({ onStatus, onDirtyChange }: DotfilesViewProps) {
 
   const [saving, setSaving] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [explorerOpen, setExplorerOpen] = useState(false);
   const [newFileOpen, setNewFileOpen] = useState(false);
   const [newPath, setNewPath] = useState("");
   const [creatingFile, setCreatingFile] = useState(false);
@@ -225,6 +227,7 @@ export function DotfilesView({ onStatus, onDirtyChange }: DotfilesViewProps) {
   }, [treeNodes]);
 
   function openFile(path: string) {
+    setExplorerOpen(false);
     if (path === selected) return;
     const f = byPath.get(path);
     if (!f) return;
@@ -242,6 +245,7 @@ export function DotfilesView({ onStatus, onDirtyChange }: DotfilesViewProps) {
     try {
       await api.save("dotfiles", full, "", 0);
       setNewFileOpen(false);
+      setExplorerOpen(false);
       setNewPath("");
       await loadAll(full);
       toast.success(`Created ${full}`);
@@ -343,12 +347,31 @@ export function DotfilesView({ onStatus, onDirtyChange }: DotfilesViewProps) {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/30 px-3 py-1.5">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/30 px-2.5 py-1.5 sm:px-3">
         <div className="flex items-center gap-1">
+          {subTab === "files" && (
+            <Button
+              size="icon-xs"
+              variant="ghost"
+              className="h-7 w-7 md:hidden"
+              onClick={() => setExplorerOpen((o) => !o)}
+              title="Toggle dotfiles explorer"
+              aria-label="Toggle dotfiles explorer"
+            >
+              <PanelLeft className="h-4 w-4" />
+            </Button>
+          )}
           <Button size="xs" variant={subTab === "files" ? "secondary" : "ghost"} onClick={() => setSubTab("files")}>
             Files ({files.length})
           </Button>
-          <Button size="xs" variant={subTab === "tokens" ? "secondary" : "ghost"} onClick={() => setSubTab("tokens")}>
+          <Button
+            size="xs"
+            variant={subTab === "tokens" ? "secondary" : "ghost"}
+            onClick={() => {
+              setExplorerOpen(false);
+              setSubTab("tokens");
+            }}
+          >
             Sync Tokens ({tokens.length})
           </Button>
         </div>
@@ -378,22 +401,47 @@ export function DotfilesView({ onStatus, onDirtyChange }: DotfilesViewProps) {
       )}
 
       {subTab === "files" ? (
-        <div className="flex min-h-0 flex-1">
-          <aside className="flex min-h-0 w-72 shrink-0 flex-col overflow-hidden border-r bg-sidebar text-sidebar-foreground">
+        <div className="relative flex min-h-0 flex-1">
+          {explorerOpen && (
+            <div
+              className="fixed inset-0 z-30 bg-black/40 md:hidden"
+              aria-hidden="true"
+              onClick={() => setExplorerOpen(false)}
+            />
+          )}
+          <aside
+            className={cn(
+              "flex min-h-0 w-[min(85vw,20rem)] shrink-0 flex-col overflow-hidden border-r bg-sidebar text-sidebar-foreground md:w-72",
+              "fixed inset-y-0 left-0 z-40 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] transition-transform duration-200 ease-out md:static md:z-auto md:translate-x-0 md:pt-0 md:pb-0",
+              explorerOpen ? "translate-x-0 shadow-xl" : "-translate-x-full",
+            )}
+          >
             <div className="flex items-center justify-between border-b px-3 py-2">
               <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Dotfiles Explorer</span>
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                title={`New file in ${layer}/`}
-                aria-label="New dotfile"
-                onClick={() => {
-                  setNewPath("");
-                  setNewFileOpen(true);
-                }}
-              >
-                <Plus className="h-3.5 w-3.5" />
-              </Button>
+              <div className="flex items-center gap-0.5">
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  title={`New file in ${layer}/`}
+                  aria-label="New dotfile"
+                  onClick={() => {
+                    setNewPath("");
+                    setNewFileOpen(true);
+                  }}
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  className="md:hidden"
+                  title="Close explorer"
+                  aria-label="Close explorer"
+                  onClick={() => setExplorerOpen(false)}
+                >
+                  <X className="h-3.5 w-3.5" />
+                </Button>
+              </div>
             </div>
             <FileTree
               nodes={treeNodes}
@@ -418,7 +466,7 @@ export function DotfilesView({ onStatus, onDirtyChange }: DotfilesViewProps) {
                         <Button
                           variant="ghost"
                           size="icon-xs"
-                          className="h-5 w-5 opacity-0 transition-opacity group-hover:opacity-100"
+                          className="h-5 w-5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100"
                           title={`New file in ${layer}/${dir}`}
                           aria-label={`New file in ${layer}/${dir}`}
                           onClick={(e) => {
@@ -447,6 +495,7 @@ export function DotfilesView({ onStatus, onDirtyChange }: DotfilesViewProps) {
                   );
                 }
                 const isFileDirty = drafts[path] !== undefined && drafts[path] !== node.data.file.content;
+                const isSelected = selected === path;
                 return (
                   <div className="flex min-w-0 flex-1 items-center gap-1.5">
                     {isFileDirty && (
@@ -458,7 +507,10 @@ export function DotfilesView({ onStatus, onDirtyChange }: DotfilesViewProps) {
                     {tag === "override" && <Badge variant="warning">override</Badge>}
                     {tag === "common" && <Badge variant="info">common</Badge>}
                     <div
-                      className="flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100"
+                      className={cn(
+                        "shrink-0 items-center gap-0.5",
+                        isSelected ? "flex" : "hidden group-hover:flex",
+                      )}
                       onClick={(e) => e.stopPropagation()}
                     >
                       {tag === "common" && layer !== "common" && (
@@ -502,8 +554,8 @@ export function DotfilesView({ onStatus, onDirtyChange }: DotfilesViewProps) {
           <section className="flex min-h-0 min-w-0 flex-1 flex-col">
             {current ? (
               <>
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/20 px-4 py-2">
-                  <div className="flex min-w-0 items-center gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/20 px-3 py-2 md:px-4">
+                  <div className="flex min-w-0 flex-wrap items-center gap-1.5 sm:gap-2">
                     <span className="truncate font-mono text-xs font-medium">{current.path}</span>
                     <Badge variant="outline">v{current.version}</Badge>
                     {(() => {
@@ -548,14 +600,18 @@ export function DotfilesView({ onStatus, onDirtyChange }: DotfilesViewProps) {
                 </div>
               </>
             ) : (
-              <div className="flex flex-1 items-center justify-center text-xs text-muted-foreground">
-                No dotfiles yet. Click + in the explorer to add one.
+              <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center text-xs text-muted-foreground">
+                <span>No dotfiles yet. Click + in the explorer to add one.</span>
+                <Button variant="outline" size="xs" className="md:hidden" onClick={() => setExplorerOpen(true)}>
+                  <PanelLeft className="h-3.5 w-3.5" />
+                  Open Explorer
+                </Button>
               </div>
             )}
           </section>
         </div>
       ) : (
-        <div className="flex-1 overflow-auto p-5">
+        <div className="flex-1 overflow-auto p-3 sm:p-5">
           <div className="mx-auto flex w-full max-w-5xl flex-col gap-4">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
@@ -579,8 +635,8 @@ export function DotfilesView({ onStatus, onDirtyChange }: DotfilesViewProps) {
 
             <div className="flex flex-col gap-2.5">
               {tokens.map((t) => (
-                <div key={t.name} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-card px-4 py-3">
-                  <div className="min-w-[260px] flex-1">
+                <div key={t.name} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-card px-3 py-2.5 sm:px-4 sm:py-3">
+                  <div className="min-w-0 flex-1">
                     <div className="mb-1 flex items-center gap-1.5">
                       <strong className="text-sm">{t.name}</strong>
                       <Badge variant="info">{t.system}</Badge>
