@@ -7,8 +7,11 @@ export interface CodeEditorProps {
   path: string;
   content: string;
   docKey: string;
-  onChange: (value: string) => void;
+  onChange?: (value: string) => void;
   onSave?: () => void;
+  readOnly?: boolean;
+  language?: string;
+  disableSchema?: boolean;
 }
 
 let modelSeq = 0;
@@ -17,7 +20,7 @@ function currentTheme(): "vs-dark" | "vs" {
   return document.documentElement.classList.contains("dark") ? "vs-dark" : "vs";
 }
 
-export function CodeEditor({ path, content, docKey, onChange, onSave }: CodeEditorProps) {
+export function CodeEditor({ path, content, docKey, onChange, onSave, readOnly = false, language, disableSchema = false }: CodeEditorProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<Monaco.editor.IStandaloneCodeEditor | null>(null);
   const contentRef = useRef(content);
@@ -26,6 +29,8 @@ export function CodeEditor({ path, content, docKey, onChange, onSave }: CodeEdit
   onChangeRef.current = onChange;
   const onSaveRef = useRef(onSave);
   onSaveRef.current = onSave;
+  const readOnlyRef = useRef(readOnly);
+  readOnlyRef.current = readOnly;
 
   // Create the Monaco editor instance once and keep it mounted across file switches.
   useEffect(() => {
@@ -36,6 +41,7 @@ export function CodeEditor({ path, content, docKey, onChange, onSave }: CodeEdit
     const editor = monaco.editor.create(host, {
       model: null,
       theme: currentTheme(),
+      readOnly: readOnlyRef.current,
       automaticLayout: true,
       minimap: { enabled: false },
       wordWrap: "on",
@@ -52,7 +58,7 @@ export function CodeEditor({ path, content, docKey, onChange, onSave }: CodeEdit
     editorRef.current = editor;
 
     editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => {
-      onSaveRef.current?.();
+      if (!readOnlyRef.current) onSaveRef.current?.();
     });
 
     const obs = new MutationObserver(() => {
@@ -68,6 +74,10 @@ export function CodeEditor({ path, content, docKey, onChange, onSave }: CodeEdit
     };
   }, []);
 
+  useEffect(() => {
+    editorRef.current?.updateOptions({ readOnly });
+  }, [readOnly]);
+
   // Swap the text model whenever the active document or its path changes so
   // both language highlighting and URI-based JSON/YAML schema matching stay accurate.
   useEffect(() => {
@@ -75,13 +85,16 @@ export function CodeEditor({ path, content, docKey, onChange, onSave }: CodeEdit
     if (!editor) return;
     const monaco = ensureMonaco();
 
-    const uri = monaco.Uri.parse(modelUriFor(path, `edit-${++modelSeq}`));
+    const seq = ++modelSeq;
+    const uri = monaco.Uri.parse(
+      disableSchema ? `inmemory://portal-preview/${seq}/preview` : modelUriFor(path, `edit-${seq}`),
+    );
     monaco.editor.getModel(uri)?.dispose();
-    const model = monaco.editor.createModel(contentRef.current, languageIdFor(path), uri);
+    const model = monaco.editor.createModel(contentRef.current, language ?? languageIdFor(path), uri);
     editor.setModel(model);
 
     const changeSub = model.onDidChangeContent(() => {
-      onChangeRef.current(model.getValue());
+      if (!readOnlyRef.current) onChangeRef.current?.(model.getValue());
     });
 
     return () => {
@@ -91,7 +104,7 @@ export function CodeEditor({ path, content, docKey, onChange, onSave }: CodeEdit
       }
       model.dispose();
     };
-  }, [docKey, path]);
+  }, [docKey, path, language, disableSchema]);
 
   return <div ref={hostRef} className="monaco-editor-host flex-1 min-h-0 overflow-hidden" />;
 }

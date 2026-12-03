@@ -988,3 +988,143 @@ describe("portal Monaco language & schema mapping", () => {
     }
   });
 });
+
+describe("remote rule-set preview API & helpers", () => {
+  it("extracts remote sources, flags .srs/.mrs as unsupported, and picks previewable defaults", async () => {
+    const { extractRemoteSources, pickDefaultRemoteTarget, previewLanguageForUrl, formatBytes } = await import(
+      "../portal/web/src/remote-preview.js"
+    );
+
+    expect(extractRemoteSources("rules/default.yaml", "final: DIRECT\n")).toBeNull();
+    expect(extractRemoteSources("rule-sets/my.yaml", "type: local\ndomain_suffix:\n  - example.com\n")).toBeNull();
+
+    const bothBinary = extractRemoteSources(
+      "rule-sets/gfw.yaml",
+      [
+        "type: remote",
+        "behavior: domain",
+        "mihomo: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/gfw.mrs",
+        "singbox: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/gfw.srs",
+      ].join("\n"),
+    );
+    expect(bothBinary).toHaveLength(2);
+    expect(bothBinary![0]!.unsupportedReason).toMatch(/\.mrs/);
+    expect(bothBinary![1]!.unsupportedReason).toMatch(/\.srs/);
+    expect(pickDefaultRemoteTarget(bothBinary!)).toBe("mihomo");
+
+    const mixed = extractRemoteSources(
+      "rule-sets/mixed.yaml",
+      [
+        "type: remote",
+        "behavior: domain",
+        "mihomo: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/gfw.mrs",
+        "singbox: https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-gfw.json",
+      ].join("\n"),
+    );
+    expect(pickDefaultRemoteTarget(mixed!)).toBe("singbox");
+    expect(mixed![1]!.unsupportedReason).toBeUndefined();
+    expect(mixed![1]!.language).toBe("json");
+
+    expect(previewLanguageForUrl("https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/proxy.txt")).toBe("yaml");
+    expect(previewLanguageForUrl("https://example.com/rules.yaml")).toBe("yaml");
+    expect(previewLanguageForUrl("https://example.com/rules.list")).toBe("plaintext");
+    expect(formatBytes(512)).toBe("512 B");
+    expect(formatBytes(2048)).toBe("2.0 KB");
+    expect(formatBytes(1024 * 1024)).toBe("1.00 MB");
+  });
+
+  it("handles POST /ui/api/remote-preview with caching, force refresh, binary rejection, SSRF guard, and truncation", async () => {
+    const { MAX_PREVIEW_BYTES } = await import("../portal/worker/remote-preview.js");
+    const db = memoryD1();
+    const env: Env = {
+      ASSETS: { fetch: async () => new Response("ok") } as unknown as Fetcher,
+      DB: db,
+      ACCESS_TEAM_DOMAIN: TEAM,
+      ACCESS_AUD: AUD,
+      ALLOWED_EMAILS: "me@example.com",
+      SPACES: JSON.stringify([{ name: "proxy", paths: [""], validate: "proxy" }]),
+    };
+    const jwt = await sign(claims());
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    const mockFetch = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      calls.push({ url, init });
+      if (url.endsWith("/ok.yaml")) {
+        return new Response("payload:\n  - '+.example.com'\n", {
+          status: 200,
+          headers: { "content-type": "text/yaml; charset=utf-8" },
+        });
+      }
+      if (url.endsWith("/binary.txt")) {
+        return new Response(new Uint8Array([0x53, 0x52, 0x53, 0x00, 0x01, 0x02]), {
+          status: 200,
+          headers: { "content-type": "application/octet-stream" },
+        });
+      }
+      if (url.endsWith("/huge.list")) {
+        const line = "DOMAIN-SUFFIX,example.com\n";
+        const repeated = line.repeat(Math.ceil((MAX_PREVIEW_BYTES + 1024) / line.length));
+        return new Response(repeated, { status: 200, headers: { "content-type": "text/plain" } });
+      }
+      return new Response("not found", { status: 404 });
+    };
+
+    const callPreview = (body: unknown, extraHeaders: Record<string, string> = { "x-portal": "1" }) =>
+      handle(
+        new Request("https://sub.example.com/ui/api/remote-preview", {
+          method: "POST",
+          headers: {
+            "cf-access-jwt-assertion": jwt,
+            "content-type": "application/json",
+            ...extraHeaders,
+          },
+          body: JSON.stringify(body),
+        }),
+        env,
+        { fetchCerts, fetch: mockFetch, now: NOW },
+      );
+
+    // Requires X-Portal header
+    expect((await callPreview({ url: "https://example.com/ok.yaml" }, {})).status).toBe(403);
+
+    // Normal load uses edge cache
+    const r1 = await callPreview({ url: "https://example.com/ok.yaml" });
+    expect(r1.status).toBe(200);
+    const j1 = (await r1.json()) as { content: string; truncated: boolean; bytes: number };
+    expect(j1.content).toContain("+.example.com");
+    expect(j1.truncated).toBe(false);
+    expect(j1.bytes).toBeGreaterThan(0);
+    expect((calls[0]!.init as { cf?: { cacheEverything?: boolean } })?.cf?.cacheEverything).toBe(true);
+
+    // Force refresh bypasses cache
+    const r2 = await callPreview({ url: "https://example.com/ok.yaml", force: true });
+    expect(r2.status).toBe(200);
+    expect((calls[1]!.init as { cf?: { cacheTtl?: number } })?.cf?.cacheTtl).toBe(0);
+    expect((calls[1]!.init?.headers as Record<string, string>)?.["cache-control"]).toBe("no-cache");
+
+    // Rejects .srs and .mrs without fetching upstream
+    const beforeBinCalls = calls.length;
+    expect((await callPreview({ url: "https://example.com/gfw.srs" })).status).toBe(415);
+    expect((await callPreview({ url: "https://example.com/gfw.mrs" })).status).toBe(415);
+    expect(calls.length).toBe(beforeBinCalls);
+
+    // Rejects unsafe / private URLs
+    expect((await callPreview({ url: "http://example.com/ok.yaml" })).status).toBe(400);
+    expect((await callPreview({ url: "https://127.0.0.1/ok.yaml" })).status).toBe(400);
+    expect((await callPreview({ url: "https://localhost/ok.yaml" })).status).toBe(400);
+
+    // Rejects binary content even without .srs/.mrs extension
+    expect((await callPreview({ url: "https://example.com/binary.txt" })).status).toBe(415);
+
+    // Truncates oversized text files cleanly at newline boundary
+    const rHuge = await callPreview({ url: "https://example.com/huge.list" });
+    expect(rHuge.status).toBe(200);
+    const jHuge = (await rHuge.json()) as { content: string; truncated: boolean; bytes: number };
+    expect(jHuge.truncated).toBe(true);
+    expect(jHuge.bytes).toBe(MAX_PREVIEW_BYTES);
+    expect(jHuge.content.endsWith("\n")).toBe(true);
+
+    // Upstream 404 returns 502
+    expect((await callPreview({ url: "https://example.com/missing.list" })).status).toBe(502);
+  });
+});

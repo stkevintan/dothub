@@ -11,6 +11,7 @@ import { DotfilesTokenStore, dotfilesTokensApi } from "./dotfiles.js";
 import { GitHub, HttpError, editable, type Fetch } from "./github.js";
 import { nodesApi } from "./nodes.js";
 import { ProxyStore } from "./proxy-store.js";
+import { remotePreviewApi } from "./remote-preview.js";
 import { ConflictError, FileStore } from "./store.js";
 import { subscriptionsApi } from "./subscriptions.js";
 import { tar } from "./tar.js";
@@ -222,6 +223,9 @@ export async function handle(req: Request, env: Env, deps: Deps = defaultDeps): 
 
     if (route === "/check") {
       return checkApi(req, env.VERIFY, space, store, proxy, gh);
+    }
+    if (route === "/remote-preview") {
+      return remotePreviewApi(req, deps.fetch);
     }
     if (route === "/nodes" || route.startsWith("/nodes/")) {
       if (!env.ENCRYPTION_KEY) return json({ error: "ENCRYPTION_KEY is not configured" }, 503);
