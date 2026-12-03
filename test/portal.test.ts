@@ -543,7 +543,7 @@ describe("portal D1 nodes, subscriptions & check API", () => {
 });
 
 describe("portal explorer grouping", async () => {
-  const { groupProxyFiles, ruleSetKind } = await import("../portal/web/src/explorer.js");
+  const { groupProxyFiles, ruleSetKind, buildProxyTreeNodes, buildGenericTreeNodes, buildRelativeTreeNodes } = await import("../portal/web/src/explorer.js");
   const file = (path: string, content = "") => ({ path, content, version: 1, updated_at: "t", updated_by: "u" });
 
   it("splits proxy files into routing, ruleSets, and templates while excluding legacy folders", () => {
@@ -571,5 +571,34 @@ describe("portal explorer grouping", async () => {
     expect(ruleSetKind("rule-sets/f.yaml", '{"version":3,"rules":[{"domain":["a.com"]}]}')).toBe("local");
     expect(ruleSetKind("rule-sets/sb.json", '{"version":3,"rules":[{"domain_suffix":["a.com"]}]}')).toBe("local");
     expect(ruleSetKind("rules/default.yaml", "")).toBeUndefined();
+  });
+
+  it("builds PrimeVue TreeNode hierarchies for proxy, generic, and relative trees", () => {
+    const proxyNodes = buildProxyTreeNodes([
+      file("rules/default.yaml"),
+      file("rule-sets/sb.json", '{"version":3,"rules":[{"domain_suffix":["a.com"]}]}'),
+      file("rule-sets/gfw.yaml", "type: remote\nbehavior: domain\n"),
+      file("base/singbox.json", "{}"),
+    ]);
+    expect(proxyNodes.map((n) => n.key)).toEqual(["sec:routing", "sec:ruleSets", "sec:templates"]);
+    expect(proxyNodes[0]!.children!.map((c) => c.key)).toEqual(["rules/default.yaml"]);
+    expect(proxyNodes[1]!.children!.map((c) => [c.key, c.label, (c.data as { tag?: string }).tag])).toEqual([
+      ["rule-sets/gfw.yaml", "gfw.yaml", "remote"],
+      ["rule-sets/sb.json", "sb.json", "local"],
+    ]);
+
+    const genericNodes = buildGenericTreeNodes(new Map([
+      ["a/b/c.txt", file("a/b/c.txt")],
+      ["root.txt", file("root.txt")],
+    ]));
+    expect(genericNodes.map((n) => n.label)).toEqual(["a", "root.txt"]);
+    expect(genericNodes[0]!.children![0]!.children![0]!.key).toBe("a/b/c.txt");
+
+    const relNodes = buildRelativeTreeNodes([
+      { file: file("common/.config/starship.toml"), rel: ".config/starship.toml", prefix: "common/", tag: "common", inherited: true },
+      { file: file("common/.zshrc"), rel: ".zshrc", prefix: "common/" },
+    ], "inherited:");
+    expect(relNodes.map((n) => n.label)).toEqual([".config", ".zshrc"]);
+    expect(relNodes[0]!.children![0]!.key).toBe("common/.config/starship.toml");
   });
 });
