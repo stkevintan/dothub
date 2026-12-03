@@ -8,6 +8,8 @@ import { describeNode } from "../../src/links.js";
 import { nodeSchema } from "../../src/schema.js";
 import { REF, listRefs } from "../../src/secrets.js";
 import type { GitHub } from "./github.js";
+import { syncSubscriptionsToKv } from "./kv-publish.js";
+import type { FileStore } from "./store.js";
 
 export interface SecretsEnv {
   BW_SERVER?: string;
@@ -19,10 +21,16 @@ export interface SecretsEnv {
   SECRET_REFS?: string;
   /** Item-name prefix of share-link nodes (config/nodes.yaml vault_nodes.prefix). */
   NODE_PREFIX?: string;
-  /** JSON: { repo, workflow, ref } — the deploy workflow that publishes subscriptions. */
+  /** JSON: { repo, workflow, ref } — optional full CI publish workflow (manual trigger). */
   PUBLISH?: string;
+  /** JSON: { repo, workflow, ref } — on-demand per-profile sing-box / mihomo check workflow. */
+  VERIFY?: string;
   /** Public base of the subscription links, e.g. https://sub.divcat.net */
   SUB_BASE_URL?: string;
+  /** Proxy space name in D1 (default: "proxy"). */
+  SUB_SPACE?: string;
+  /** Live rendered subscriptions KV namespace (shared with sub-worker). */
+  SUBS?: KVNamespace;
 }
 
 export const NAME = /^[A-Za-z0-9._-]{1,64}$/;
@@ -92,9 +100,9 @@ export async function needs(env: SecretsEnv, list: ListFiles | undefined, items:
 
 type PublishResult = "started" | "not configured" | `failed: ${string}`;
 
-function publishCfg(env: SecretsEnv): { repo: string; workflow: string; ref: string } | undefined {
+function workflowCfg(raw: string | undefined): { repo: string; workflow: string; ref: string } | undefined {
   try {
-    const c = JSON.parse(env.PUBLISH || "null") as { repo?: string; workflow?: string; ref?: string } | null;
+    const c = JSON.parse(raw || "null") as { repo?: string; workflow?: string; ref?: string } | null;
     return c?.repo && c.workflow && c.ref ? { repo: c.repo, workflow: c.workflow, ref: c.ref } : undefined;
   } catch {
     return undefined;
@@ -103,7 +111,7 @@ function publishCfg(env: SecretsEnv): { repo: string; workflow: string; ref: str
 
 /** Ask CI to render, check with real clients and publish. Never throws. */
 export async function publish(env: SecretsEnv, gh: GitHub | undefined): Promise<PublishResult> {
-  const c = publishCfg(env);
+  const c = workflowCfg(env.PUBLISH);
   if (!c || !gh) return "not configured";
   try {
     await gh.dispatch(c.repo, c.workflow, c.ref);
@@ -116,22 +124,55 @@ export async function publish(env: SecretsEnv, gh: GitHub | undefined): Promise<
 const json = (data: unknown, status = 200) =>
   new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
 
-export async function secretsApi(req: Request, route: string, env: SecretsEnv, fetchImpl: typeof fetch, gh?: GitHub, list?: ListFiles): Promise<Response> {
+export async function secretsApi(
+  req: Request,
+  route: string,
+  env: SecretsEnv,
+  fetchImpl: typeof fetch,
+  gh?: GitHub,
+  list?: ListFiles,
+  store?: FileStore,
+): Promise<Response> {
+  if (route === "/publish") {
+    const c = workflowCfg(env.PUBLISH);
+    if (!c || !gh) return json({ error: "publishing is not configured" }, 503);
+    if (req.method === "POST") {
+      const r = await publish(env, gh);
+      return r === "started" ? json({ ok: true }) : json({ error: r }, 502);
+    }
+    if (req.method === "GET") return json({ runs: await gh.runs(c.repo, c.workflow, c.ref) });
+    return json({ error: "method not allowed" }, 405);
+  }
+  if (route === "/check") {
+    const c = workflowCfg(env.VERIFY);
+    if (!c || !gh) return json({ error: "profile verification is not configured" }, 503);
+    if (req.method === "GET") return json({ runs: await gh.runs(c.repo, c.workflow, c.ref, 10) });
+    if (req.method === "POST") {
+      const body = (await req.json().catch(() => null)) as { kind?: unknown; name?: unknown } | null;
+      const kind = body?.kind === "subscription" || body?.kind === "rules" ? body.kind : undefined;
+      const name = typeof body?.name === "string" ? body.name.trim() : "";
+      if (!kind || !NAME.test(name)) return json({ error: "kind (subscription|rules) and valid name are required" }, 400);
+      if (store) {
+        const space = env.SUB_SPACE || "proxy";
+        const file = kind === "subscription" ? `subscriptions/${name}.yaml` : `rules/${name}.yaml`;
+        if (!(await store.get(space, file))) return json({ error: `no such ${kind}: ${name}` }, 404);
+      }
+      try {
+        await gh.dispatch(c.repo, c.workflow, c.ref, { kind, name });
+        return json({ ok: true, kind, name });
+      } catch (e) {
+        return json({ error: `failed: ${(e as Error).message}` }, 502);
+      }
+    }
+    return json({ error: "method not allowed" }, 405);
+  }
   const vault = vaultFrom(env, fetchImpl);
   if (!vault) return json({ error: "vault is not configured (run the deploy to bootstrap it)" }, 503);
+  const syncKv = async () => (store ? (await syncSubscriptionsToKv(env, store, vault)).status : "skipped");
   try {
     if (route === "/secrets" && req.method === "GET") {
       const items = await vault.list();
       return json({ items: items.map((i) => ({ ...i, protected: isProtected(i.name) })), needs: await needs(env, list, items) });
-    }
-    if (route === "/publish") {
-      const c = publishCfg(env);
-      if (!c || !gh) return json({ error: "publishing is not configured" }, 503);
-      if (req.method === "POST") {
-        const r = await publish(env, gh);
-        return r === "started" ? json({ ok: true }) : json({ error: r }, 502);
-      }
-      if (req.method === "GET") return json({ runs: await gh.runs(c.repo, c.workflow, c.ref) });
     }
     const prefix = env.NODE_PREFIX || "node-";
     const nodeErr = (r: { success: false; error: { issues: { path: PropertyKey[]; message: string }[] } }) =>
@@ -216,7 +257,7 @@ export async function secretsApi(req: Request, route: string, env: SecretsEnv, f
         if (problem) return json({ error: problem }, 409);
         const item = await itemFor(r.data.name, items);
         await vault.setValue(item, nodeValue(r.data));
-        return json({ ok: true, added: [{ item, ...describeNode(r.data) }], errors: [], publish: await publish(env, gh) });
+        return json({ ok: true, added: [{ item, ...describeNode(r.data) }], errors: [], publish: await syncKv() });
       }
       // Import: share links (one per line) or clash YAML (a proxy, a list, or a whole config).
       const text = typeof body.text === "string" ? body.text : typeof body.link === "string" ? body.link : undefined;
@@ -241,7 +282,7 @@ export async function secretsApi(req: Request, route: string, env: SecretsEnv, f
       // One request for the whole batch: Workers limit sub-requests per request, and a batch
       // that stops half-way would leave some nodes written and the rest not.
       await vault.createMany(writes);
-      return json({ ok: true, added, errors, publish: await publish(env, gh) });
+      return json({ ok: true, added, errors, publish: await syncKv() });
     }
     if (one && req.method === "PUT") {
       const item = decodeURIComponent(one[1]!);
@@ -273,7 +314,7 @@ export async function secretsApi(req: Request, route: string, env: SecretsEnv, f
       }
       if (!r.success) return json({ error: nodeErr(r) }, 400);
       await vault.setValue(item, nodeValue(r.data));
-      return json({ ok: true, item, node: describeNode(r.data), publish: await publish(env, gh) });
+      return json({ ok: true, item, node: describeNode(r.data), publish: await syncKv() });
     }
     const m = route.match(/^\/secrets\/([^/]+)$/);
     if (!m) return json({ error: "not found" }, 404);
@@ -296,10 +337,10 @@ export async function secretsApi(req: Request, route: string, env: SecretsEnv, f
       } else return json({ error: "value must be a non-empty string up to 10 KB" }, 400);
       const r = await vault.setValue(name, value, field);
       // The value itself is never echoed back, generated or not.
-      return json({ ok: true, created: r.created, publish: await publish(env, gh) });
+      return json({ ok: true, created: r.created, publish: await syncKv() });
     }
     if (req.method === "DELETE") {
-      return (await vault.delete(name)) ? json({ ok: true, publish: await publish(env, gh) }) : json({ error: "no such item" }, 404);
+      return (await vault.delete(name)) ? json({ ok: true, publish: await syncKv() }) : json({ error: "no such item" }, 404);
     }
     return json({ error: "method not allowed" }, 405);
   } catch (e) {

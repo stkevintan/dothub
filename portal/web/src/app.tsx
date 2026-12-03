@@ -1,6 +1,6 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useMemo, useState } from "preact/hooks";
-import { api, type Space, type StoredFile } from "./api.js";
+import { api, checkApi, type Run, type Space, type StoredFile } from "./api.js";
 import { Editor } from "./editor.js";
 import { buildTree, groupProxyFiles, ruleSetKind, type TreeNode } from "./explorer.js";
 import { Secrets } from "./secrets.js";
@@ -267,6 +267,9 @@ export function App() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string>();
   const [note, setNote] = useState<string>();
+  const [checkRuns, setCheckRuns] = useState<Run[]>([]);
+  const [checkRequestedAt, setCheckRequestedAt] = useState<Record<string, number>>({});
+  const [checkPoll, setCheckPoll] = useState(0);
   const [secOpen, setSecOpen] = useState<{ routing: boolean; ruleSets: boolean; templates: boolean }>({
     routing: true,
     ruleSets: true,
@@ -326,6 +329,62 @@ export function App() {
   const file = path ? stored.get(path) : undefined;
   const text = path ? (drafts.get(path) ?? file?.content ?? "") : "";
   const dirty = !!file && drafts.has(file.path) && drafts.get(file.path) !== file.content;
+  const currentRuleProfile =
+    view === "files" && space === "proxy" && file?.path.startsWith("rules/") && file.path.endsWith(".yaml")
+      ? file.path.slice(6, -5)
+      : undefined;
+
+  useEffect(() => {
+    if (!currentRuleProfile) return;
+    let stop = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const poll = async () => {
+      try {
+        const r = await checkApi.runs();
+        if (stop) return;
+        setCheckRuns(r.runs);
+        const now = Date.now();
+        const pendingReq = Object.values(checkRequestedAt).some((t) => now - t < 30_000);
+        if (r.runs.some((x) => x.status !== "completed") || pendingReq) {
+          timer = setTimeout(poll, 5000);
+        }
+      } catch {
+        // verify workflow may not be configured
+      }
+    };
+    timer = setTimeout(poll, checkPoll ? 2500 : 0);
+    return () => {
+      stop = true;
+      clearTimeout(timer);
+    };
+  }, [currentRuleProfile, checkPoll]);
+
+  const ruleCheck = useMemo(() => {
+    if (!currentRuleProfile) return undefined;
+    const title = `Check rules: ${currentRuleProfile}`;
+    const run = checkRuns.find((r) => r.display_title === title);
+    const reqAt = checkRequestedAt[currentRuleProfile] ?? 0;
+    const runAt = run ? new Date(run.created_at).getTime() : 0;
+    if (reqAt && (!run || runAt < reqAt - 5000)) {
+      return { label: "Checking…", cls: "check-pill busy", busy: true as const, url: undefined as string | undefined };
+    }
+    if (!run) return undefined;
+    if (run.status !== "completed") return { label: `Checking (${run.status})…`, cls: "check-pill busy", busy: true as const, url: run.html_url };
+    if (run.conclusion === "success") return { label: "Check ✓", cls: "check-pill ok", busy: false as const, url: run.html_url };
+    return { label: `Check ${run.conclusion ?? "failed"}`, cls: "check-pill bad", busy: false as const, url: run.html_url };
+  }, [currentRuleProfile, checkRuns, checkRequestedAt]);
+
+  const runRuleCheck = () => {
+    if (!currentRuleProfile) return;
+    checkApi.start("rules", currentRuleProfile).then(
+      () => {
+        setCheckRequestedAt((m) => ({ ...m, [currentRuleProfile]: Date.now() }));
+        setCheckPoll((n) => n + 1);
+        setNote(`Started sing-box & mihomo check for rules/${currentRuleProfile}.yaml`);
+      },
+      (e) => setError((e as Error).message),
+    );
+  };
   const dirtyPaths = useMemo(
     () => new Set([...drafts].filter(([p, t]) => stored.get(p)?.content !== t).map(([p]) => p)),
     [drafts, stored],
@@ -459,6 +518,27 @@ export function App() {
         {loading && <span class="spinner" aria-label="Loading" />}
         {view === "files" && file && (
           <>
+            {ruleCheck && (
+              <span class={ruleCheck.cls}>
+                {ruleCheck.url ? (
+                  <a href={ruleCheck.url} target="_blank" rel="noopener noreferrer">
+                    {ruleCheck.label}
+                  </a>
+                ) : (
+                  ruleCheck.label
+                )}
+              </span>
+            )}
+            {currentRuleProfile && (
+              <button
+                class="bar-btn"
+                disabled={dirty || ruleCheck?.busy}
+                title={dirty ? "Save changes before checking" : `Verify rules/${currentRuleProfile}.yaml with real sing-box and mihomo`}
+                onClick={runRuleCheck}
+              >
+                {ruleCheck?.busy ? "Checking…" : "Check"}
+              </button>
+            )}
             <button class="bar-btn" onClick={() => setSheet("history")}>History</button>
             <button class="bar-btn primary" disabled={!dirty} onClick={() => setSheet("save")}>Save</button>
           </>
@@ -727,7 +807,17 @@ export function App() {
               n.delete(file.path);
               return n;
             });
-            setNote(`Saved v${version}${publish === "started" ? " · publishing (see Secrets → status)" : ""}`);
+            setNote(
+              `Saved v${version}${
+                publish === "synced"
+                  ? " · subscriptions updated live"
+                  : publish === "partial"
+                    ? " · some subscriptions failed to render"
+                    : publish?.startsWith("failed:")
+                      ? ` · live sync ${publish}`
+                      : ""
+              }`,
+            );
           }}
         />
       )}

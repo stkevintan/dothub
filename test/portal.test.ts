@@ -189,13 +189,13 @@ describe("portal worker", () => {
     ]);
   });
 
-  it("saves with versions, refuses stale saves, keeps history and starts publishing", async () => {
+  it("saves with versions, refuses stale saves, keeps history without auto-dispatching CI", async () => {
     const e = await seeded();
     dispatches.length = 0;
     const edited = RULES.replace("final: Proxy", "final: DIRECT");
     const ok = await put(e, "rules/default.yaml", edited, 1);
-    expect(await ok.json()).toEqual({ ok: true, version: 2, publish: "started" });
-    expect(dispatches).toHaveLength(1);
+    expect(await ok.json()).toEqual({ ok: true, version: 2, publish: "skipped" });
+    expect(dispatches).toHaveLength(0);
 
     const stale = await put(e, "rules/default.yaml", RULES, 1);
     expect(stale.status).toBe(409);
@@ -323,10 +323,31 @@ describe("portal secrets API", async () => {
   const { randomKey, toBase64: b64, keyToBytes: keyBytes, decryptString } = await import("@webfuse/bitwarden-sdk");
   const userKey = randomKey();
 
-  function setup() {
+  function memoryKv(): { kv: KVNamespace; data: Map<string, string> } {
+    const data = new Map<string, string>();
+    const kv = {
+      get: async (k: string) => data.get(k) ?? null,
+      put: async (k: string, v: string) => {
+        data.set(k, v);
+      },
+      delete: async (k: string) => {
+        data.delete(k);
+      },
+      list: async (opts?: { prefix?: string }) => {
+        const prefix = opts?.prefix ?? "";
+        const keys = [...data.keys()].filter((k) => k.startsWith(prefix)).map((name) => ({ name }));
+        return { keys, list_complete: true, cacheStatus: null };
+      },
+    } as unknown as KVNamespace;
+    return { kv, data };
+  }
+
+  function setup(opts: { withKv?: boolean } = {}) {
     const ciphers = new Map<string, Record<string, unknown>>();
     const dispatches: string[] = [];
+    const verifyDispatches: { ref: string; inputs?: Record<string, string> }[] = [];
     const requests: string[] = [];
+    const { kv, data: kvData } = memoryKv();
     let n = 0;
     const fetchImpl = async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(String(input));
@@ -337,7 +358,17 @@ describe("portal secrets API", async () => {
           return new Response(null, { status: 204 });
         }
         if (url.pathname === "/repos/o/r/actions/workflows/deploy.yml/runs")
-          return Response.json({ workflow_runs: [{ id: 1, status: "completed", conclusion: "success", event: "workflow_dispatch", created_at: "t", updated_at: "t", html_url: "https://github.com/run/1", extra: "x" }] });
+          return Response.json({ workflow_runs: [{ id: 1, status: "completed", conclusion: "success", event: "workflow_dispatch", created_at: "t", updated_at: "t", html_url: "https://github.com/run/1", display_title: "Deploy", extra: "x" }] });
+        if (url.pathname === "/repos/o/r/actions/workflows/verify-profile.yml/dispatches" && method === "POST") {
+          verifyDispatches.push(JSON.parse(String(init!.body)));
+          return new Response(null, { status: 204 });
+        }
+        if (url.pathname === "/repos/o/r/actions/workflows/verify-profile.yml/runs")
+          return Response.json({
+            workflow_runs: [
+              { id: 2, status: "completed", conclusion: "success", event: "workflow_dispatch", created_at: "t2", updated_at: "t2", html_url: "https://github.com/run/2", display_title: "Check subscription: phone" },
+            ],
+          });
         if (url.pathname.endsWith("/contents/config/nodes.yaml"))
           return Response.json({ type: "file", encoding: "base64", sha: "s", content: Buffer.from("nodes:\n  - password: ${bw:node-a}\n    method: ${bw:node-a#method}\n").toString("base64") });
         return new Response("{}", { status: 404 });
@@ -380,6 +411,8 @@ describe("portal secrets API", async () => {
       SECRET_REFS: JSON.stringify({ space: "proxy", prefixes: ["config/", "rules/"], always: ["portal-github-token"] }),
       SUB_BASE_URL: "https://sub.test/",
       PUBLISH: JSON.stringify({ repo: "o/r", workflow: "deploy.yml", ref: "main" }),
+      VERIFY: JSON.stringify({ repo: "o/r", workflow: "verify-profile.yml", ref: "main" }),
+      ...(opts.withKv ? { SUBS: kv } : {}),
     };
     const call = async (method: string, path: string, body?: unknown, headers: Record<string, string> = { "x-portal": "1" }, e = env) =>
       handle(
@@ -392,12 +425,15 @@ describe("portal secrets API", async () => {
         { fetchCerts, fetch: fetchImpl as typeof fetch, now: NOW },
       );
     const seed = (path: string, content: string) => env.DB.prepare("INSERT INTO files VALUES ('proxy', ?1, ?2, 1, 't', 'seed')").bind(path, content).run();
-    void seed("config/nodes.yaml", "nodes:\n  - password: ${bw:node-a}\n    method: ${bw:node-a#method}\n");
+    if (!opts.withKv) void seed("config/nodes.yaml", "nodes:\n  - password: ${bw:node-a}\n    method: ${bw:node-a#method}\n");
     const read = (f: string) => readFileSync(new URL(`../defaults/${f}`, import.meta.url), "utf8");
     void seed("rules/default.yaml", read("rules/default.yaml"));
     void seed("base/mihomo.yaml", read("base/mihomo.yaml"));
     void seed("base/singbox.json", read("base/singbox.json"));
-    return { ciphers, call, env, dispatches, requests };
+    for (const rs of ["private", "ads", "geosite-cn", "geoip-cn"]) {
+      void seed(`rule-sets/${rs}.yaml`, read(`rule-sets/${rs}.yaml`));
+    }
+    return { ciphers, call, env, dispatches, verifyDispatches, requests, kvData };
   }
 
   it("lists items with the config's needs and what is missing", async () => {
@@ -416,7 +452,7 @@ describe("portal secrets API", async () => {
     const { call, ciphers } = setup();
     const r = await call("PUT", "/ui/api/secrets/api-key", { generate: { length: 32 } });
     const text = await r.text();
-    expect(JSON.parse(text)).toEqual({ ok: true, created: true, publish: "started" });
+    expect(JSON.parse(text)).toEqual({ ok: true, created: true, publish: "skipped" });
     const c = [...ciphers.values()][0] as { login: { password: string } };
     const token = await decryptString(c.login.password, userKey);
     expect(token).toMatch(/^[A-Za-z0-9]{32}$/);
@@ -441,7 +477,7 @@ describe("portal secrets API", async () => {
     await call("POST", "/ui/api/nodes", { link: "trojan://pw@hk.example:443#HK" });
     await call("POST", "/ui/api/nodes", { link: "trojan://pw@jp.example:443#JP" });
     const created = await call("POST", "/ui/api/subscriptions", { name: "phone", rules: "default", nodes: { names: ["HK"] } });
-    expect(await created.json()).toMatchObject({ ok: true, name: "phone", version: 1, publish: "started" });
+    expect(await created.json()).toMatchObject({ ok: true, name: "phone", version: 1, publish: "skipped" });
     expect((await call("POST", "/ui/api/subscriptions", { name: "phone" })).status).toBe(409);
     expect((await call("POST", "/ui/api/subscriptions", { name: "Bad Name" })).status).toBe(400);
     expect((await call("POST", "/ui/api/subscriptions", { name: "x", rules: "nope" })).status).toBe(422);
@@ -491,7 +527,7 @@ describe("portal secrets API", async () => {
     const r = await call("POST", "/ui/api/nodes", { link });
     const text = await r.text();
     expect(r.status).toBe(200);
-    expect(JSON.parse(text)).toEqual({ ok: true, added: [{ item: "node-home-ss", name: "Home-SS", type: "ss", server: "home.example", port: 33851 }], errors: [], publish: "started" });
+    expect(JSON.parse(text)).toEqual({ ok: true, added: [{ item: "node-home-ss", name: "Home-SS", type: "ss", server: "home.example", port: 33851 }], errors: [], publish: "skipped" });
     expect(text).not.toContain("topsecret");
 
     const named = await call("POST", "/ui/api/nodes", { link: "trojan://pw2@azure.example:443#Azure" });
@@ -514,20 +550,47 @@ describe("portal secrets API", async () => {
     expect((await call("POST", "/ui/api/nodes", { link }, {})).status).toBe(403);
   });
 
-  it("starts the publish workflow after each change and reports runs", async () => {
-    const { call, dispatches, env } = setup();
-    const r = (await (await call("PUT", "/ui/api/secrets/api-key", { generate: { length: 32 } })).json()) as { publish: string };
-    expect(r.publish).toBe("started");
-    await call("POST", "/ui/api/nodes", { link: "trojan://pw@a.example:443#A" });
-    await call("DELETE", "/ui/api/secrets/node-a");
-    expect(dispatches).toEqual(["main", "main", "main"]);
+  it("syncs subscriptions directly to SUBS KV without auto-dispatching CI, and supports optional publish + on-demand check", async () => {
+    const { call, dispatches, verifyDispatches, kvData, env } = setup({ withKv: true });
+    await call("POST", "/ui/api/nodes", { link: "trojan://pw@hk.example:443#HK" });
+    const created = await call("POST", "/ui/api/subscriptions", { name: "phone", rules: "default", nodes: { names: ["HK"] } });
+    expect(await created.json()).toMatchObject({ ok: true, name: "phone", version: 1, publish: "synced" });
+    expect(dispatches).toEqual([]);
+
+    // Rendered mihomo + singbox + token mapping are immediately live in SUBS KV.
+    expect(kvData.get("s:phone:mihomo")).toContain("hk.example");
+    expect(kvData.get("s:phone:singbox")).toContain("hk.example");
+    const tokenKeys = [...kvData.keys()].filter((k) => k.startsWith("t:"));
+    expect(tokenKeys).toHaveLength(1);
+    expect(kvData.get(tokenKeys[0]!)).toBe("phone");
+
+    // Manual publish workflow is optional and still works on demand.
     expect(await (await call("GET", "/ui/api/publish")).json()).toEqual({
-      runs: [{ id: 1, status: "completed", conclusion: "success", event: "workflow_dispatch", created_at: "t", updated_at: "t", html_url: "https://github.com/run/1" }],
+      runs: [{ id: 1, status: "completed", conclusion: "success", event: "workflow_dispatch", created_at: "t", updated_at: "t", html_url: "https://github.com/run/1", display_title: "Deploy" }],
     });
     expect((await call("POST", "/ui/api/publish")).status).toBe(200);
+    expect(dispatches).toEqual(["main"]);
     expect((await call("POST", "/ui/api/publish", undefined, {})).status).toBe(403);
-    const off = (await (await call("PUT", "/ui/api/secrets/x", { value: "v" }, { "x-portal": "1" }, { ...env, PUBLISH: undefined })).json()) as { publish: string };
-    expect(off.publish).toBe("not configured");
+
+    // On-demand profile check dispatches verify-profile.yml with kind + name.
+    expect((await call("POST", "/ui/api/check", { kind: "subscription", name: "phone" })).status).toBe(200);
+    expect((await call("POST", "/ui/api/check", { kind: "rules", name: "default" })).status).toBe(200);
+    expect(verifyDispatches).toEqual([
+      { ref: "main", inputs: { kind: "subscription", name: "phone" } },
+      { ref: "main", inputs: { kind: "rules", name: "default" } },
+    ]);
+    expect((await call("POST", "/ui/api/check", { kind: "subscription", name: "missing" })).status).toBe(404);
+    expect((await call("POST", "/ui/api/check", { kind: "rules", name: "missing" })).status).toBe(404);
+    expect((await call("POST", "/ui/api/check", { kind: "other", name: "phone" })).status).toBe(400);
+    expect((await call("POST", "/ui/api/check", { kind: "rules", name: "default" }, {})).status).toBe(403);
+    expect((await call("POST", "/ui/api/check", { kind: "rules", name: "default" }, { "x-portal": "1" }, { ...env, VERIFY: undefined })).status).toBe(503);
+    expect(await (await call("GET", "/ui/api/check")).json()).toEqual({
+      runs: [{ id: 2, status: "completed", conclusion: "success", event: "workflow_dispatch", created_at: "t2", updated_at: "t2", html_url: "https://github.com/run/2", display_title: "Check subscription: phone" }],
+    });
+
+    // Deleting the subscription removes its keys from SUBS KV.
+    expect((await call("DELETE", "/ui/api/subscriptions/phone")).status).toBe(200);
+    expect([...kvData.keys()]).toEqual([]);
   });
 
   it("adds nodes from the form, edits them keeping hidden credentials, imports clash YAML", async () => {

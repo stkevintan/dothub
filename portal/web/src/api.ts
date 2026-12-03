@@ -109,6 +109,7 @@ export interface Run {
   status: string;
   conclusion: string | null;
   event: string;
+  display_title?: string;
   created_at: string;
   updated_at: string;
   html_url: string;
@@ -117,6 +118,12 @@ export interface Run {
 export const publishApi = {
   runs: () => get<{ runs: Run[] }>("/publish"),
   start: () => send<{ ok: true }>("POST", "/publish"),
+};
+
+export const checkApi = {
+  runs: () => get<{ runs: Run[] }>("/check"),
+  start: (kind: "subscription" | "rules", name: string) =>
+    send<{ ok: true; kind: string; name: string }>("POST", "/check", { kind, name }),
 };
 
 export interface SubSelection {

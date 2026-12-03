@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "preact/hooks";
-import { subsApi, type SubSelection, type SubscriptionView } from "./api.js";
+import { checkApi, subsApi, type Run, type SubSelection, type SubscriptionView } from "./api.js";
 import { PublishStatus } from "./secrets.js";
 
 /** Same rule as the server: names and include add up, exclude removes; nothing = all. */
@@ -53,7 +53,7 @@ function Editor({
       const empty = !sel.names && !sel.include && !sel.exclude;
       if (existing) await subsApi.update(existing.name, ruleSet, empty ? undefined : sel, existing.version);
       else await subsApi.create(name.trim().toLowerCase(), ruleSet, empty ? undefined : sel);
-      done(`${existing ? "Updated" : "Created"} ${existing?.name ?? name}; publishing`);
+      done(`${existing ? "Updated" : "Created"} ${existing?.name ?? name} (live)`);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -123,10 +123,39 @@ export function Subscriptions() {
   const [bump, setBump] = useState(0);
   const [note, setNote] = useState<string>();
   const [error, setError] = useState<string>();
+  const [checkRuns, setCheckRuns] = useState<Run[]>([]);
+  const [checkRequestedAt, setCheckRequestedAt] = useState<Record<string, number>>({});
+  const [checkPoll, setCheckPoll] = useState(0);
+
   const load = () => subsApi.list().then(setData, (e) => setError((e as Error).message));
   useEffect(() => {
     load();
   }, []);
+
+  useEffect(() => {
+    let stop = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const poll = async () => {
+      try {
+        const r = await checkApi.runs();
+        if (stop) return;
+        setCheckRuns(r.runs);
+        const now = Date.now();
+        const pendingReq = Object.values(checkRequestedAt).some((t) => now - t < 30_000);
+        if (r.runs.some((x) => x.status !== "completed") || pendingReq) {
+          timer = setTimeout(poll, 5000);
+        }
+      } catch {
+        // verify workflow may not be configured in all environments
+      }
+    };
+    timer = setTimeout(poll, checkPoll ? 2500 : 0);
+    return () => {
+      stop = true;
+      clearTimeout(timer);
+    };
+  }, [checkPoll]);
+
   const changed = (msg: string) => {
     setEditing(undefined);
     setNote(msg);
@@ -139,6 +168,29 @@ export function Subscriptions() {
       () => changed(msg),
       (e) => setError((e as Error).message),
     );
+  const runCheck = (name: string) =>
+    checkApi.start("subscription", name).then(
+      () => {
+        setCheckRequestedAt((m) => ({ ...m, [name]: Date.now() }));
+        setCheckPoll((n) => n + 1);
+        setNote(`Started sing-box & mihomo check for "${name}"`);
+      },
+      (e) => setError((e as Error).message),
+    );
+
+  const latestCheck = (name: string): { label: string; cls: string; url?: string; busy: boolean } | undefined => {
+    const title = `Check subscription: ${name}`;
+    const run = checkRuns.find((r) => r.display_title === title);
+    const reqAt = checkRequestedAt[name] ?? 0;
+    const runAt = run ? new Date(run.created_at).getTime() : 0;
+    if (reqAt && (!run || runAt < reqAt - 5000)) {
+      return { label: "Checking…", cls: "check-pill busy", busy: true };
+    }
+    if (!run) return undefined;
+    if (run.status !== "completed") return { label: `Checking (${run.status})…`, cls: "check-pill busy", url: run.html_url, busy: true };
+    if (run.conclusion === "success") return { label: "Check ✓", cls: "check-pill ok", url: run.html_url, busy: false };
+    return { label: `Check ${run.conclusion ?? "failed"}`, cls: "check-pill bad", url: run.html_url, busy: false };
+  };
 
   return (
     <div class="secrets">
@@ -159,37 +211,54 @@ export function Subscriptions() {
           <p class="hint">No subscriptions yet. Create one: pick a rule set and nodes, and it gets its own link.</p>
         ) : (
           <ul class="rows">
-            {data.subscriptions.map((s) => (
-              <li key={s.name} class={s.error ? "row missing sub" : "row sub"}>
-                <div class="grow">
-                  <strong>{s.name}</strong>
-                  <div class="hint">
-                    {s.error ??
-                      `rules: ${s.rules} · ${s.matched.length} node(s): ${s.matched.join(", ") || "none"}${s.unknown.length ? ` · missing: ${s.unknown.join(", ")}` : ""}`}
-                  </div>
-                  {s.links ? (
-                    <div class="link-buttons">
-                      <button class="small" onClick={() => copy(s.links!.mihomo, `${s.name} (mihomo/Clash)`)}>Copy Clash link</button>
-                      <button class="small" onClick={() => copy(s.links!.singbox, `${s.name} (sing-box)`)}>Copy sing-box link</button>
+            {data.subscriptions.map((s) => {
+              const chk = latestCheck(s.name);
+              return (
+                <li key={s.name} class={s.error ? "row missing sub" : "row sub"}>
+                  <div class="grow">
+                    <strong>{s.name}</strong>
+                    {chk && (
+                      <span class={chk.cls}>
+                        {chk.url ? (
+                          <a href={chk.url} target="_blank" rel="noopener noreferrer">
+                            {chk.label}
+                          </a>
+                        ) : (
+                          chk.label
+                        )}
+                      </span>
+                    )}
+                    <div class="hint">
+                      {s.error ??
+                        `rules: ${s.rules} · ${s.matched.length} node(s): ${s.matched.join(", ") || "none"}${s.unknown.length ? ` · missing: ${s.unknown.join(", ")}` : ""}`}
                     </div>
-                  ) : (
-                    <div class="hint">No token: open Edit and Save to create one.</div>
-                  )}
-                </div>
-                <div class="sub-actions">
-                  <button class="small" onClick={() => setEditing(s)}>Edit</button>
-                  <button
-                    class="small"
-                    onClick={() => confirm(`New link for "${s.name}"? The current link stops working after the next publish.`) && act(() => subsApi.regenerate(s.name), `New token for ${s.name}; publishing`)}
-                  >
-                    New link
-                  </button>
-                  <button class="small danger" onClick={() => confirm(`Delete subscription "${s.name}"? Its link stops working.`) && act(() => subsApi.remove(s.name), `Deleted ${s.name}`)}>
-                    Delete
-                  </button>
-                </div>
-              </li>
-            ))}
+                    {s.links ? (
+                      <div class="link-buttons">
+                        <button class="small" onClick={() => copy(s.links!.mihomo, `${s.name} (mihomo/Clash)`)}>Copy Clash link</button>
+                        <button class="small" onClick={() => copy(s.links!.singbox, `${s.name} (sing-box)`)}>Copy sing-box link</button>
+                      </div>
+                    ) : (
+                      <div class="hint">No token: open Edit and Save to create one.</div>
+                    )}
+                  </div>
+                  <div class="sub-actions">
+                    <button class="small" disabled={chk?.busy} onClick={() => runCheck(s.name)} title="Verify with real sing-box and mihomo">
+                      {chk?.busy ? "Checking…" : "Check"}
+                    </button>
+                    <button class="small" onClick={() => setEditing(s)}>Edit</button>
+                    <button
+                      class="small"
+                      onClick={() => confirm(`New link for "${s.name}"? The current link stops working immediately.`) && act(() => subsApi.regenerate(s.name), `New token for ${s.name} (live)`)}
+                    >
+                      New link
+                    </button>
+                    <button class="small danger" onClick={() => confirm(`Delete subscription "${s.name}"? Its link stops working.`) && act(() => subsApi.remove(s.name), `Deleted ${s.name}`)}>
+                      Delete
+                    </button>
+                  </div>
+                </li>
+              );
+            })}
           </ul>
         )}
       </section>

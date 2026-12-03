@@ -20,6 +20,11 @@ database_name = "cfg-portal"
 database_id = "64f1c568-d255-4d5e-b132-4608c1180fe5"
 migrations_dir = "migrations"
 
+# Live rendered subscriptions (written directly on save; sub-worker reads from the same namespace).
+[[kv_namespaces]]
+binding = "SUBS"
+id = "ebca8d3253f645dabfa988c3f620b9d2"
+
 [vars]
 # Cloudflare Zero Trust team domain and the Access application's AUD tag.
 # Empty values keep the portal closed (403).
@@ -38,8 +43,10 @@ BW_DEVICE_ID = "33cfa640-bc3c-4420-9076-c699ea888bf0"
 SECRET_REFS = '{"space":"proxy","prefixes":["rules/","config/"],"always":["portal-github-token"]}'
 SUB_BASE_URL = "https://sub.divcat.net"
 NODE_PREFIX = "node-"
-# Changes made in the Secrets page start this workflow (render, check with real clients, publish).
+# Optional full CI publish workflow (triggered manually via Publish now).
 PUBLISH = '{"repo":"stkevintan/sub-worker","workflow":"deploy.yml","ref":"main"}'
+# On-demand real client (sing-box / mihomo) check for a single subscription or routing profile.
+VERIFY = '{"repo":"stkevintan/sub-worker","workflow":"verify-profile.yml","ref":"main"}'
 
 # Secrets set by CI: GITHUB_TOKEN (bot-vault item "portal-github-token");
 # BW_EMAIL, BW_LOGIN_HASH, BW_USER_KEY (scripts/portal-bootstrap.ts).

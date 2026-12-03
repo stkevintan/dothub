@@ -45,7 +45,7 @@ export function SaveSheet({
             {busy ? "Saving…" : `Save as version ${file.version + 1}`}
           </button>
         </div>
-        <p class="hint">Checked now; published after CI checks it with real sing-box and mihomo.</p>
+        <p class="hint">Syntax checked on save; proxy subscriptions update immediately. Use Check to verify with real sing-box and mihomo.</p>
       </div>
     </div>
   );

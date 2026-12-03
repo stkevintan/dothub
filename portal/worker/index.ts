@@ -10,7 +10,8 @@
 import { AccessError, verifyAccess, type FetchCerts, type Identity } from "./access.js";
 import { GitHub, HttpError, editable, type Fetch } from "./github.js";
 import { BitwardenError } from "@webfuse/bitwarden-sdk";
-import { publish, secretsApi, vaultFrom, type SecretsEnv } from "./secrets.js";
+import { syncSubscriptionsToKv } from "./kv-publish.js";
+import { secretsApi, vaultFrom, type SecretsEnv } from "./secrets.js";
 import { subscriptionsApi } from "./subscriptions.js";
 import { ConflictError, FileStore } from "./store.js";
 import { tar } from "./tar.js";
@@ -75,7 +76,7 @@ function spaces(env: Env): Space[] {
 
 const MAX_FILE = 256 * 1024;
 
-async function api(req: Request, url: URL, env: Env, deps: Deps, who: Identity, gh: GitHub | undefined): Promise<Response> {
+async function api(req: Request, url: URL, env: Env, deps: Deps, who: Identity): Promise<Response> {
   const route = url.pathname.slice("/ui/api".length);
   const list = spaces(env);
   if (route === "/me") return json({ email: who.email });
@@ -86,6 +87,8 @@ async function api(req: Request, url: URL, env: Env, deps: Deps, who: Identity, 
   const store = new FileStore(env.DB);
   const path = url.searchParams.get("path") ?? "";
   const checkPath = () => editable({ repo: space.name, paths: space.paths }, path);
+  const syncAfterSave = async () =>
+    space.publish ? (await syncSubscriptionsToKv(env, store, vaultFrom(env, deps.fetch))).status : "off";
 
   if (route === "/files" && req.method === "GET") return json({ files: await store.list(space.name) });
 
@@ -107,10 +110,10 @@ async function api(req: Request, url: URL, env: Env, deps: Deps, who: Identity, 
     try {
       if (req.method === "PUT") {
         const version = await store.put(space.name, path, body!.content as string, base, who.email);
-        return json({ ok: true, version, publish: space.publish ? await publish(env, gh) : "off" });
+        return json({ ok: true, version, publish: await syncAfterSave() });
       }
       await store.delete(space.name, path, base, who.email);
-      return json({ ok: true, publish: space.publish ? await publish(env, gh) : "off" });
+      return json({ ok: true, publish: await syncAfterSave() });
     } catch (e) {
       if (e instanceof ConflictError) return json({ error: e.message, version: e.current }, 409);
       throw e;
@@ -144,7 +147,7 @@ async function api(req: Request, url: URL, env: Env, deps: Deps, who: Identity, 
     }
     try {
       const version = await store.rename(space.name, from, to, base, who.email);
-      return json({ ok: true, version, publish: space.publish ? await publish(env, gh) : "off" });
+      return json({ ok: true, version, publish: await syncAfterSave() });
     } catch (e) {
       if (e instanceof ConflictError) return json({ error: e.message, version: e.current }, 409);
       throw e;
@@ -213,16 +216,16 @@ export async function handle(req: Request, env: Env, deps: Deps = defaultDeps): 
         return json({ error: e instanceof BitwardenError ? e.message : "internal error" }, 502);
       }
     }
-    if (route === "/nodes" || route.startsWith("/nodes/") || route === "/publish" || route === "/secrets" || route.startsWith("/secrets/")) {
+    if (route === "/nodes" || route.startsWith("/nodes/") || route === "/publish" || route === "/check" || route === "/secrets" || route.startsWith("/secrets/")) {
       // Mutations need a header a cross-site form cannot send.
       if (req.method !== "GET" && req.headers.get("x-portal") !== "1") return json({ error: "missing X-Portal header" }, 403);
-      return secretsApi(req, route, env, deps.fetch, gh, list);
+      return secretsApi(req, route, env, deps.fetch, gh, list, new FileStore(env.DB));
     }
     if (req.method !== "GET" && req.headers.get("x-portal") !== "1") return json({ error: "missing X-Portal header" }, 403);
     const t1 = Date.now();
     let res: Response;
     try {
-      res = await api(req, url, env, deps, who, gh);
+      res = await api(req, url, env, deps, who);
     } catch (e) {
       res = e instanceof HttpError ? json({ error: e.message }, e.status) : json({ error: "internal error" }, 500);
     }

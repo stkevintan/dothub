@@ -1,0 +1,87 @@
+name: verify-profile
+run-name: "Check ${{ inputs.kind }}: ${{ inputs.name }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      kind:
+        description: "Profile kind (subscription or rules)"
+        required: true
+        type: choice
+        options:
+          - subscription
+          - rules
+      name:
+        description: "Profile name (e.g. default, phone)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      PROFILE_KIND: ${{ inputs.kind }}
+      PROFILE_NAME: ${{ inputs.name }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+
+      - name: Cache sing-box and mihomo binaries
+        uses: actions/cache@v4
+        with:
+          path: .cache/bin
+          key: verify-bins-${{ hashFiles('scripts/verify.sh') }}
+
+      - name: Pull proxy config from D1
+        run: npx tsx scripts/d1-config.ts pull --space proxy --dir "$RUNNER_TEMP/config"
+
+      - name: Fetch bot vault (for subscription check)
+        if: inputs.kind == 'subscription'
+        env:
+          BW_SERVER: ${{ vars.BW_SERVER }}
+          BW_EMAIL: ${{ secrets.BW_EMAIL }}
+          BW_PASSWORD: ${{ secrets.BW_PASSWORD }}
+        run: |
+          npm install -g @bitwarden/cli@2026.7.0 >/dev/null
+          bw config server "$BW_SERVER" >/dev/null
+          BW_SESSION="$(bw login "$BW_EMAIL" "$BW_PASSWORD" --raw)"
+          echo "::add-mask::$BW_SESSION"
+          export BW_SESSION
+          bw sync >/dev/null
+          umask 077
+          bw list items > "$RUNNER_TEMP/vault.json"
+          bw logout >/dev/null
+
+      - name: Render and verify profile with sing-box and mihomo
+        run: |
+          if ! [[ "$PROFILE_NAME" =~ ^[A-Za-z0-9._-]+$ ]]; then
+            echo "::error::invalid profile name: $PROFILE_NAME"
+            exit 1
+          fi
+          umask 077
+          mkdir -p out
+          export CONFIG_ROOT="$RUNNER_TEMP/config"
+          export SUB_BASE_URL="https://sub.divcat.net"
+          if [ "$PROFILE_KIND" = "rules" ]; then
+            npx tsx src/cli.ts check --rules "$PROFILE_NAME" --out out
+          else
+            npx tsx src/cli.ts render-all --only "$PROFILE_NAME" --out out < "$RUNNER_TEMP/vault.json"
+            if [ ! -d "out/$PROFILE_NAME" ]; then
+              echo "::error::subscription $PROFILE_NAME failed to render (see above)"
+              exit 1
+            fi
+          fi
+          scripts/verify.sh "out/$PROFILE_NAME"
+
+      - name: Remove secrets
+        if: always()
+        run: rm -rf out "$RUNNER_TEMP/vault.json"
