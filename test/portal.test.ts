@@ -304,6 +304,15 @@ describe("portal worker", () => {
     });
     expect(baseRename.status).toBe(422);
 
+    // Renaming a non-routing file into rules/*.yaml is refused (422) so broken profiles cannot poison future saves.
+    expect((await put(e, "base/note.yaml", "foo: bar\n", 0)).status).toBe(200);
+    const badRuleRename = await call("/ui/api/files/rename?space=proxy", {
+      env: e,
+      method: "POST",
+      body: { from: "base/note.yaml", to: "rules/broken.yaml", baseVersion: 1 },
+    });
+    expect(badRuleRename.status).toBe(422);
+
     // Renaming onto an existing file is refused (409).
     const exists = await call("/ui/api/files/rename?space=proxy", {
       env: e,

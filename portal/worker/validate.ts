@@ -180,4 +180,8 @@ export function validateRename(
       }
     }
   }
+  // A file moved into rules/ becomes a routing profile: it must render, or every later base/rule-set save fails.
+  if (to.startsWith("rules/") && to.endsWith(".yaml")) {
+    validateSpace(kind, files, to, referencedRules);
+  }
 }
