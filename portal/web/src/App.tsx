@@ -1,6 +1,7 @@
 import {
   CheckCircle2,
   FileCode2,
+  FolderPlus,
   History,
   Link2,
   Moon,
@@ -39,7 +40,27 @@ import { Badge } from "./components/ui/badge.js";
 import { Button } from "./components/ui/button.js";
 import { FileTree } from "./components/ui/file-tree.js";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "./components/ui/tooltip.js";
-import { buildGenericTreeNodes, buildProxyTreeNodes, type ExplorerTreeNode } from "./explorer.js";
+import {
+  buildGenericTreeNodes,
+  buildProxyTreeNodes,
+  canMoveFileToDir,
+  validateFolderName,
+  type ExplorerTreeNode,
+} from "./explorer.js";
+
+const VIRTUAL_FOLDERS_KEY = "portal.virtualFolders.v1";
+const NO_DIRS: string[] = [];
+
+function readVirtualFolders(): Record<string, string[]> {
+  try {
+    const raw = localStorage.getItem(VIRTUAL_FOLDERS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
 
 type Section = "proxy" | "nodes" | "subs" | "dotfiles" | string;
 
@@ -84,11 +105,109 @@ export function App() {
   const [newFileOpen, setNewFileOpen] = useState(false);
   const [newFilePreset, setNewFilePreset] = useState<FilePresetId | undefined>(undefined);
   const [newFileDir, setNewFileDir] = useState("");
+  const [virtualFolders, setVirtualFolders] = useState<Record<string, string[]>>(readVirtualFolders);
+  const [creatingFolder, setCreatingFolder] = useState<{
+    parentKey: string;
+    parentDir: string;
+    proxySection?: "routing" | "ruleSets" | "templates";
+  }>();
 
   function openNewFile(preset?: FilePresetId, dir = "") {
     setNewFilePreset(preset);
     setNewFileDir(dir);
     setNewFileOpen(true);
+  }
+
+  function updateSpaceVirtualFolders(spaceName: string, updater: (prev: string[]) => string[]) {
+    setVirtualFolders((prev) => {
+      const nextList = [...new Set(updater(prev[spaceName] ?? []))].sort();
+      const next = { ...prev, [spaceName]: nextList };
+      try {
+        localStorage.setItem(VIRTUAL_FOLDERS_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore storage quota / private-mode errors
+      }
+      return next;
+    });
+  }
+
+  function startNewFolder(parentKey: string, parentDir: string, proxySection?: "routing" | "ruleSets" | "templates") {
+    setRenamingPath(undefined);
+    setError(undefined);
+    if (parentKey !== "__root__") {
+      setExpandedKeys((prev) => ({ ...prev, [parentKey]: true }));
+    }
+    setCreatingFolder({ parentKey, parentDir, proxySection });
+  }
+
+  function commitNewFolder(rawName: string) {
+    const ctx = creatingFolder;
+    setCreatingFolder(undefined);
+    if (!ctx) return;
+    const clean = rawName.trim().replace(/^\/+|\/+$/g, "");
+    if (!clean) return;
+    const fullDir = `${ctx.parentDir}${clean}`;
+    const rel =
+      ctx.proxySection === "routing"
+        ? fullDir.replace(/^rules\//, "")
+        : ctx.proxySection === "ruleSets"
+          ? fullDir.replace(/^rule-sets\//, "")
+          : fullDir;
+    const err = validateFolderName(rel, ctx.proxySection);
+    if (err) {
+      setError(err);
+      toast.error(err);
+      return;
+    }
+    updateSpaceVirtualFolders(section, (prev) => [...prev, fullDir]);
+    const keyPrefix =
+      section === "proxy"
+        ? ctx.proxySection === "routing"
+          ? "sec:routing:"
+          : ctx.proxySection === "ruleSets"
+            ? "sec:ruleSets:"
+            : "sec:templates:"
+        : "";
+    setExpandedKeys((prev) => ({ ...prev, [`${keyPrefix}dir:${rel}`]: true }));
+    toast.success(`Created folder ${fullDir}/`);
+  }
+
+  function removeVirtualFolder(dir: string) {
+    const clean = dir.replace(/^\/+|\/+$/g, "");
+    updateSpaceVirtualFolders(section, (prev) => prev.filter((d) => d !== clean && !d.startsWith(`${clean}/`)));
+  }
+
+  async function moveFileToDir(fromPath: string, targetDir: string) {
+    if (!canMoveFileToDir(section, fromPath, targetDir)) return;
+    const f = byPath.get(fromPath);
+    if (!f) return;
+    const slash = fromPath.lastIndexOf("/");
+    const baseName = slash >= 0 ? fromPath.slice(slash + 1) : fromPath;
+    const oldDir = slash >= 0 ? fromPath.slice(0, slash) : "";
+    const to = `${targetDir}${baseName}`;
+    if (to === fromPath) return;
+    if (byPath.has(to)) {
+      const msg = `${to} already exists.`;
+      setError(msg);
+      toast.error(msg);
+      return;
+    }
+    setRenameBusy(true);
+    setError(undefined);
+    try {
+      await api.rename(section, fromPath, to, f.version);
+      if (oldDir && oldDir !== "rules" && oldDir !== "rule-sets") {
+        updateSpaceVirtualFolders(section, (prev) => [...prev, oldDir]);
+      }
+      await loadSpaceFiles(section, selected === fromPath ? to : selected, { moveDraft: { from: fromPath, to } });
+      toast.success(`Moved ${fromPath} → ${to}`);
+    } catch (e) {
+      const msg = (e as Error).message;
+      setError(msg);
+      toast.error(msg);
+    } finally {
+      setRenameBusy(false);
+    }
   }
 
   const [renamingPath, setRenamingPath] = useState<string>();
@@ -129,13 +248,24 @@ export function App() {
     });
   }
 
+  const spaceVirtualFolders = virtualFolders[section] ?? NO_DIRS;
   const treeNodes = useMemo<ExplorerTreeNode[]>(() => {
-    if (section === "proxy") return buildProxyTreeNodes(files);
-    return buildGenericTreeNodes(byPath);
-  }, [section, files, byPath]);
+    if (section === "proxy") return buildProxyTreeNodes(files, spaceVirtualFolders);
+    return buildGenericTreeNodes(byPath, spaceVirtualFolders);
+  }, [section, files, byPath, spaceVirtualFolders]);
 
   useEffect(() => {
-    setExpandedKeys((prev) => ({ ...collectExpandKeys(treeNodes), ...prev }));
+    setExpandedKeys((prev) => {
+      const defaults = collectExpandKeys(treeNodes);
+      let changed = false;
+      for (const k of Object.keys(defaults)) {
+        if (!(k in prev)) {
+          changed = true;
+          break;
+        }
+      }
+      return changed ? { ...defaults, ...prev } : prev;
+    });
   }, [treeNodes]);
 
   function pollChecks(delay = 0) {
@@ -228,6 +358,7 @@ export function App() {
     if (hasUnsaved && !confirm("Discard unsaved changes?")) return;
     if (section === "dotfiles") setDotfilesDirty(false);
     setRenamingPath(undefined);
+    setCreatingFolder(undefined);
     setError(undefined);
     setSection(next);
   }
@@ -387,15 +518,28 @@ export function App() {
                   <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
                     {section === "proxy" ? "Proxy Explorer" : `${section} Explorer`}
                   </span>
-                  <Button
-                    variant="ghost"
-                    size="icon-xs"
-                    title="New file"
-                    aria-label="New file"
-                    onClick={() => openNewFile(section === "proxy" ? undefined : "custom", "")}
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                  </Button>
+                  <div className="flex items-center gap-0.5">
+                    {section !== "proxy" && (
+                      <Button
+                        variant="ghost"
+                        size="icon-xs"
+                        title="New folder"
+                        aria-label="New folder"
+                        onClick={() => startNewFolder("__root__", "")}
+                      >
+                        <FolderPlus className="h-3.5 w-3.5" />
+                      </Button>
+                    )}
+                    <Button
+                      variant="ghost"
+                      size="icon-xs"
+                      title="New file"
+                      aria-label="New file"
+                      onClick={() => openNewFile(section === "proxy" ? undefined : "custom", "")}
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                    </Button>
+                  </div>
                 </div>
 
                 <FileTree
@@ -404,6 +548,28 @@ export function App() {
                   expandedKeys={expandedKeys}
                   onToggleExpand={(key) => setExpandedKeys((prev) => ({ ...prev, [key]: !prev[key] }))}
                   filterPlaceholder="Filter files…"
+                  creatingFolderUnder={creatingFolder?.parentKey}
+                  newFolderPlaceholder={
+                    creatingFolder?.proxySection === "routing"
+                      ? "e.g. work"
+                      : creatingFolder?.proxySection === "ruleSets"
+                        ? "e.g. cn"
+                        : "folder-name"
+                  }
+                  onCommitNewFolder={(_parentKey, name) => commitNewFolder(name)}
+                  onCancelNewFolder={() => setCreatingFolder(undefined)}
+                  canDrag={(node) => node.data.kind === "file" && renamingPath !== node.key && !renameBusy}
+                  canDrop={(sourceKey, target) => {
+                    if (target.data.kind === "section" || target.data.kind === "folder") {
+                      return canMoveFileToDir(section, sourceKey, target.data.dir);
+                    }
+                    return false;
+                  }}
+                  onDropNode={(sourceKey, target) => {
+                    if (target.data.kind === "section" || target.data.kind === "folder") {
+                      moveFileToDir(sourceKey, target.data.dir);
+                    }
+                  }}
                   onSelect={(node) => {
                     if (node.data.kind === "file") openFile(node.data.file.path);
                   }}
@@ -413,17 +579,26 @@ export function App() {
                         <div className="flex min-w-0 flex-1 items-center justify-between gap-1">
                           <span className="truncate">{node.label}</span>
                           {section === "proxy" && node.data.section === "routing" && (
-                            <Button
-                              variant="ghost"
-                              size="xs"
-                              className="h-5 px-1 text-[10px]"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                openNewFile("routing", "rules/");
-                              }}
-                            >
-                              + Route
-                            </Button>
+                            <div className="flex items-center gap-0.5" onClick={(e) => e.stopPropagation()}>
+                              <Button
+                                variant="ghost"
+                                size="xs"
+                                className="h-5 px-1 text-[10px]"
+                                onClick={() => openNewFile("routing", "rules/")}
+                              >
+                                + Route
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="icon-xs"
+                                className="h-5 w-5"
+                                title="New folder in ROUTING"
+                                aria-label="New folder in ROUTING"
+                                onClick={() => startNewFolder("sec:routing", "rules/", "routing")}
+                              >
+                                <FolderPlus className="h-3 w-3" />
+                              </Button>
+                            </div>
                           )}
                           {section === "proxy" && node.data.section === "ruleSets" && (
                             <div className="flex items-center gap-0.5" onClick={(e) => e.stopPropagation()}>
@@ -445,22 +620,41 @@ export function App() {
                               >
                                 +R
                               </Button>
+                              <Button
+                                variant="ghost"
+                                size="icon-xs"
+                                className="h-5 w-5"
+                                title="New folder in RULE SETS"
+                                aria-label="New folder in RULE SETS"
+                                onClick={() => startNewFolder("sec:ruleSets", "rule-sets/", "ruleSets")}
+                              >
+                                <FolderPlus className="h-3 w-3" />
+                              </Button>
                             </div>
                           )}
                           {section === "proxy" && node.data.section === "templates" && (
-                            <Button
-                              variant="ghost"
-                              size="icon-xs"
-                              className="h-5 w-5"
-                              title="New template or folder"
-                              aria-label="New template or folder"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                openNewFile("custom", "");
-                              }}
-                            >
-                              <Plus className="h-3 w-3" />
-                            </Button>
+                            <div className="flex items-center gap-0.5" onClick={(e) => e.stopPropagation()}>
+                              <Button
+                                variant="ghost"
+                                size="icon-xs"
+                                className="h-5 w-5"
+                                title="New template file"
+                                aria-label="New template file"
+                                onClick={() => openNewFile("custom", "")}
+                              >
+                                <Plus className="h-3 w-3" />
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="icon-xs"
+                                className="h-5 w-5"
+                                title="New folder in TEMPLATES"
+                                aria-label="New folder in TEMPLATES"
+                                onClick={() => startNewFolder("sec:templates", "", "templates")}
+                              >
+                                <FolderPlus className="h-3 w-3" />
+                              </Button>
+                            </div>
                           )}
                         </div>
                       );
@@ -468,30 +662,80 @@ export function App() {
 
                     if (node.data.kind === "folder") {
                       const dir = node.data.dir;
-                      const preset: FilePresetId | undefined =
+                      const isRuleSetDir = section === "proxy" && dir.startsWith("rule-sets/");
+                      const isRoutingDir = section === "proxy" && dir.startsWith("rules/");
+                      const proxySection: "routing" | "ruleSets" | "templates" | undefined =
                         section !== "proxy"
-                          ? "custom"
-                          : dir.startsWith("rules/")
+                          ? undefined
+                          : isRoutingDir
                             ? "routing"
-                            : dir.startsWith("rule-sets/")
-                              ? undefined
-                              : "custom";
+                            : isRuleSetDir
+                              ? "ruleSets"
+                              : "templates";
+                      const isEmpty = !node.children || node.children.length === 0;
                       return (
                         <div className="flex min-w-0 flex-1 items-center justify-between gap-1">
                           <span className="truncate text-xs">{node.label}</span>
-                          <Button
-                            variant="ghost"
-                            size="icon-xs"
-                            className="h-5 w-5 opacity-0 transition-opacity group-hover:opacity-100"
-                            title={`New file in ${dir}`}
-                            aria-label={`New file in ${dir}`}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              openNewFile(preset, dir);
-                            }}
+                          <div
+                            className="flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100"
+                            onClick={(e) => e.stopPropagation()}
                           >
-                            <Plus className="h-3 w-3" />
-                          </Button>
+                            {isRuleSetDir ? (
+                              <>
+                                <Button
+                                  variant="ghost"
+                                  size="xs"
+                                  className="h-5 px-1 text-[10px]"
+                                  title={`New local rule set in ${dir}`}
+                                  onClick={() => openNewFile("rule-local", dir)}
+                                >
+                                  +L
+                                </Button>
+                                <Button
+                                  variant="ghost"
+                                  size="xs"
+                                  className="h-5 px-1 text-[10px]"
+                                  title={`New remote rule set in ${dir}`}
+                                  onClick={() => openNewFile("rule-remote", dir)}
+                                >
+                                  +R
+                                </Button>
+                              </>
+                            ) : (
+                              <Button
+                                variant="ghost"
+                                size="icon-xs"
+                                className="h-5 w-5"
+                                title={`New file in ${dir}`}
+                                aria-label={`New file in ${dir}`}
+                                onClick={() => openNewFile(isRoutingDir ? "routing" : "custom", dir)}
+                              >
+                                <Plus className="h-3 w-3" />
+                              </Button>
+                            )}
+                            <Button
+                              variant="ghost"
+                              size="icon-xs"
+                              className="h-5 w-5"
+                              title={`New subfolder in ${dir}`}
+                              aria-label={`New subfolder in ${dir}`}
+                              onClick={() => startNewFolder(node.key, dir, proxySection)}
+                            >
+                              <FolderPlus className="h-3 w-3" />
+                            </Button>
+                            {isEmpty && (
+                              <Button
+                                variant="ghost"
+                                size="icon-xs"
+                                className="h-5 w-5 text-destructive hover:text-destructive"
+                                title={`Remove empty folder ${dir}`}
+                                aria-label={`Remove empty folder ${dir}`}
+                                onClick={() => removeVirtualFolder(dir)}
+                              >
+                                <Trash2 className="h-3 w-3" />
+                              </Button>
+                            )}
+                          </div>
                         </div>
                       );
                     }

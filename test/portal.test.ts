@@ -639,6 +639,58 @@ describe("portal explorer grouping", async () => {
     expect(relNodes[0]!.children![0]!.key).toBe("common/.config/starship.toml");
   });
 
+  it("includes virtual empty folders in all proxy sections and validates folder creation / drag-drop moves", async () => {
+    const { buildProxyTreeNodes, validateFolderName, canMoveFileToDir } = await import("../portal/web/src/explorer.js");
+    const file = (path: string, content = "") => ({
+      path,
+      content,
+      version: 1,
+      updated_at: "2026-01-01T00:00:00Z",
+      updated_by: "a@b.com",
+    });
+
+    const nodes = buildProxyTreeNodes(
+      [file("rules/default.yaml"), file("rule-sets/gfw.yaml", "type: remote\n"), file("base/mihomo.yaml")],
+      ["rules/work", "rule-sets/cn/apps", "custom-tpl"],
+    );
+    expect(nodes[0]!.children!.map((c) => [c.label, c.data.kind])).toEqual([
+      ["work", "folder"],
+      ["default.yaml", "file"],
+    ]);
+    expect(nodes[0]!.children![0]!.children).toEqual([]);
+    expect(nodes[1]!.children!.map((c) => [c.label, c.data.kind])).toEqual([
+      ["cn", "folder"],
+      ["gfw.yaml", "file"],
+    ]);
+    expect(nodes[1]!.children![0]!.children!.map((c) => c.label)).toEqual(["apps"]);
+    expect(nodes[2]!.children!.map((c) => c.label)).toEqual(["base", "custom-tpl"]);
+
+    // Folder name validation
+    expect(validateFolderName("work", "routing")).toBeUndefined();
+    expect(validateFolderName("cn/apps", "ruleSets")).toBeUndefined();
+    expect(validateFolderName("Work", "routing")).toBeTruthy();
+    expect(validateFolderName("../evil", "templates")).toBeTruthy();
+    expect(validateFolderName("a/b/c/d/e/f", "ruleSets")).toBeTruthy();
+    expect(validateFolderName("Custom_Folder", "templates")).toBeUndefined();
+    for (const reserved of ["rules", "rule-sets", "lists", "subscriptions", "config"]) {
+      expect(validateFolderName(reserved, "templates")).toBeTruthy();
+      expect(validateFolderName(`${reserved}/sub`, "templates")).toBeTruthy();
+    }
+
+    // Drag-and-drop move guards
+    expect(canMoveFileToDir("proxy", "rule-sets/gfw.yaml", "rule-sets/cn/")).toBe(true);
+    expect(canMoveFileToDir("proxy", "rule-sets/cn/gfw.yaml", "rule-sets/")).toBe(true);
+    expect(canMoveFileToDir("proxy", "rule-sets/gfw.yaml", "rule-sets/")).toBe(false); // no-op
+    expect(canMoveFileToDir("proxy", "rule-sets/gfw.yaml", "rules/work/")).toBe(false); // cross-section
+    expect(canMoveFileToDir("proxy", "lists/legacy.yaml", "")).toBe(false); // legacy list cannot drop to TEMPLATES
+    expect(canMoveFileToDir("proxy", "rules/default.yaml", "rules/work/")).toBe(true);
+    expect(canMoveFileToDir("proxy", "base/mihomo.yaml", "custom-tpl/")).toBe(true);
+    expect(canMoveFileToDir("proxy", "base/mihomo.yaml", "rules/")).toBe(false);
+    expect(canMoveFileToDir("proxy", "base/mihomo.yaml", "subscriptions/")).toBe(false);
+    expect(canMoveFileToDir("proxy", "base/mihomo.yaml", "lists/")).toBe(false);
+    expect(canMoveFileToDir("proxy", "base/mihomo.yaml", "config/")).toBe(false);
+  });
+
   it("supports nested subfolders in rule-sets/ paths and rejects traversal", async () => {
     const { parseRuleSetPath, collectRuleSets, parseRuleSetFile } = await import("../src/lists.js");
     const { subscriptionSchema } = await import("../src/subscriptions.js");
