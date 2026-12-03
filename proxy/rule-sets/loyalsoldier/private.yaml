@@ -1,0 +1,4 @@
+type: remote
+behavior: domain
+mihomo: https://cdn.jsdelivr.net/gh/Loyalsoldier/clash-rules@release/private.txt
+
