@@ -1,0 +1,3 @@
+type: remote
+behavior: domain
+mihomo: https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/google.txt

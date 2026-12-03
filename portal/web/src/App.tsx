@@ -220,8 +220,10 @@ export function App() {
   }
 
   const [renamingPath, setRenamingPath] = useState<string>();
+  const [renamingFolder, setRenamingFolder] = useState<string>();
   const [renameBusy, setRenameBusy] = useState(false);
   const [deletingPath, setDeletingPath] = useState<string>();
+  const [deletingFolder, setDeletingFolder] = useState<{ dir: string; fileCount: number }>();
 
   const [checkRuns, setCheckRuns] = useState<Run[]>([]);
   const [checkRequestedAt, setCheckRequestedAt] = useState<Record<string, number>>({});
@@ -465,6 +467,7 @@ export function App() {
     if (hasUnsaved && !confirm("Discard unsaved changes?")) return;
     if (section === "dotfiles") setDotfilesDirty(false);
     setRenamingPath(undefined);
+    setRenamingFolder(undefined);
     setCreatingFolder(undefined);
     setError(undefined);
     setSection(next);
@@ -513,6 +516,87 @@ export function App() {
       toast.info(`Deleted ${target}`);
     } catch (e) {
       setError((e as Error).message);
+    }
+  }
+
+  async function submitFolderRename(fromDir: string, newLabel: string, proxySection?: "routing" | "ruleSets" | "templates") {
+    const cleanName = newLabel.trim().replace(/^\/+|\/+$/g, "");
+    setRenamingFolder(undefined);
+    if (!cleanName) return;
+    const fromClean = fromDir.replace(/^\/+|\/+$/g, "");
+    const slash = fromClean.lastIndexOf("/");
+    const parentClean = slash >= 0 ? fromClean.slice(0, slash) : "";
+    const toClean = parentClean ? `${parentClean}/${cleanName}` : cleanName;
+    if (toClean === fromClean) return;
+    const rel =
+      proxySection === "routing"
+        ? toClean.replace(/^rules\//, "")
+        : proxySection === "ruleSets"
+          ? toClean.replace(/^rule-sets\//, "")
+          : toClean;
+    const err = validateFolderName(rel, proxySection);
+    if (err) {
+      setError(err);
+      toast.error(err);
+      return;
+    }
+    const toDir = `${toClean}/`;
+    const affected = files.filter((f) => f.path.startsWith(fromDir));
+    setRenameBusy(true);
+    setError(undefined);
+    try {
+      if (affected.length > 0) {
+        await api.renameFolder(section, fromDir, toDir);
+      }
+      updateSpaceVirtualFolders(section, (prev) =>
+        prev.map((d) => (d === fromClean ? toClean : d.startsWith(`${fromClean}/`) ? `${toClean}/${d.slice(fromClean.length + 1)}` : d)),
+      );
+      setDrafts((prev) => {
+        const next: Record<string, string> = {};
+        for (const [k, v] of Object.entries(prev)) {
+          next[k.startsWith(fromDir) ? `${toDir}${k.slice(fromDir.length)}` : k] = v;
+        }
+        return next;
+      });
+      const nextSel = selected?.startsWith(fromDir) ? `${toDir}${selected.slice(fromDir.length)}` : selected;
+      if (affected.length > 0) {
+        await loadSpaceFiles(section, nextSel);
+      }
+      toast.success(`Renamed folder ${fromDir} → ${toDir}`);
+    } catch (e) {
+      const msg = (e as Error).message;
+      setError(msg);
+      toast.error(msg);
+    } finally {
+      setRenameBusy(false);
+    }
+  }
+
+  async function confirmDeleteFolder() {
+    if (!deletingFolder) return;
+    const target = deletingFolder;
+    setDeletingFolder(undefined);
+    setError(undefined);
+    try {
+      if (target.fileCount > 0) {
+        await api.deleteFolder(section, target.dir);
+      }
+      removeVirtualFolder(target.dir);
+      setDrafts((prev) => {
+        const next: Record<string, string> = {};
+        for (const [k, v] of Object.entries(prev)) {
+          if (!k.startsWith(target.dir)) next[k] = v;
+        }
+        return next;
+      });
+      if (target.fileCount > 0) {
+        await loadSpaceFiles(section);
+      }
+      toast.info(`Deleted folder ${target.dir}`);
+    } catch (e) {
+      const msg = (e as Error).message;
+      setError(msg);
+      toast.error(msg);
     }
   }
 
@@ -779,7 +863,17 @@ export function App() {
                             : isRuleSetDir
                               ? "ruleSets"
                               : "templates";
-                      const isEmpty = !node.children || node.children.length === 0;
+                      const fileCount = files.filter((f) => f.path.startsWith(dir)).length;
+                      if (renamingFolder === dir) {
+                        return (
+                          <InlineRenameInput
+                            initial={node.label}
+                            busy={renameBusy}
+                            onCommit={(val) => void submitFolderRename(dir, val, proxySection)}
+                            onCancel={() => setRenamingFolder(undefined)}
+                          />
+                        );
+                      }
                       return (
                         <div className="flex h-5 min-w-0 flex-1 items-center justify-between gap-1">
                           <span className="truncate text-xs">{node.label}</span>
@@ -830,18 +924,36 @@ export function App() {
                             >
                               <FolderPlus className="h-3 w-3" />
                             </Button>
-                            {isEmpty && (
-                              <Button
-                                variant="ghost"
-                                size="icon-xs"
-                                className="h-5 w-5 text-destructive hover:text-destructive"
-                                title={`Remove empty folder ${dir}`}
-                                aria-label={`Remove empty folder ${dir}`}
-                                onClick={() => removeVirtualFolder(dir)}
-                              >
-                                <Trash2 className="h-3 w-3" />
-                              </Button>
-                            )}
+                            <Button
+                              variant="ghost"
+                              size="icon-xs"
+                              className="h-5 w-5"
+                              title={`Rename folder ${dir}`}
+                              aria-label={`Rename folder ${dir}`}
+                              onClick={() => {
+                                setRenamingPath(undefined);
+                                setRenamingFolder(dir);
+                              }}
+                            >
+                              <Pencil className="h-3 w-3" />
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="icon-xs"
+                              className="h-5 w-5 text-destructive hover:text-destructive"
+                              title={`Delete folder ${dir}`}
+                              aria-label={`Delete folder ${dir}`}
+                              onClick={() => {
+                                if (fileCount === 0) {
+                                  removeVirtualFolder(dir);
+                                  toast.info(`Removed empty folder ${dir}`);
+                                } else {
+                                  setDeletingFolder({ dir, fileCount });
+                                }
+                              }}
+                            >
+                              <Trash2 className="h-3 w-3" />
+                            </Button>
                           </div>
                         </div>
                       );
@@ -1217,6 +1329,21 @@ export function App() {
             <AlertDialogFooter>
               <AlertDialogCancel />
               <AlertDialogAction onClick={confirmDelete}>Delete</AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+
+        <AlertDialog open={!!deletingFolder} onOpenChange={(open) => !open && setDeletingFolder(undefined)}>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>Delete folder</AlertDialogTitle>
+              <AlertDialogDescription>
+                Delete folder &quot;{deletingFolder?.dir}&quot; and all {deletingFolder?.fileCount} file(s) inside? Previous versions stay in History.
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel />
+              <AlertDialogAction onClick={() => void confirmDeleteFolder()}>Delete folder</AlertDialogAction>
             </AlertDialogFooter>
           </AlertDialogContent>
         </AlertDialog>

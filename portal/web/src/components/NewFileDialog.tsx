@@ -109,15 +109,18 @@ export function NewFileDialog({ space, initialDir = "", lockedPreset, existing, 
   }, [folder, name, preset, localFmt]);
 
   const title =
-    lockedPreset === "routing"
+    preset === "routing"
       ? "New Routing Profile"
-      : lockedPreset === "rule-local"
+      : preset === "rule-local"
         ? "New Local Rule List"
-        : lockedPreset === "rule-remote"
+        : preset === "rule-remote"
           ? "New Remote Rule Set"
           : lockedPreset === "custom"
             ? "New File"
             : `New file in ${space}`;
+
+  const isRulePresetLocked = lockedPreset === "rule-local" || lockedPreset === "rule-remote";
+  const remoteJsonHint = preset === "rule-remote" && name.trim().toLowerCase().endsWith(".json");
 
   async function submit() {
     const p = targetPath;
@@ -183,6 +186,30 @@ export function NewFileDialog({ space, initialDir = "", lockedPreset, existing, 
                     {label}
                   </Button>
                 ))}
+              </div>
+            </div>
+          )}
+
+          {isProxy && isRulePresetLocked && (
+            <div className="flex flex-col gap-1.5">
+              <label className="text-xs font-medium">Rule set type</label>
+              <div className="grid grid-cols-2 gap-1.5">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={preset === "rule-local" ? "default" : "outline"}
+                  onClick={() => setPreset("rule-local")}
+                >
+                  Local Rule (.yaml / .json)
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={preset === "rule-remote" ? "default" : "outline"}
+                  onClick={() => setPreset("rule-remote")}
+                >
+                  Remote Rule (.yaml)
+                </Button>
               </div>
             </div>
           )}
@@ -264,6 +291,25 @@ export function NewFileDialog({ space, initialDir = "", lockedPreset, existing, 
                   <SelectItem value="classical">classical</SelectItem>
                 </SelectContent>
               </Select>
+              <p className="text-[11px] text-muted-foreground">
+                Remote rule descriptors are stored as <code>.yaml</code> (pointing to upstream URLs). Enter the rule name without extension.
+              </p>
+              {remoteJsonHint && (
+                <div className="flex items-center justify-between gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-700 dark:text-amber-300">
+                  <span>Need a sing-box JSON rule set? Switch to Local Rule.</span>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    onClick={() => {
+                      setPreset("rule-local");
+                      setLocalFmt("json");
+                    }}
+                  >
+                    Switch to Local (.json)
+                  </Button>
+                </div>
+              )}
             </div>
           )}
 

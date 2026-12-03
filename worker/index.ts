@@ -50,7 +50,13 @@ async function validToken(env: Env, token: string): Promise<boolean> {
  * <name>.json (sing-box source) or <name>.list (mihomo classical text).
  */
 async function list(token: string, file: string, method: string, env: Env): Promise<Response> {
-  const m = file.match(/^(.+)\.(json|list)$/);
+  let decoded: string;
+  try {
+    decoded = file.split("/").map(decodeURIComponent).join("/");
+  } catch {
+    return notFound();
+  }
+  const m = decoded.match(/^(.+)\.(json|list)$/);
   if (!m || !LIST_NAME.test(m[1]!) || !(await validToken(env, token))) return notFound();
   const space = env.SUB_SPACE || "proxy";
   const stmt = env.DB.prepare("SELECT content FROM files WHERE space = ?1 AND path = ?2");

@@ -59,6 +59,10 @@ export const api = {
     send<{ ok: true }>("DELETE", `/files?${new URLSearchParams({ space, path })}`, { baseVersion }),
   rename: (space: string, from: string, to: string, baseVersion: number) =>
     send<{ ok: true; version: number }>("POST", `/files/rename?${new URLSearchParams({ space })}`, { from, to, baseVersion }),
+  renameFolder: (space: string, fromDir: string, toDir: string) =>
+    send<{ ok: true; count: number }>("POST", `/folders/rename?${new URLSearchParams({ space })}`, { fromDir, toDir }),
+  deleteFolder: (space: string, dir: string) =>
+    send<{ ok: true; count: number }>("POST", `/folders/delete?${new URLSearchParams({ space })}`, { dir }),
   history: (space: string, path: string) => get<{ versions: Version[] }>("/history", { space, path }),
   version: (space: string, path: string, version: number) => get<{ content: string }>("/history", { space, path, version: String(version) }),
 };

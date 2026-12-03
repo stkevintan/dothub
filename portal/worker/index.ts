@@ -15,7 +15,7 @@ import { remotePreviewApi } from "./remote-preview.js";
 import { ConflictError, FileStore } from "./store.js";
 import { subscriptionsApi } from "./subscriptions.js";
 import { tar } from "./tar.js";
-import { validateRename, validateSpace, type Validator } from "./validate.js";
+import { validateFolderMutation, validateRename, validateSpace, type Validator } from "./validate.js";
 
 export interface Env {
   ASSETS: Fetcher;
@@ -164,6 +164,89 @@ async function api(req: Request, url: URL, env: Env, who: Identity): Promise<Res
       if (e instanceof ConflictError) return json({ error: e.message, version: e.current }, 409);
       throw e;
     }
+  }
+
+  const normalizeDir = (raw: unknown): string | null => {
+    if (typeof raw !== "string") return null;
+    const trimmed = raw.trim().replace(/^\/+|\/+$/g, "");
+    if (!trimmed) return null;
+    const segs = trimmed.split("/");
+    if (segs.some((s) => !s || s === "." || s === ".." || /[\\<>:"|?*\x00-\x1f]/.test(s))) return null;
+    return `${trimmed}/`;
+  };
+
+  if (route === "/folders/rename" && req.method === "POST") {
+    const body = (await req.json().catch(() => null)) as { fromDir?: unknown; toDir?: unknown } | null;
+    const fromDir = normalizeDir(body?.fromDir);
+    const toDir = normalizeDir(body?.toDir);
+    if (!fromDir || !toDir || fromDir === toDir) return json({ error: "fromDir and toDir must be different non-empty folder paths" }, 400);
+    if (toDir.startsWith(fromDir)) return json({ error: "cannot move a folder into itself" }, 400);
+    const all = await store.list(space.name);
+    const matched = all.filter((f) => f.path.startsWith(fromDir));
+    if (!matched.length) return json({ ok: true, count: 0 });
+    const matchedSet = new Set(matched.map((f) => f.path));
+    const current = new Map(all.map((f) => [f.path, f.content]));
+    const moves: { from: string; to: string; version: number; content: string }[] = [];
+    for (const f of matched) {
+      const to = toDir + f.path.slice(fromDir.length);
+      if (!editable({ repo: space.name, paths: space.paths }, f.path) || !editable({ repo: space.name, paths: space.paths }, to)) {
+        return json({ error: `path not editable: ${to}` }, 403);
+      }
+      if (current.has(to) && !matchedSet.has(to)) {
+        return json({ error: `${to} already exists` }, 409);
+      }
+      moves.push({ from: f.path, to, version: f.version, content: f.content });
+    }
+    for (const m of moves) current.delete(m.from);
+    for (const m of moves) current.set(m.to, m.content);
+    try {
+      const refs = space.validate === "proxy" ? await referencedRules(proxy) : undefined;
+      validateFolderMutation(
+        space.validate,
+        current,
+        moves.map((m) => m.from),
+        moves.map((m) => m.to),
+        refs,
+      );
+    } catch (e) {
+      return json({ error: (e as Error).message }, 422);
+    }
+    const count = await store.renameMany(space.name, moves, who.email);
+    return json({ ok: true, count });
+  }
+
+  if (route === "/folders/delete" && req.method === "POST") {
+    const body = (await req.json().catch(() => null)) as { dir?: unknown } | null;
+    const dir = normalizeDir(body?.dir);
+    if (!dir) return json({ error: "dir is required" }, 400);
+    const all = await store.list(space.name);
+    const matched = all.filter((f) => f.path.startsWith(dir));
+    if (!matched.length) return json({ ok: true, count: 0 });
+    const current = new Map(all.map((f) => [f.path, f.content]));
+    for (const f of matched) {
+      if (!editable({ repo: space.name, paths: space.paths }, f.path)) {
+        return json({ error: `path not editable: ${f.path}` }, 403);
+      }
+      current.delete(f.path);
+    }
+    try {
+      const refs = space.validate === "proxy" ? await referencedRules(proxy) : undefined;
+      validateFolderMutation(
+        space.validate,
+        current,
+        matched.map((f) => f.path),
+        [],
+        refs,
+      );
+    } catch (e) {
+      return json({ error: (e as Error).message }, 422);
+    }
+    const count = await store.deleteMany(
+      space.name,
+      matched.map((f) => ({ path: f.path, version: f.version })),
+      who.email,
+    );
+    return json({ ok: true, count });
   }
 
   if (route === "/history" && req.method === "GET") {
