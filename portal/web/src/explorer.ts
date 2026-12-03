@@ -1,5 +1,14 @@
-import type { TreeNode as PrimeTreeNode } from "primevue/treenode";
 import type { StoredFile } from "./api.js";
+
+export interface ExplorerTreeNode {
+  key: string;
+  label: string;
+  icon?: string;
+  selectable?: boolean;
+  data: ExplorerNodeData;
+  children?: ExplorerTreeNode[];
+}
+type PrimeTreeNode = ExplorerTreeNode;
 
 export interface TreeNode {
   name: string;
