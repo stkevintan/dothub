@@ -589,11 +589,17 @@ direct) other than long `domain_suffix` arrays in each rule set.
 
 ### Portal
 
-- Config → VS Code-style file tree on the left with per-folder create (`+`), per-file rename (`✎`)
-  and delete (`🗑`), and `local` / `remote` badges on `rule-sets/*.yaml`.
-- Creating a file opens a sheet with predefined types (`rule-local`, `rule-remote`, `routing` with
-  optional copy-from, `ssh-keys`, `custom`) that chooses the target directory and seeds a valid
-  template.
+- VS Code-style shell: a leftmost Activity Bar switches between **Proxy Config**, **Subscriptions**,
+  **Secrets**, and other spaces (`dotfiles`, `ssh`); full-page views (`Subscriptions`, `Secrets`)
+  hide the file sidebar on desktop.
+- In **Proxy Config**, the explorer is split into three collapsible sections, each with its own
+  focused create action (opening a single-purpose sheet without a mixed preset picker):
+  - **ROUTING** (`rules/*.yaml`, `+ Route`, with optional copy-from)
+  - **RULE SETS** (`rule-sets/*.yaml` and legacy `lists/*.yaml`, `+L` local / `+R` remote, with
+    `local` / `remote` badges)
+  - **TEMPLATES** (`base/*`, `config/*`, collapsed by default, `+`)
+- `subscriptions/` is managed exclusively in the **Subscriptions** view and hidden from the file
+  explorer; per-file rename (`✎`) and delete (`🗑`) stay on each row.
 - Seed: `defaults/rule-sets/` contains the shared remote rule sets (`private`, `ads`, `geosite-cn`,
   `geoip-cn`, `tld-not-cn`, `gfw`, `telegram-ip`) plus `my-proxy.yaml`.
 

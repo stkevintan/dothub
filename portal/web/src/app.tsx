@@ -1,60 +1,171 @@
+import type { ComponentChildren } from "preact";
 import { useEffect, useMemo, useState } from "preact/hooks";
 import { api, type Space, type StoredFile } from "./api.js";
 import { Editor } from "./editor.js";
+import { buildTree, groupProxyFiles, ruleSetKind, type TreeNode } from "./explorer.js";
 import { Secrets } from "./secrets.js";
 import { Subscriptions } from "./subscriptions.js";
-import { HistorySheet, NewFileSheet, RenameSheet, SaveSheet } from "./sheets.js";
+import { type FilePresetId, HistorySheet, NewFileSheet, RenameSheet, SaveSheet } from "./sheets.js";
 
 const LAST = "cfg-portal:last";
 
 const VIEWS = ["subscriptions", "files", "secrets"] as const;
 type View = (typeof VIEWS)[number];
 
-interface TreeNode {
-  name: string;
-  path: string;
-  children?: TreeNode[];
-}
-
-/** Turn flat paths into a sorted folder tree (folders first). */
-export function buildTree(files: { path: string }[]): TreeNode[] {
-  const root: TreeNode = { name: "", path: "", children: [] };
-  for (const f of files) {
-    const parts = f.path.split("/");
-    let node = root;
-    parts.forEach((part, i) => {
-      const path = parts.slice(0, i + 1).join("/");
-      if (i === parts.length - 1) {
-        node.children!.push({ name: part, path });
-        return;
-      }
-      let next = node.children!.find((c) => c.children && c.name === part);
-      if (!next) {
-        next = { name: part, path, children: [] };
-        node.children!.push(next);
-      }
-      node = next;
-    });
+function ActivityIcon({ kind }: { kind: string }) {
+  switch (kind) {
+    case "proxy":
+      return (
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M3 6a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6z" />
+        </svg>
+      );
+    case "subscriptions":
+      return (
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9" />
+          <path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5" />
+          <circle cx="12" cy="12" r="2" />
+          <path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5" />
+          <path d="M19.1 4.9C23 8.8 23 15.1 19.1 19" />
+        </svg>
+      );
+    case "secrets":
+      return (
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="7.5" cy="15.5" r="4.5" />
+          <path d="M21 2l-9.6 9.6" />
+          <path d="M15.5 7.5l3 3" />
+          <path d="M18 5l3 3" />
+        </svg>
+      );
+    case "dotfiles":
+      return (
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="3" y="4" width="18" height="16" rx="2" />
+          <path d="M7 9l3 3-3 3" />
+          <path d="M13 15h4" />
+        </svg>
+      );
+    case "ssh":
+      return (
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="4" y="11" width="16" height="10" rx="2" />
+          <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+        </svg>
+      );
+    default:
+      return (
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+          <path d="M14 2v6h6" />
+        </svg>
+      );
   }
-  const sort = (n: TreeNode) => {
-    n.children?.sort((a, b) => (a.children ? 0 : 1) - (b.children ? 0 : 1) || a.name.localeCompare(b.name));
-    n.children?.forEach(sort);
-  };
-  sort(root);
-  return root.children!;
 }
 
-/** Lightweight label for rule-store files so the tree shows local vs remote at a glance. */
-function ruleSetKind(path: string, content: string): "local" | "remote" | undefined {
-  if (path.startsWith("lists/") && path.endsWith(".yaml")) return "local";
-  if (!path.startsWith("rule-sets/") || !path.endsWith(".yaml")) return undefined;
-  if (/^\s*type:\s*remote\b/m.test(content)) return "remote";
-  if (/^\s*type:\s*local\b/m.test(content)) return "local";
-  return /^\s*(mihomo|singbox|behavior):/m.test(content) ? "remote" : "local";
+function Section({
+  title,
+  count,
+  open,
+  onToggle,
+  actions,
+  children,
+}: {
+  title: string;
+  count: number;
+  open: boolean;
+  onToggle: () => void;
+  actions?: ComponentChildren;
+  children: ComponentChildren;
+}) {
+  return (
+    <section class={open ? "sec" : "sec collapsed"}>
+      <div
+        class="sec-hd"
+        role="button"
+        tabIndex={0}
+        aria-expanded={open}
+        onClick={onToggle}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            onToggle();
+          }
+        }}
+      >
+        <span class="sec-chev" aria-hidden="true">{open ? "▾" : "▸"}</span>
+        <span class="sec-title">{title}</span>
+        <span class="sec-count">{count}</span>
+        {actions && (
+          <span class="sec-acts" onClick={(e) => e.stopPropagation()}>
+            {actions}
+          </span>
+        )}
+      </div>
+      {open && <div class="sec-body">{children}</div>}
+    </section>
+  );
+}
+
+function FileRow({
+  file,
+  label,
+  current,
+  isDirty,
+  tag,
+  open,
+  onRename,
+  onDelete,
+}: {
+  file: StoredFile;
+  label: string;
+  current?: string;
+  isDirty: boolean;
+  tag?: "local" | "remote";
+  open: (path: string) => void;
+  onRename: (file: StoredFile) => void;
+  onDelete: (file: StoredFile) => void;
+}) {
+  const active = file.path === current;
+  return (
+    <li class={active ? "tree-item current" : "tree-item"}>
+      <button type="button" class={active ? "file current" : "file"} onClick={() => open(file.path)} title={file.path}>
+        <span class="file-label">{label}</span>
+        {tag && <span class={`tag ${tag}`}>{tag}</span>}
+        {isDirty && <span class="dirty-dot" title="Unsaved changes">●</span>}
+      </button>
+      <span class="tree-actions">
+        <button
+          type="button"
+          class="tree-act"
+          title={`Rename ${file.path}`}
+          aria-label={`Rename ${file.path}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            onRename(file);
+          }}
+        >
+          ✎
+        </button>
+        <button
+          type="button"
+          class="tree-act danger"
+          title={`Delete ${file.path}`}
+          aria-label={`Delete ${file.path}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            onDelete(file);
+          }}
+        >
+          🗑
+        </button>
+      </span>
+    </li>
+  );
 }
 
 function Tree({
-  space,
   nodes,
   current,
   open,
@@ -64,7 +175,6 @@ function Tree({
   onRename,
   onDelete,
 }: {
-  space?: string;
   nodes: TreeNode[];
   current?: string;
   open: (path: string) => void;
@@ -82,26 +192,23 @@ function Tree({
             <details open>
               <summary class="tree-folder">
                 <span class="tree-name">{n.name}/</span>
-                {!(space === "proxy" && n.path === "subscriptions") && (
-                  <span class="tree-actions">
-                    <button
-                      type="button"
-                      class="tree-act"
-                      title={`New file in ${n.path}/`}
-                      aria-label={`New file in ${n.path}/`}
-                      onClick={(e) => {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        onNewIn(`${n.path}/`);
-                      }}
-                    >
-                      +
-                    </button>
-                  </span>
-                )}
+                <span class="tree-actions">
+                  <button
+                    type="button"
+                    class="tree-act"
+                    title={`New file in ${n.path}/`}
+                    aria-label={`New file in ${n.path}/`}
+                    onClick={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      onNewIn(`${n.path}/`);
+                    }}
+                  >
+                    +
+                  </button>
+                </span>
               </summary>
               <Tree
-                space={space}
                 nodes={n.children}
                 current={current}
                 open={open}
@@ -116,52 +223,31 @@ function Tree({
         ) : (
           (() => {
             const f = stored.get(n.path);
-            const tag = f ? ruleSetKind(f.path, f.content) : undefined;
-            const isSub = space === "proxy" && n.path.startsWith("subscriptions/");
+            if (!f) return null;
             return (
-              <li key={n.path} class={n.path === current ? "tree-item current" : "tree-item"}>
-                <button type="button" class={n.path === current ? "file current" : "file"} onClick={() => open(n.path)}>
-                  <span class="file-label">{n.name}</span>
-                  {tag && <span class={`tag ${tag}`}>{tag}</span>}
-                  {dirty.has(n.path) && <span class="dirty-dot" title="Unsaved changes">●</span>}
-                </button>
-                {f && (
-                  <span class="tree-actions">
-                    {!isSub && (
-                      <button
-                        type="button"
-                        class="tree-act"
-                        title={`Rename ${f.path}`}
-                        aria-label={`Rename ${f.path}`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onRename(f);
-                        }}
-                      >
-                        ✎
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      class="tree-act danger"
-                      title={`Delete ${f.path}`}
-                      aria-label={`Delete ${f.path}`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onDelete(f);
-                      }}
-                    >
-                      🗑
-                    </button>
-                  </span>
-                )}
-              </li>
+              <FileRow
+                key={n.path}
+                file={f}
+                label={n.name}
+                current={current}
+                isDirty={dirty.has(n.path)}
+                open={open}
+                onRename={onRename}
+                onDelete={onDelete}
+              />
             );
           })()
         ),
       )}
     </ul>
   );
+}
+
+function spaceTitle(name?: string): string {
+  if (name === "proxy") return "PROXY CONFIG";
+  if (name === "ssh") return "SSH KEYS";
+  if (name === "dotfiles") return "DOTFILES";
+  return (name ?? "FILES").toUpperCase();
 }
 
 export function App() {
@@ -175,17 +261,27 @@ export function App() {
   const [path, setPath] = useState<string>();
   const [docKey, setDocKey] = useState("");
   const [sheet, setSheet] = useState<"save" | "history">();
-  const [newFileDir, setNewFileDir] = useState<string | null>(null);
+  const [newFileModal, setNewFileModal] = useState<{ dir?: string; preset?: FilePresetId } | null>(null);
   const [renaming, setRenaming] = useState<StoredFile | null>(null);
   const [drawer, setDrawer] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string>();
   const [note, setNote] = useState<string>();
+  const [secOpen, setSecOpen] = useState<{ routing: boolean; ruleSets: boolean; templates: boolean }>({
+    routing: true,
+    ruleSets: true,
+    templates: false,
+  });
   const [view, setView] = useState<View>(VIEWS.includes(location.hash.slice(1) as View) ? (location.hash.slice(1) as View) : "subscriptions");
   const show = (v: View) => {
     setView(v);
     history.replaceState(null, "", `#${v}`);
     setDrawer(false);
+  };
+  const selectSpace = (name: string) => {
+    setSpace(name);
+    setView("files");
+    history.replaceState(null, "", "#files");
   };
   const fail = (e: unknown) => setError((e as Error).message);
 
@@ -196,7 +292,7 @@ export function App() {
       const last = JSON.parse(localStorage.getItem(LAST) ?? "null") as { space: string; path: string } | null;
       const start = ss.find((x) => x.name === last?.space) ?? ss[0];
       if (start) setSpace(start.name);
-      if (!last?.path || start?.name !== last.space) setDrawer(true);
+      if (view === "files" && (!last?.path || start?.name !== last.space)) setDrawer(true);
     }, fail);
   }, []);
 
@@ -210,9 +306,12 @@ export function App() {
         setStored(map);
         const last = JSON.parse(localStorage.getItem(LAST) ?? "null") as { space: string; path: string } | null;
         const p = keepPath ?? (last?.space === space ? last.path : undefined);
-        if (p && map.has(p)) {
+        if (p && map.has(p) && !(space === "proxy" && p.startsWith("subscriptions/"))) {
           setPath(p);
           setDocKey(`${p}@${map.get(p)!.version}@${Date.now()}`);
+          if (space === "proxy" && !p.startsWith("rules/") && !p.startsWith("rule-sets/") && !p.startsWith("lists/")) {
+            setSecOpen((s) => (s.templates ? s : { ...s, templates: true }));
+          }
         }
       }, fail)
       .finally(() => setLoading(false));
@@ -227,6 +326,10 @@ export function App() {
   const file = path ? stored.get(path) : undefined;
   const text = path ? (drafts.get(path) ?? file?.content ?? "") : "";
   const dirty = !!file && drafts.has(file.path) && drafts.get(file.path) !== file.content;
+  const dirtyPaths = useMemo(
+    () => new Set([...drafts].filter(([p, t]) => stored.get(p)?.content !== t).map(([p]) => p)),
+    [drafts, stored],
+  );
 
   const open = (p: string) => {
     if (!stored.has(p)) return;
@@ -242,10 +345,10 @@ export function App() {
     setDrafts((d) => new Map(d).set(path, t));
   };
 
-  const openNewFile = (dir = "") => {
+  const openNewFile = (opts: { dir?: string; preset?: FilePresetId } = {}) => {
     setError(undefined);
     setView("files");
-    setNewFileDir(dir);
+    setNewFileModal(opts);
   };
   const openRename = (target: StoredFile) => {
     if (drafts.has(target.path) && drafts.get(target.path) !== target.content) {
@@ -271,19 +374,88 @@ export function App() {
     }
   };
 
+  const proxyGroups = useMemo(() => (space === "proxy" ? groupProxyFiles(stored.values()) : null), [space, stored]);
+  const sshFiles = useMemo(
+    () => (space === "ssh" ? [...stored.values()].sort((a, b) => a.path.localeCompare(b.path)) : []),
+    [space, stored],
+  );
   const files = useMemo(() => [...stored.values()].map((f) => ({ path: f.path, sha: String(f.version), size: f.content.length })), [stored]);
   const tree = useMemo(() => buildTree(files), [files]);
 
+  const hasProxy = spaces.some((s) => s.name === "proxy");
+  const otherSpaces = spaces.filter((s) => s.name !== "proxy");
+  const showSide = view === "files";
+  const initials = me ? me[0]!.toUpperCase() : "?";
+
+  const toggleSec = (k: keyof typeof secOpen) => setSecOpen((s) => ({ ...s, [k]: !s[k] }));
+
   return (
-    <div class={drawer ? "app drawer-open" : "app"}>
+    <div class={`app${drawer ? " drawer-open" : ""}${showSide ? "" : " no-side"}`}>
+      <nav class="actbar" aria-label="Workspace">
+        {hasProxy && (
+          <button
+            type="button"
+            class={view === "files" && space === "proxy" ? "act-btn on" : "act-btn"}
+            title="Proxy Config"
+            aria-label="Proxy Config"
+            onClick={() => selectSpace("proxy")}
+          >
+            <ActivityIcon kind="proxy" />
+          </button>
+        )}
+        <button
+          type="button"
+          class={view === "subscriptions" ? "act-btn on" : "act-btn"}
+          title="Subscriptions"
+          aria-label="Subscriptions"
+          onClick={() => show("subscriptions")}
+        >
+          <ActivityIcon kind="subscriptions" />
+        </button>
+        <button
+          type="button"
+          class={view === "secrets" ? "act-btn on" : "act-btn"}
+          title="Secrets"
+          aria-label="Secrets"
+          onClick={() => show("secrets")}
+        >
+          <ActivityIcon kind="secrets" />
+        </button>
+        {otherSpaces.map((s) => (
+          <button
+            key={s.name}
+            type="button"
+            class={view === "files" && space === s.name ? "act-btn on" : "act-btn"}
+            title={spaceTitle(s.name)}
+            aria-label={spaceTitle(s.name)}
+            onClick={() => selectSpace(s.name)}
+          >
+            <ActivityIcon kind={s.name} />
+          </button>
+        ))}
+        <div class="act-spacer" />
+        {me && (
+          <span class="act-avatar" title={me} aria-label={me}>
+            {initials}
+          </span>
+        )}
+      </nav>
+
       <header class="bar">
-        <button class="icon" aria-label="Files" onClick={() => setDrawer(!drawer)}>
+        <button class="icon" aria-label="Navigation" onClick={() => setDrawer(!drawer)}>
           ☰
         </button>
-        <span class="title">
-          {view === "secrets" ? "Secrets" : view === "subscriptions" ? "Subscriptions" : file ? file.path : "Config Portal"}
-          {view === "files" && dirty ? " ●" : ""}
-        </span>
+        {view === "files" && file ? (
+          <span class="edtab" title={file.path}>
+            <span class="edtab-name">{file.path}</span>
+            {dirty && <span class="dirty-dot" title="Unsaved changes">●</span>}
+          </span>
+        ) : (
+          <span class="title">
+            {view === "secrets" ? "Secrets" : view === "subscriptions" ? "Subscriptions" : spaceTitle(space)}
+          </span>
+        )}
+        <span class="bar-spacer" />
         {loading && <span class="spinner" aria-label="Loading" />}
         {view === "files" && file && (
           <>
@@ -293,47 +465,218 @@ export function App() {
         )}
       </header>
 
-      <nav class="side" aria-label="Files">
-        <div class="tabs" role="tablist">
-          {VIEWS.map((v) => (
-            <button key={v} role="tab" aria-selected={view === v} class={view === v ? "tab on" : "tab"} onClick={() => show(v)}>
-              {v[0]!.toUpperCase() + v.slice(1)}
+      <nav class="side" aria-label="Explorer">
+        <div class="mobile-nav" role="tablist" aria-label="Workspace">
+          {hasProxy && (
+            <button type="button" class={view === "files" && space === "proxy" ? "mnav-btn on" : "mnav-btn"} onClick={() => selectSpace("proxy")}>
+              Proxy
+            </button>
+          )}
+          <button type="button" class={view === "subscriptions" ? "mnav-btn on" : "mnav-btn"} onClick={() => show("subscriptions")}>
+            Subs
+          </button>
+          <button type="button" class={view === "secrets" ? "mnav-btn on" : "mnav-btn"} onClick={() => show("secrets")}>
+            Secrets
+          </button>
+          {otherSpaces.map((s) => (
+            <button
+              key={s.name}
+              type="button"
+              class={view === "files" && space === s.name ? "mnav-btn on" : "mnav-btn"}
+              onClick={() => selectSpace(s.name)}
+            >
+              {s.name}
             </button>
           ))}
         </div>
-        {spaces.length > 1 && (
-          <select value={space} onChange={(e) => setSpace((e.target as HTMLSelectElement).value)}>
-            {spaces.map((x) => (
-              <option key={x.name} value={x.name}>
-                {x.name}
-              </option>
-            ))}
-          </select>
-        )}
-        <div class="explorer-bar">
-          <span class="explorer-title">Files</span>
-          <div class="explorer-actions">
-            <button type="button" class="tree-act" title="New file" aria-label="New file" onClick={() => openNewFile("")}>
-              +
-            </button>
-            <button type="button" class="tree-act" title="Refresh files" aria-label="Refresh files" onClick={() => reload(path)}>
-              ↻
-            </button>
-          </div>
+
+        <div class="side-top">
+          <span class="side-title">{spaceTitle(space)}</span>
+          <button type="button" class="tree-act" title="Refresh files" aria-label="Refresh files" onClick={() => reload(path)}>
+            ↻
+          </button>
         </div>
-        <Tree
-          space={space}
-          nodes={tree}
-          current={path}
-          open={open}
-          dirty={new Set([...drafts].filter(([p, t]) => stored.get(p)?.content !== t).map(([p]) => p))}
-          stored={stored}
-          onNewIn={openNewFile}
-          onRename={openRename}
-          onDelete={deleteFile}
-        />
-        {view === "files" && space === "ssh" && <p class="hint">Each keys/&lt;group&gt;.keys is published at {location.origin}/keys/&lt;group&gt;</p>}
-        {view === "files" && space === "dotfiles" && <p class="hint">chezmoi source names (dot_zshrc, private_dot_ssh/config.tmpl). Machines apply them with machine/cfg.</p>}
+
+        <div class="sections">
+          {space === "proxy" && proxyGroups ? (
+            <>
+              <Section
+                title="ROUTING"
+                count={proxyGroups.routing.length}
+                open={secOpen.routing}
+                onToggle={() => toggleSec("routing")}
+                actions={
+                  <button
+                    type="button"
+                    class="sec-pill"
+                    title="New routing profile"
+                    onClick={() => openNewFile({ dir: "rules/", preset: "routing" })}
+                  >
+                    + Route
+                  </button>
+                }
+              >
+                <ul class="sec-list">
+                  {proxyGroups.routing.map((f) => (
+                    <FileRow
+                      key={f.path}
+                      file={f}
+                      label={f.path.replace(/^rules\//, "")}
+                      current={path}
+                      isDirty={dirtyPaths.has(f.path)}
+                      open={open}
+                      onRename={openRename}
+                      onDelete={deleteFile}
+                    />
+                  ))}
+                  {proxyGroups.routing.length === 0 && <li class="sec-empty">No routing profiles</li>}
+                </ul>
+              </Section>
+
+              <Section
+                title="RULE SETS"
+                count={proxyGroups.ruleSets.length}
+                open={secOpen.ruleSets}
+                onToggle={() => toggleSec("ruleSets")}
+                actions={
+                  <>
+                    <button
+                      type="button"
+                      class="sec-pill local"
+                      title="New local rule list"
+                      onClick={() => openNewFile({ dir: "rule-sets/", preset: "rule-local" })}
+                    >
+                      +L
+                    </button>
+                    <button
+                      type="button"
+                      class="sec-pill"
+                      title="New remote rule set"
+                      onClick={() => openNewFile({ dir: "rule-sets/", preset: "rule-remote" })}
+                    >
+                      +R
+                    </button>
+                  </>
+                }
+              >
+                <ul class="sec-list">
+                  {proxyGroups.ruleSets.map((f) => (
+                    <FileRow
+                      key={f.path}
+                      file={f}
+                      label={f.path.replace(/^(rule-sets|lists)\//, "")}
+                      current={path}
+                      isDirty={dirtyPaths.has(f.path)}
+                      tag={ruleSetKind(f.path, f.content)}
+                      open={open}
+                      onRename={openRename}
+                      onDelete={deleteFile}
+                    />
+                  ))}
+                  {proxyGroups.ruleSets.length === 0 && <li class="sec-empty">No rule sets yet</li>}
+                </ul>
+              </Section>
+
+              <Section
+                title="TEMPLATES"
+                count={proxyGroups.templates.length}
+                open={secOpen.templates}
+                onToggle={() => toggleSec("templates")}
+                actions={
+                  <button
+                    type="button"
+                    class="sec-pill"
+                    title="New template or config file"
+                    onClick={() => openNewFile({ dir: "base/", preset: "custom" })}
+                  >
+                    +
+                  </button>
+                }
+              >
+                <ul class="sec-list">
+                  {proxyGroups.templates.map((f) => (
+                    <FileRow
+                      key={f.path}
+                      file={f}
+                      label={f.path}
+                      current={path}
+                      isDirty={dirtyPaths.has(f.path)}
+                      open={open}
+                      onRename={openRename}
+                      onDelete={deleteFile}
+                    />
+                  ))}
+                  {proxyGroups.templates.length === 0 && <li class="sec-empty">No base templates</li>}
+                </ul>
+              </Section>
+            </>
+          ) : space === "ssh" ? (
+            <Section
+              title="KEY GROUPS"
+              count={sshFiles.length}
+              open={true}
+              onToggle={() => {}}
+              actions={
+                <button
+                  type="button"
+                  class="sec-pill"
+                  title="New SSH key group"
+                  onClick={() => openNewFile({ dir: "keys/", preset: "ssh-keys" })}
+                >
+                  + Key
+                </button>
+              }
+            >
+              <ul class="sec-list">
+                {sshFiles.map((f) => (
+                  <FileRow
+                    key={f.path}
+                    file={f}
+                    label={f.path.replace(/^keys\//, "")}
+                    current={path}
+                    isDirty={dirtyPaths.has(f.path)}
+                    open={open}
+                    onRename={openRename}
+                    onDelete={deleteFile}
+                  />
+                ))}
+                {sshFiles.length === 0 && <li class="sec-empty">No key groups</li>}
+              </ul>
+              <p class="hint side-hint">Each keys/&lt;group&gt;.keys is published at {location.origin}/keys/&lt;group&gt;</p>
+            </Section>
+          ) : (
+            <Section
+              title="FILES"
+              count={files.length}
+              open={true}
+              onToggle={() => {}}
+              actions={
+                <button
+                  type="button"
+                  class="sec-pill"
+                  title={`New file in ${space ?? "space"}`}
+                  onClick={() => openNewFile({ dir: "", preset: "custom" })}
+                >
+                  + File
+                </button>
+              }
+            >
+              <Tree
+                nodes={tree}
+                current={path}
+                open={open}
+                dirty={dirtyPaths}
+                stored={stored}
+                onNewIn={(dir) => openNewFile({ dir, preset: "custom" })}
+                onRename={openRename}
+                onDelete={deleteFile}
+              />
+              {space === "dotfiles" && (
+                <p class="hint side-hint">chezmoi source names (dot_zshrc, private_dot_ssh/config.tmpl). Machines apply them with machine/cfg.</p>
+              )}
+            </Section>
+          )}
+        </div>
         <footer class="who">{me ?? ""}</footer>
       </nav>
       <div class="scrim" onClick={() => setDrawer(false)} />
@@ -402,14 +745,15 @@ export function App() {
           }}
         />
       )}
-      {newFileDir !== null && space && (
+      {newFileModal !== null && space && (
         <NewFileSheet
           space={space}
-          initialDir={newFileDir || undefined}
+          initialDir={newFileModal.dir}
+          lockedPreset={newFileModal.preset}
           existing={stored}
-          close={() => setNewFileDir(null)}
+          close={() => setNewFileModal(null)}
           created={async (p, version) => {
-            setNewFileDir(null);
+            setNewFileModal(null);
             setNote(`Created ${p} (v${version})`);
             await reload(p);
             setPath(p);
