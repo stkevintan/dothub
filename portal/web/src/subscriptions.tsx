@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "preact/hooks";
 import { checkApi, subsApi, type Run, type SubSelection, type SubscriptionView } from "./api.js";
-import { PublishStatus } from "./secrets.js";
+import { PublishStatus, syncSuffix } from "./secrets.js";
 
 /** Same rule as the server: names and include add up, exclude removes; nothing = all. */
 function preview(all: string[], sel: SubSelection): { matched: string[]; error?: string } {
@@ -26,7 +26,7 @@ function Editor({
   nodes: string[];
   existing?: SubscriptionView;
   close: () => void;
-  done: (msg: string) => void;
+  done: (msg: string, publish?: string) => void;
 }) {
   const [name, setName] = useState(existing?.name ?? "");
   const [ruleSet, setRuleSet] = useState(existing?.rules ?? rules[0] ?? "default");
@@ -51,9 +51,10 @@ function Editor({
     setError(undefined);
     try {
       const empty = !sel.names && !sel.include && !sel.exclude;
-      if (existing) await subsApi.update(existing.name, ruleSet, empty ? undefined : sel, existing.version);
-      else await subsApi.create(name.trim().toLowerCase(), ruleSet, empty ? undefined : sel);
-      done(`${existing ? "Updated" : "Created"} ${existing?.name ?? name} (live)`);
+      const r = existing
+        ? await subsApi.update(existing.name, ruleSet, empty ? undefined : sel, existing.version)
+        : await subsApi.create(name.trim().toLowerCase(), ruleSet, empty ? undefined : sel);
+      done(`${existing ? "Updated" : "Created"} ${existing?.name ?? name}${syncSuffix(r.publish)}`, r.publish);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -120,7 +121,7 @@ function Editor({
 export function Subscriptions() {
   const [data, setData] = useState<{ rules: string[]; nodes: string[]; subscriptions: SubscriptionView[] }>();
   const [editing, setEditing] = useState<SubscriptionView | "new">();
-  const [bump, setBump] = useState(0);
+  const [syncStatus, setSyncStatus] = useState<string>();
   const [note, setNote] = useState<string>();
   const [error, setError] = useState<string>();
   const [checkRuns, setCheckRuns] = useState<Run[]>([]);
@@ -156,16 +157,16 @@ export function Subscriptions() {
     };
   }, [checkPoll]);
 
-  const changed = (msg: string) => {
+  const changed = (msg: string, publish?: string) => {
     setEditing(undefined);
     setNote(msg);
-    setBump((b) => b + 1);
+    setSyncStatus(publish);
     load();
   };
   const copy = (text: string, what: string) => navigator.clipboard.writeText(text).then(() => setNote(`Copied ${what}`));
-  const act = (fn: () => Promise<unknown>, msg: string) =>
+  const act = (fn: () => Promise<{ publish?: string }>, msg: string) =>
     fn().then(
-      () => changed(msg),
+      (r) => changed(`${msg}${syncSuffix(r.publish)}`, r.publish),
       (e) => setError((e as Error).message),
     );
   const runCheck = (name: string) =>
@@ -194,7 +195,7 @@ export function Subscriptions() {
 
   return (
     <div class="secrets">
-      <PublishStatus bump={bump} />
+      <PublishStatus syncStatus={syncStatus} />
       {error && <div class="error" role="alert">{error}</div>}
       {note && (
         <div class="note" role="status">
@@ -248,7 +249,7 @@ export function Subscriptions() {
                     <button class="small" onClick={() => setEditing(s)}>Edit</button>
                     <button
                       class="small"
-                      onClick={() => confirm(`New link for "${s.name}"? The current link stops working immediately.`) && act(() => subsApi.regenerate(s.name), `New token for ${s.name} (live)`)}
+                      onClick={() => confirm(`New link for "${s.name}"? The current link stops working immediately.`) && act(() => subsApi.regenerate(s.name), `New token for ${s.name}`)}
                     >
                       New link
                     </button>

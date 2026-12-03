@@ -323,11 +323,13 @@ describe("portal secrets API", async () => {
   const { randomKey, toBase64: b64, keyToBytes: keyBytes, decryptString } = await import("@webfuse/bitwarden-sdk");
   const userKey = randomKey();
 
-  function memoryKv(): { kv: KVNamespace; data: Map<string, string> } {
+  function memoryKv(): { kv: KVNamespace; data: Map<string, string>; puts: string[] } {
     const data = new Map<string, string>();
+    const puts: string[] = [];
     const kv = {
       get: async (k: string) => data.get(k) ?? null,
       put: async (k: string, v: string) => {
+        puts.push(k);
         data.set(k, v);
       },
       delete: async (k: string) => {
@@ -339,7 +341,7 @@ describe("portal secrets API", async () => {
         return { keys, list_complete: true, cacheStatus: null };
       },
     } as unknown as KVNamespace;
-    return { kv, data };
+    return { kv, data, puts };
   }
 
   function setup(opts: { withKv?: boolean } = {}) {
@@ -347,7 +349,7 @@ describe("portal secrets API", async () => {
     const dispatches: string[] = [];
     const verifyDispatches: { ref: string; inputs?: Record<string, string> }[] = [];
     const requests: string[] = [];
-    const { kv, data: kvData } = memoryKv();
+    const { kv, data: kvData, puts: kvPuts } = memoryKv();
     let n = 0;
     const fetchImpl = async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(String(input));
@@ -433,7 +435,7 @@ describe("portal secrets API", async () => {
     for (const rs of ["private", "ads", "geosite-cn", "geoip-cn"]) {
       void seed(`rule-sets/${rs}.yaml`, read(`rule-sets/${rs}.yaml`));
     }
-    return { ciphers, call, env, dispatches, verifyDispatches, requests, kvData };
+    return { ciphers, call, env, dispatches, verifyDispatches, requests, kvData, kvPuts };
   }
 
   it("lists items with the config's needs and what is missing", async () => {
@@ -551,7 +553,7 @@ describe("portal secrets API", async () => {
   });
 
   it("syncs subscriptions directly to SUBS KV without auto-dispatching CI, and supports optional publish + on-demand check", async () => {
-    const { call, dispatches, verifyDispatches, kvData, env } = setup({ withKv: true });
+    const { call, dispatches, verifyDispatches, kvData, kvPuts, env } = setup({ withKv: true });
     await call("POST", "/ui/api/nodes", { link: "trojan://pw@hk.example:443#HK" });
     const created = await call("POST", "/ui/api/subscriptions", { name: "phone", rules: "default", nodes: { names: ["HK"] } });
     expect(await created.json()).toMatchObject({ ok: true, name: "phone", version: 1, publish: "synced" });
@@ -563,6 +565,11 @@ describe("portal secrets API", async () => {
     const tokenKeys = [...kvData.keys()].filter((k) => k.startsWith("t:"));
     expect(tokenKeys).toHaveLength(1);
     expect(kvData.get(tokenKeys[0]!)).toBe("phone");
+
+    // Unrelated secret save must not rewrite unchanged KV keys.
+    kvPuts.length = 0;
+    expect(await (await call("PUT", "/ui/api/secrets/unrelated", { value: "x" })).json()).toMatchObject({ ok: true, publish: "synced" });
+    expect(kvPuts).toEqual([]);
 
     // Manual publish workflow is optional and still works on demand.
     expect(await (await call("GET", "/ui/api/publish")).json()).toEqual({

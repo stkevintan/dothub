@@ -79,14 +79,14 @@ export async function syncSubscriptionsToKv(
     const ok: string[] = [];
     const failed: { name: string; error: string }[] = [];
     const keepTokens = new Set<string>();
-    const writes: Promise<void>[] = [];
+    const desired = new Map<string, string>();
 
     for (const name of subs) {
       const token = lookup(tokenItem(name), undefined);
       if (!token) continue;
       const tokenKey = `t:${await sha256Hex(token)}`;
       keepTokens.add(tokenKey);
-      writes.push(env.SUBS.put(tokenKey, name));
+      desired.set(tokenKey, name);
       try {
         const sub = parseSubscription(files.get(`subscriptions/${name}.yaml`)!);
         const rulesYaml = files.get(`rules/${sub.rules}.yaml`);
@@ -96,15 +96,21 @@ export async function syncSubscriptionsToKv(
           ruleMirror: base ? `${base}/gh` : undefined,
           listBase: base ? `${base}/${token}/lists` : undefined,
         });
-        writes.push(env.SUBS.put(`s:${name}:mihomo`, out.mihomo));
-        writes.push(env.SUBS.put(`s:${name}:singbox`, out.singbox));
+        desired.set(`s:${name}:mihomo`, out.mihomo);
+        desired.set(`s:${name}:singbox`, out.singbox);
         ok.push(name);
       } catch (e) {
         failed.push({ name, error: (e as Error).message });
       }
     }
 
-    await Promise.all(writes);
+    // Only write keys whose value changed to avoid KV per-key 1/s write limits and daily write quota burn.
+    await Promise.all(
+      [...desired.entries()].map(async ([key, value]) => {
+        const current = await env.SUBS!.get(key);
+        if (current !== value) await env.SUBS!.put(key, value);
+      }),
+    );
 
     const live = new Set(subs);
     const [existingTokens, existingSubs] = await Promise.all([listKeys(env.SUBS, "t:"), listKeys(env.SUBS, "s:")]);
