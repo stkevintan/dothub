@@ -288,6 +288,22 @@ describe("portal worker", () => {
     });
     expect(inUse.status).toBe(422);
 
+    // Renaming a referenced .yaml rule set to .json when its content isn't valid JSON is refused (422).
+    const refToJson = await call("/ui/api/files/rename?space=proxy", {
+      env: e,
+      method: "POST",
+      body: { from: "rule-sets/private.yaml", to: "rule-sets/private.json", baseVersion: 1 },
+    });
+    expect(refToJson.status).toBe(422);
+
+    // Renaming required base files away is refused (422).
+    const baseRename = await call("/ui/api/files/rename?space=proxy", {
+      env: e,
+      method: "POST",
+      body: { from: "base/singbox.json", to: "base/singbox.old.json", baseVersion: 1 },
+    });
+    expect(baseRename.status).toBe(422);
+
     // Renaming onto an existing file is refused (409).
     const exists = await call("/ui/api/files/rename?space=proxy", {
       env: e,

@@ -99,15 +99,34 @@ function load(src: Sources, listBase: string): Config {
       if (!(rs in rules.rule_sets)) needed.add(rs);
     }
   }
+  try {
+    const sb = JSON.parse(src.singboxBaseJson) as { dns?: { rules?: { rule_set?: string | string[] }[] } };
+    for (const dr of sb?.dns?.rules ?? []) {
+      const sets = Array.isArray(dr.rule_set) ? dr.rule_set : dr.rule_set ? [dr.rule_set] : [];
+      for (const rs of sets) {
+        if (!(rs in rules.rule_sets)) needed.add(rs);
+      }
+    }
+  } catch {
+    // Invalid singboxBaseJson is reported later by renderSingbox.
+  }
   const ruleSets: Config["rule_sets"] = {};
   for (const [name, content] of Object.entries(src.lists ?? {})) {
-    if (!needed.has(name)) continue;
-    ruleSets[name] = localRuleSet(name, parseList(name, content, "lists"));
+    try {
+      ruleSets[name] = localRuleSet(name, parseList(name, content, "lists"));
+    } catch (e) {
+      if (needed.has(name)) throw e;
+    }
   }
   for (const [name, entry] of Object.entries(src.ruleSets ?? {})) {
-    if (!needed.has(name)) continue;
     const { content, ext } = typeof entry === "string" ? { content: entry, ext: "yaml" as const } : entry;
-    const parsed = parseRuleSetFile(name, content, "rule-sets", ext);
+    let parsed;
+    try {
+      parsed = parseRuleSetFile(name, content, "rule-sets", ext);
+    } catch (e) {
+      if (needed.has(name)) throw e;
+      continue;
+    }
     if (parsed.kind === "local") {
       ruleSets[name] = localRuleSet(name, parsed);
     } else {

@@ -98,9 +98,39 @@ function ruleSetStem(path: string): string | undefined {
   return legacy?.[1];
 }
 
+function findRuleSetRef(files: Map<string, string>, rules: string[], stem: string): string | undefined {
+  for (const r of rules) {
+    const raw = files.get(`rules/${r}.yaml`);
+    if (!raw) continue;
+    let parsed;
+    try {
+      parsed = rulesFileSchema.parse(parse(raw) ?? {});
+    } catch {
+      continue;
+    }
+    const usedInRules = parsed.rules.some((rule) => rule.rule_set?.includes(stem) && !(stem in parsed.rule_sets));
+    const usedInLists = Object.values(parsed.rule_sets).some((rs) => "list" in rs && rs.list === stem);
+    if (usedInRules || usedInLists) return `rules/${r}.yaml`;
+  }
+  const sbRaw = files.get("base/singbox.json");
+  if (sbRaw) {
+    try {
+      const sb = JSON.parse(sbRaw) as { dns?: { rules?: { rule_set?: string | string[] }[] } };
+      for (const dr of sb?.dns?.rules ?? []) {
+        const sets = Array.isArray(dr.rule_set) ? dr.rule_set : dr.rule_set ? [dr.rule_set] : [];
+        if (sets.includes(stem)) return "base/singbox.json";
+      }
+    } catch {
+      // ignore invalid base json here
+    }
+  }
+  return undefined;
+}
+
 /**
- * Structural check for renaming `from` → `to` without parsing file contents, so a user can rename
- * e.g. `rule-sets/sb.yaml` → `rule-sets/sb.json` before editing its body into JSON.
+ * Structural check for renaming `from` → `to` without blocking unreferenced extension changes, so
+ * a user can rename e.g. `rule-sets/sb.yaml` → `rule-sets/sb.json` before editing its body into
+ * JSON, while still protecting required base files and actively referenced rule sets.
  */
 export function validateRename(
   kind: Validator,
@@ -110,6 +140,8 @@ export function validateRename(
   referencedRules?: Map<string, string[]>,
 ): void {
   if (kind !== "proxy") return;
+  if (!files.has("base/mihomo.yaml")) throw new Error("base/mihomo.yaml is required");
+  if (!files.has("base/singbox.json")) throw new Error("base/singbox.json is required");
   if (to.startsWith("rule-sets/") && !parseRuleSetPath(to)) {
     throw new Error(`${to}: rule sets are files rule-sets/<name>.yaml or rule-sets/<name>.json`);
   }
@@ -130,19 +162,21 @@ export function validateRename(
   const fromStem = ruleSetStem(from);
   const toStem = ruleSetStem(to);
   if (fromStem && fromStem !== toStem && !(fromStem in ruleSets) && !files.has(`lists/${fromStem}.yaml`)) {
-    for (const r of rules) {
-      const raw = files.get(`rules/${r}.yaml`);
-      if (!raw) continue;
-      let parsed;
+    const ref = findRuleSetRef(files, rules, fromStem);
+    if (ref) throw new Error(`${from} is referenced by ${ref}`);
+  }
+  // If the target rule-set stem is actively referenced (e.g. renaming referenced foo.yaml → foo.json),
+  // its content must parse under the new extension or live subscriptions would break immediately.
+  if (toStem) {
+    const ref = findRuleSetRef(files, rules, toStem);
+    if (ref) {
+      const content = files.get(to)!;
+      const rs = parseRuleSetPath(to);
       try {
-        parsed = rulesFileSchema.parse(parse(raw) ?? {});
-      } catch {
-        continue;
-      }
-      const usedInRules = parsed.rules.some((rule) => rule.rule_set?.includes(fromStem) && !(fromStem in parsed.rule_sets));
-      const usedInLists = Object.values(parsed.rule_sets).some((rs) => "list" in rs && rs.list === fromStem);
-      if (usedInRules || usedInLists) {
-        throw new Error(`${from} is referenced by rules/${r}.yaml`);
+        if (rs) parseRuleSetFile(rs.name, content, "rule-sets", rs.ext);
+        else parseRuleSetFile(toStem, content, "lists");
+      } catch (e) {
+        throw new Error(`${to} is referenced by ${ref}: ${(e as Error).message}`);
       }
     }
   }
