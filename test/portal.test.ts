@@ -263,6 +263,23 @@ describe("portal worker", () => {
     expect(ok.status).toBe(200);
     expect(await ok.json()).toMatchObject({ ok: true, version: 1 });
 
+    // Renaming a .yaml rule set to .json succeeds even when its content is still YAML (rename first, edit second).
+    const toJson = await call("/ui/api/files/rename?space=proxy", {
+      env: e,
+      method: "POST",
+      body: { from: "rule-sets/office.yaml", to: "rule-sets/office.json", baseVersion: 1 },
+    });
+    expect(toJson.status).toBe(200);
+
+    // Renaming another file onto a duplicate rule-set stem (.yaml vs .json) is refused (422).
+    expect((await put(e, "rule-sets/other.yaml", "type: local\ndomain_suffix: [other.test]\n", 0)).status).toBe(200);
+    const dupStem = await call("/ui/api/files/rename?space=proxy", {
+      env: e,
+      method: "POST",
+      body: { from: "rule-sets/other.yaml", to: "rule-sets/office.yaml", baseVersion: 1 },
+    });
+    expect(dupStem.status).toBe(422);
+
     // Renaming a rule set that is referenced by rules/default.yaml is refused (422).
     const inUse = await call("/ui/api/files/rename?space=proxy", {
       env: e,
@@ -271,13 +288,42 @@ describe("portal worker", () => {
     });
     expect(inUse.status).toBe(422);
 
+    // Renaming a referenced .yaml rule set to .json when its content isn't valid JSON is refused (422).
+    const refToJson = await call("/ui/api/files/rename?space=proxy", {
+      env: e,
+      method: "POST",
+      body: { from: "rule-sets/private.yaml", to: "rule-sets/private.json", baseVersion: 1 },
+    });
+    expect(refToJson.status).toBe(422);
+
+    // Renaming required base files away is refused (422).
+    const baseRename = await call("/ui/api/files/rename?space=proxy", {
+      env: e,
+      method: "POST",
+      body: { from: "base/singbox.json", to: "base/singbox.old.json", baseVersion: 1 },
+    });
+    expect(baseRename.status).toBe(422);
+
+    // Renaming a non-routing file into rules/*.yaml is refused (422) so broken profiles cannot poison future saves.
+    expect((await put(e, "base/note.yaml", "foo: bar\n", 0)).status).toBe(200);
+    const badRuleRename = await call("/ui/api/files/rename?space=proxy", {
+      env: e,
+      method: "POST",
+      body: { from: "base/note.yaml", to: "rules/broken.yaml", baseVersion: 1 },
+    });
+    expect(badRuleRename.status).toBe(422);
+
     // Renaming onto an existing file is refused (409).
     const exists = await call("/ui/api/files/rename?space=proxy", {
       env: e,
       method: "POST",
-      body: { from: "rule-sets/office.yaml", to: "rule-sets/private.yaml", baseVersion: 1 },
+      body: { from: "rule-sets/office.json", to: "rule-sets/private.yaml", baseVersion: 1 },
     });
     expect(exists.status).toBe(409);
+
+    // Unreferenced rule-sets/office.json (still holding YAML text) does not break live validation of rules/default.yaml.
+    const saveOther = await put(e, "rule-sets/other.yaml", "type: local\ndomain_suffix: [other2.test]\n", 1);
+    expect(saveOther.status).toBe(200);
 
     // Renaming a rules file referenced by a D1 subscription is refused (422).
     await call("/ui/api/nodes", { env: e, method: "POST", body: { link: "trojan://pw@hk.example:443#HK" } });
@@ -506,7 +552,7 @@ describe("portal D1 nodes, subscriptions & check API", () => {
 });
 
 describe("portal explorer grouping", async () => {
-  const { groupProxyFiles, ruleSetKind } = await import("../portal/web/src/explorer.js");
+  const { groupProxyFiles, ruleSetKind, buildProxyTreeNodes, buildGenericTreeNodes, buildRelativeTreeNodes } = await import("../portal/web/src/explorer.js");
   const file = (path: string, content = "") => ({ path, content, version: 1, updated_at: "t", updated_by: "u" });
 
   it("splits proxy files into routing, ruleSets, and templates while excluding legacy folders", () => {
@@ -534,5 +580,34 @@ describe("portal explorer grouping", async () => {
     expect(ruleSetKind("rule-sets/f.yaml", '{"version":3,"rules":[{"domain":["a.com"]}]}')).toBe("local");
     expect(ruleSetKind("rule-sets/sb.json", '{"version":3,"rules":[{"domain_suffix":["a.com"]}]}')).toBe("local");
     expect(ruleSetKind("rules/default.yaml", "")).toBeUndefined();
+  });
+
+  it("builds PrimeVue TreeNode hierarchies for proxy, generic, and relative trees", () => {
+    const proxyNodes = buildProxyTreeNodes([
+      file("rules/default.yaml"),
+      file("rule-sets/sb.json", '{"version":3,"rules":[{"domain_suffix":["a.com"]}]}'),
+      file("rule-sets/gfw.yaml", "type: remote\nbehavior: domain\n"),
+      file("base/singbox.json", "{}"),
+    ]);
+    expect(proxyNodes.map((n) => n.key)).toEqual(["sec:routing", "sec:ruleSets", "sec:templates"]);
+    expect(proxyNodes[0]!.children!.map((c) => c.key)).toEqual(["rules/default.yaml"]);
+    expect(proxyNodes[1]!.children!.map((c) => [c.key, c.label, (c.data as { tag?: string }).tag])).toEqual([
+      ["rule-sets/gfw.yaml", "gfw.yaml", "remote"],
+      ["rule-sets/sb.json", "sb.json", "local"],
+    ]);
+
+    const genericNodes = buildGenericTreeNodes(new Map([
+      ["a/b/c.txt", file("a/b/c.txt")],
+      ["root.txt", file("root.txt")],
+    ]));
+    expect(genericNodes.map((n) => n.label)).toEqual(["a", "root.txt"]);
+    expect(genericNodes[0]!.children![0]!.children![0]!.key).toBe("a/b/c.txt");
+
+    const relNodes = buildRelativeTreeNodes([
+      { file: file("common/.config/starship.toml"), rel: ".config/starship.toml", prefix: "common/", tag: "common", inherited: true },
+      { file: file("common/.zshrc"), rel: ".zshrc", prefix: "common/" },
+    ], "inherited:");
+    expect(relNodes.map((n) => n.label)).toEqual([".config", ".zshrc"]);
+    expect(relNodes[0]!.children![0]!.key).toBe("common/.config/starship.toml");
   });
 });

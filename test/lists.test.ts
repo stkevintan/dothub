@@ -456,5 +456,24 @@ final: DIRECT
     const listRes = await worker.fetch(new Request(`https://sub.test/${TOKEN}/lists/sb.list`), env);
     expect(listRes.status).toBe(200);
     expect(await listRes.text()).toBe("DOMAIN,api.example.com\nDOMAIN-SUFFIX,example.com\n");
+
+    // Store rule sets referenced only by base/singbox.json DNS rules are still declared even when
+    // no route rule uses them, while unreferenced invalid drafts in rule-sets/ are skipped.
+    const dnsOnlyRules = `groups:\n  - { name: Proxy, type: select, include: ".*" }\nrules: []\nfinal: Proxy\n`;
+    const renderedDns = render(
+      {
+        nodesYaml: one,
+        rulesYaml: dnsOnlyRules,
+        ...base,
+        ruleSets: {
+          "geosite-cn": { content: "type: local\ndomain_suffix: [cn.example]\n", ext: "yaml" },
+          "draft-sb": { content: "# YAML not yet converted to JSON\n", ext: "json" },
+        },
+      },
+      fakeLookup,
+    );
+    const sbDnsCfg = JSON.parse(renderedDns.singbox) as { route: { rule_set?: { tag: string }[] } };
+    expect(sbDnsCfg.route.rule_set?.map((r) => r.tag)).toContain("geosite-cn");
+    expect(sbDnsCfg.route.rule_set?.map((r) => r.tag)).not.toContain("draft-sb");
   });
 });
