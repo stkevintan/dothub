@@ -6,6 +6,7 @@ CREATE TABLE IF NOT EXISTS "d1_migrations"(
 );
 INSERT INTO "d1_migrations" ("id","name","applied_at") VALUES(1,'0001_files.sql','2026-11-29 15:24:29');
 INSERT INTO "d1_migrations" ("id","name","applied_at") VALUES(2,'0002_rules_dir.sql','2026-11-29 16:12:25');
+INSERT INTO "d1_migrations" ("id","name","applied_at") VALUES(3,'0003_nodes_and_subs.sql','2026-12-03 06:19:24');
 CREATE TABLE files (
   space TEXT NOT NULL,
   path TEXT NOT NULL,
@@ -38,5 +39,31 @@ INSERT INTO "file_versions" ("space","path","version","content","deleted","updat
 INSERT INTO "file_versions" ("space","path","version","content","deleted","updated_at","updated_by") VALUES('proxy','rule-sets/local.yaml',1,replace('# Local rule list: referenced by name in rules/*.yaml (e.g. rule_set: [my-list]).\n# Keep domains and IP ranges in separate lists for the best sing-box DNS.\ntype: local\ndomain_suffix:\n  - example.com\n# domain: [api.example.com]\n# domain_keyword: [example]\n# ip_cidr: [203.0.113.0/24]\n','\n',char(10)),0,'2026-12-01T10:56:17.283Z','stkevintan@hotmail.com');
 INSERT INTO "file_versions" ("space","path","version","content","deleted","updated_at","updated_by") VALUES('proxy','rule-sets/direct.yaml',1,replace('# Remote rule set: provide mihomo, singbox, or both.\n# Single-source text/yaml Clash or .json sing-box URLs are auto-converted for the other client.\ntype: remote\nbehavior: domain # domain | ipcidr | classical\nmihomo: https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/proxy.txt\n# singbox: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/gfw.srs\n','\n',char(10)),0,'2026-12-03T04:46:02.377Z','stkevintan@hotmail.com');
 INSERT INTO "file_versions" ("space","path","version","content","deleted","updated_at","updated_by") VALUES('proxy','rule-sets/direct.yaml',2,replace('# Remote rule set: provide mihomo, singbox, or both.\n# Single-source text/yaml Clash or .json sing-box URLs are auto-converted for the other client.\ntype: remote\nbehavior: domain # domain | ipcidr | classical\nmihomo: https://cdn.jsdelivr.net/gh/Loyalsoldier/clash-rules@release/direct.txt\n# singbox: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/gfw.srs\n','\n',char(10)),0,'2026-12-03T04:47:15.158Z','stkevintan@hotmail.com');
+CREATE TABLE proxy_nodes (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL UNIQUE,
+  type TEXT NOT NULL,
+  server TEXT NOT NULL,
+  port INTEGER NOT NULL,
+  tags TEXT NOT NULL DEFAULT '[]',
+  enabled INTEGER NOT NULL DEFAULT 1,
+  config_enc TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  updated_by TEXT NOT NULL
+);
+INSERT INTO "proxy_nodes" ("id","name","type","server","port","tags","enabled","config_enc","updated_at","updated_by") VALUES('800317c5-64ba-48eb-9ea5-67ffa4660268','divcat','ss','home.divcat.net',33851,'[]',1,'v1:FYpmA7RPfqVeYDvw:OGyY8IdILtc1yPXMYHZ6O5WCIOvgcQTDdIJ4vXaHO0SaDT7XtGnszjctHF4o9cdaZGVhT68vwKuIbyvvi4xu8NiJxv4jNaR62eXapGqLzAR4kvYaeym1KeoRxTC5AaKE2T9h9elz2Hi/WdX9vrLIBdDPFZK97mrr7lSb4mSS2vppotfelzrtQ+QeH/38m6ByfQnQnp5Z6hinN9+Q6vrKN456xHR7YQ==','2026-12-03T06:26:15.700Z','migrate-warden');
+INSERT INTO "proxy_nodes" ("id","name","type","server","port","tags","enabled","config_enc","updated_at","updated_by") VALUES('33c8e6e2-8025-443d-ac73-543affa4a3b3','wasmer','trojan','cu.877774.xyz',443,'[]',1,'v1:lg722G8V7REzC0a0:s6zPaTG3PtB26MDe5f1Eh7iw+KGqr+LWlX9AU3Au8S2jSh1E6abZFz2GEjKSgE+0FOzfeqt+1HjJW1Xb0ub4dYJwNnju3YlLbIFLpT2n09gfUL9U5/ks45RsnoEtzWAKxtXooUak0pM3XK3EPagQ40bh5IGHG1svxF19Y9qvt2FZqhqsJS6quSPe8EzTtLFqMFpxuJUtUEb6asAELKaMOHqO1SZlhVqqEruYhlBZdlQ0OqTSBo6v/AVijid2c5iXB7uUCRcsI7gMljLwskbLxojBDY0AOqUELvjly/6YXOPgM9w6cJhIVw9vzymrgZd9KBdeEw7wcONbDtIKeCGg','2026-12-03T06:26:15.700Z','migrate-warden');
+INSERT INTO "proxy_nodes" ("id","name","type","server","port","tags","enabled","config_enc","updated_at","updated_by") VALUES('43e429a6-679e-4151-8e5a-8df0f048d2f7','xizao','trojan','azure.xizao.tech',443,'[]',1,'v1:hlp4Pw6Zh8qrKWts:fNpcf5WhBbi1bD7Mkxw6hFzDXgQgl6L2QvF0FLOPYXyvuJM/wR7Y95LzrpAgxSuTy9REJTb8B3T+UF8EgOvcBMoVZHaJoBKo0YgmPHlpWTRIH7Q3bwQDU0e0ScPSdKI4y7RnyEso1+zyE2e/o6mjhfZqbkJlhNt9MVenyDXd','2026-12-03T06:26:15.700Z','migrate-warden');
+CREATE TABLE proxy_subscriptions (
+  name TEXT PRIMARY KEY,
+  rules TEXT NOT NULL,
+  nodes_json TEXT,
+  token_hash TEXT NOT NULL UNIQUE,
+  token_enc TEXT NOT NULL,
+  version INTEGER NOT NULL DEFAULT 1,
+  updated_at TEXT NOT NULL,
+  updated_by TEXT NOT NULL
+);
+INSERT INTO "proxy_subscriptions" ("name","rules","nodes_json","token_hash","token_enc","version","updated_at","updated_by") VALUES('test','default','{"names":["divcat","xizao","wasmer"]}','c05cfebdeadd5802128a61a5012a7ebef11ed86f2654bef2dfb73ae9b4738b65','v1:gsLCwG8p/ySXmb6A:fbXyM58S0lZA5ly22JbGbqfO9Lnj4shr5jyYd0/+8Py7gZ+Gth2TML0dZcYRJBgg',1,'2026-12-03T06:26:15.700Z','migrate-warden');
 DELETE FROM sqlite_sequence;
-INSERT INTO "sqlite_sequence" ("name","seq") VALUES('d1_migrations',2);
+INSERT INTO "sqlite_sequence" ("name","seq") VALUES('d1_migrations',3);
