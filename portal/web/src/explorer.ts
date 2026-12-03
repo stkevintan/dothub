@@ -12,15 +12,15 @@ export interface ProxyGroups {
   templates: StoredFile[];
 }
 
-/** Group proxy-space files into the three VS Code explorer sections; subscriptions/ is managed in its own view. */
+/** Group proxy-space files into the three VS Code explorer sections; legacy nodes/subscriptions/lists are hidden. */
 export function groupProxyFiles(files: Iterable<StoredFile>): ProxyGroups {
   const routing: StoredFile[] = [];
   const ruleSets: StoredFile[] = [];
   const templates: StoredFile[] = [];
   for (const f of files) {
-    if (f.path.startsWith("subscriptions/")) continue;
+    if (f.path.startsWith("subscriptions/") || f.path.startsWith("lists/") || f.path.startsWith("config/")) continue;
     if (f.path.startsWith("rules/")) routing.push(f);
-    else if (f.path.startsWith("rule-sets/") || f.path.startsWith("lists/")) ruleSets.push(f);
+    else if (f.path.startsWith("rule-sets/")) ruleSets.push(f);
     else templates.push(f);
   }
   const byPath = (a: StoredFile, b: StoredFile) => a.path.localeCompare(b.path);

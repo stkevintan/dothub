@@ -1,23 +1,21 @@
 /**
- * cfg-portal: the config portal served at https://sub.divcat.net/ui.
+ * Portal handler served at /ui and /ui/* inside the single sub-worker.
  *
- * It has no public route: sub-worker forwards /ui and /ui/* here through a service
- * binding. Every request, static files included, must carry a valid Cloudflare Access
- * JWT for an allowed email (see access.ts). Config files live in D1 (store.ts, design
- * section 13); secrets in the Warden bot vault can be set and deleted but never read back
- * (secrets.ts).
+ * Every request, static files included, must carry a valid Cloudflare Access JWT for an allowed
+ * email (see access.ts). Config files, structured proxy nodes, and subscriptions all live in D1;
+ * node credentials and subscription tokens are encrypted at rest with ENCRYPTION_KEY.
  */
 import { AccessError, verifyAccess, type FetchCerts, type Identity } from "./access.js";
+import { checkApi } from "./check.js";
 import { GitHub, HttpError, editable, type Fetch } from "./github.js";
-import { BitwardenError } from "@webfuse/bitwarden-sdk";
-import { syncSubscriptionsToKv } from "./kv-publish.js";
-import { secretsApi, vaultFrom, type SecretsEnv } from "./secrets.js";
-import { subscriptionsApi } from "./subscriptions.js";
+import { nodesApi } from "./nodes.js";
+import { ProxyStore } from "./proxy-store.js";
 import { ConflictError, FileStore } from "./store.js";
+import { subscriptionsApi } from "./subscriptions.js";
 import { tar } from "./tar.js";
 import { validateSpace, type Validator } from "./validate.js";
 
-export interface Env extends SecretsEnv {
+export interface Env {
   ASSETS: Fetcher;
   DB: D1Database;
   ACCESS_TEAM_DOMAIN: string;
@@ -27,7 +25,15 @@ export interface Env extends SecretsEnv {
   SPACES: string;
   /** Comma-separated spaces machines may download as tar (Access service tokens). */
   EXPORT_SPACES?: string;
-  /** Used only to start and watch the publish workflow. */
+  /** Public base URL for subscription links, e.g. https://sub.divcat.net */
+  SUB_BASE_URL?: string;
+  /** Proxy space name in D1 (default: "proxy"). */
+  SUB_SPACE?: string;
+  /** JSON: { repo, workflow, ref } — on-demand per-profile sing-box / mihomo check workflow. */
+  VERIFY?: string;
+  /** AES-256-GCM secret for encrypting node credentials & subscription tokens in D1. */
+  ENCRYPTION_KEY?: string;
+  /** Optional GitHub token used only to trigger/list the on-demand verify-profile workflow. */
   GITHUB_TOKEN?: string;
 }
 
@@ -36,8 +42,6 @@ export interface Space {
   /** Editable path prefixes ("" = anything). */
   paths: string[];
   validate: Validator;
-  /** Start the publish workflow after a change. */
-  publish?: boolean;
 }
 
 /** Injected in tests. */
@@ -76,7 +80,17 @@ function spaces(env: Env): Space[] {
 
 const MAX_FILE = 256 * 1024;
 
-async function api(req: Request, url: URL, env: Env, deps: Deps, who: Identity): Promise<Response> {
+async function referencedRules(proxy: ProxyStore): Promise<Map<string, string[]>> {
+  const out = new Map<string, string[]>();
+  for (const s of await proxy.listSubs()) {
+    const list = out.get(s.rules) ?? [];
+    list.push(s.name);
+    out.set(s.rules, list);
+  }
+  return out;
+}
+
+async function api(req: Request, url: URL, env: Env, who: Identity): Promise<Response> {
   const route = url.pathname.slice("/ui/api".length);
   const list = spaces(env);
   if (route === "/me") return json({ email: who.email });
@@ -85,10 +99,9 @@ async function api(req: Request, url: URL, env: Env, deps: Deps, who: Identity):
   const space = list.find((s) => s.name === url.searchParams.get("space"));
   if (!space) return json({ error: "unknown space" }, 404);
   const store = new FileStore(env.DB);
+  const proxy = new ProxyStore(env.DB);
   const path = url.searchParams.get("path") ?? "";
   const checkPath = () => editable({ repo: space.name, paths: space.paths }, path);
-  const syncAfterSave = async () =>
-    space.publish ? (await syncSubscriptionsToKv(env, store, vaultFrom(env, deps.fetch))).status : "off";
 
   if (route === "/files" && req.method === "GET") return json({ files: await store.list(space.name) });
 
@@ -103,17 +116,17 @@ async function api(req: Request, url: URL, env: Env, deps: Deps, who: Identity):
       current.set(path, body.content);
     } else current.delete(path);
     try {
-      validateSpace(space.validate, current, path);
+      validateSpace(space.validate, current, path, space.validate === "proxy" ? await referencedRules(proxy) : undefined);
     } catch (e) {
       return json({ error: (e as Error).message }, 422);
     }
     try {
       if (req.method === "PUT") {
         const version = await store.put(space.name, path, body!.content as string, base, who.email);
-        return json({ ok: true, version, publish: await syncAfterSave() });
+        return json({ ok: true, version });
       }
       await store.delete(space.name, path, base, who.email);
-      return json({ ok: true, publish: await syncAfterSave() });
+      return json({ ok: true });
     } catch (e) {
       if (e instanceof ConflictError) return json({ error: e.message, version: e.current }, 409);
       throw e;
@@ -130,9 +143,6 @@ async function api(req: Request, url: URL, env: Env, deps: Deps, who: Identity):
     if (!editable({ repo: space.name, paths: space.paths }, from) || !editable({ repo: space.name, paths: space.paths }, to)) {
       return json({ error: "path not editable" }, 403);
     }
-    if (space.validate === "proxy" && (from.startsWith("subscriptions/") || to.startsWith("subscriptions/"))) {
-      return json({ error: "subscriptions cannot be renamed here; manage them on the Subscriptions page" }, 403);
-    }
     const current = new Map((await store.list(space.name)).map((f) => [f.path, f.content]));
     const content = current.get(from);
     if (content === undefined) return json({ error: `${from} not found` }, 404);
@@ -140,14 +150,15 @@ async function api(req: Request, url: URL, env: Env, deps: Deps, who: Identity):
     current.delete(from);
     current.set(to, content);
     try {
-      validateSpace(space.validate, current, to);
-      validateSpace(space.validate, current, from);
+      const refs = space.validate === "proxy" ? await referencedRules(proxy) : undefined;
+      validateSpace(space.validate, current, to, refs);
+      validateSpace(space.validate, current, from, refs);
     } catch (e) {
       return json({ error: (e as Error).message }, 422);
     }
     try {
       const version = await store.rename(space.name, from, to, base, who.email);
-      return json({ ok: true, version, publish: await syncAfterSave() });
+      return json({ ok: true, version });
     } catch (e) {
       if (e instanceof ConflictError) return json({ error: e.message, version: e.current }, 409);
       throw e;
@@ -189,7 +200,7 @@ export async function handle(req: Request, env: Env, deps: Deps = defaultDeps): 
     return new Response(`forbidden: ${msg}`, { status: 403, headers: SECURITY_HEADERS });
   }
 
-  // Exports (tar of a space) are what machines download, e.g. dotfiles for chezmoi.
+  // Exports (tar of a space) are what machines download (e.g. dotfiles).
   const exp = url.pathname.match(/^\/ui\/api\/export\/([a-z0-9-]+)\.tar$/);
   const exportable = (env.EXPORT_SPACES || "").split(",").map((x) => x.trim()).filter(Boolean);
   if (exp && req.method === "GET") {
@@ -199,37 +210,35 @@ export async function handle(req: Request, env: Env, deps: Deps = defaultDeps): 
       headers: { "content-type": "application/x-tar", "content-disposition": `attachment; filename="${exp[1]}.tar"`, ...SECURITY_HEADERS },
     });
   }
-  // Machines (Access service tokens) may only download exports.
   if (who.service) return json({ error: "machines may only download exports" }, 403);
 
   if (url.pathname.startsWith("/ui/api/")) {
     const route = url.pathname.slice("/ui/api".length);
-    const gh = env.GITHUB_TOKEN ? new GitHub(env.GITHUB_TOKEN, deps.fetch) : undefined;
-    const list = (space: string) => new FileStore(env.DB).list(space);
-    if (route === "/subscriptions" || route.startsWith("/subscriptions/")) {
-      if (req.method !== "GET" && req.headers.get("x-portal") !== "1") return json({ error: "missing X-Portal header" }, 403);
-      const vault = vaultFrom(env, deps.fetch);
-      if (!vault) return json({ error: "vault is not configured (run the deploy to bootstrap it)" }, 503);
-      try {
-        return await subscriptionsApi(req, route, env, new FileStore(env.DB), vault, gh, who.email);
-      } catch (e) {
-        return json({ error: e instanceof BitwardenError ? e.message : "internal error" }, 502);
-      }
-    }
-    if (route === "/nodes" || route.startsWith("/nodes/") || route === "/publish" || route === "/check" || route === "/secrets" || route.startsWith("/secrets/")) {
-      // Mutations need a header a cross-site form cannot send.
-      if (req.method !== "GET" && req.headers.get("x-portal") !== "1") return json({ error: "missing X-Portal header" }, 403);
-      return secretsApi(req, route, env, deps.fetch, gh, list, new FileStore(env.DB));
-    }
     if (req.method !== "GET" && req.headers.get("x-portal") !== "1") return json({ error: "missing X-Portal header" }, 403);
+    const space = env.SUB_SPACE || "proxy";
+    const store = new FileStore(env.DB);
+    const proxy = new ProxyStore(env.DB);
+    const gh = env.GITHUB_TOKEN ? new GitHub(env.GITHUB_TOKEN, deps.fetch) : undefined;
+
+    if (route === "/check") {
+      return checkApi(req, env.VERIFY, space, store, proxy, gh);
+    }
+    if (route === "/nodes" || route.startsWith("/nodes/")) {
+      if (!env.ENCRYPTION_KEY) return json({ error: "ENCRYPTION_KEY is not configured" }, 503);
+      return nodesApi(req, route, env.ENCRYPTION_KEY, space, store, proxy, who.email);
+    }
+    if (route === "/subscriptions" || route.startsWith("/subscriptions/")) {
+      if (!env.ENCRYPTION_KEY) return json({ error: "ENCRYPTION_KEY is not configured" }, 503);
+      return subscriptionsApi(req, url, route, env.DB, env.ENCRYPTION_KEY, space, env.SUB_BASE_URL || url.origin, store, proxy, who.email);
+    }
+
     const t1 = Date.now();
     let res: Response;
     try {
-      res = await api(req, url, env, deps, who);
+      res = await api(req, url, env, who);
     } catch (e) {
       res = e instanceof HttpError ? json({ error: e.message }, e.status) : json({ error: "internal error" }, 500);
     }
-    // Where the time goes (visible in the browser's network panel).
     res.headers.set("server-timing", `access;dur=${t1 - t0}, api;dur=${Date.now() - t1}`);
     return res;
   }
@@ -245,7 +254,3 @@ export async function handle(req: Request, env: Env, deps: Deps = defaultDeps): 
   );
   return out;
 }
-
-export default {
-  fetch: (req: Request, env: Env) => handle(req, env),
-} satisfies ExportedHandler<Env>;

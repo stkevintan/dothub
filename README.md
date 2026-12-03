@@ -1,96 +1,92 @@
 # sub-worker
 
-A personal proxy subscription service on Cloudflare's free tier. One config in git
-renders to both **mihomo (Clash.Meta)** and **sing-box**; secrets live in a
-Bitwarden-compatible vault (e.g. [Warden](https://github.com/stkevintan/warden-worker)).
+A personal proxy subscription & dotfiles portal on Cloudflare's free tier: **1 Cloudflare Worker + 1 D1 database**.
+One config renders live on every request to both **mihomo (Clash.Meta)** and **sing-box**;
+node credentials and subscription tokens are encrypted at rest in D1 (AES-256-GCM with `ENCRYPTION_KEY`).
 
 ```
-D1 config + bot vault  ──(Portal: validate → render)──▶  Workers KV  ──▶  Worker
-   (portal edits)        (optional CI: deploy / Check)                    GET /<token>/mihomo
-                                                                          GET /<token>/singbox
+Portal UI (/ui/*, Cloudflare Access)
+        │
+        ▼
+  D1 (files + encrypted proxy_nodes + proxy_subscriptions)
+        │
+        ▼  (live render on request)
+  Single Worker (sub-worker)
+   ├─ GET /<token>/mihomo | /clash | /singbox
+   ├─ GET /<token>/lists/<name>.json | .list
+   └─ GET /gh/<owner>/<repo>/<ref>/<path>
 ```
 
-- **Config portal (`cfg-portal`)** validates syntax & schema on every save and syncs rendered
-  subscriptions straight to `SUBS` Workers KV. Full CI publish (`deploy.yml`) is optional.
-- **On-demand Check** (`verify-profile.yml`, triggered from each profile's **Check** button in the
-  portal) runs the real `sing-box check` and `mihomo -t` binaries on that profile when you want
-  client-binary verification.
-- **The Worker (`sub-worker`)** only serves KV content to holders of a token. It never sees the vault.
+- **No Publish step, no Workers KV, no Bitwarden dependency**: edits to nodes, rules, or subscriptions
+  take effect immediately on the next client refresh.
+- **Live Preview & On-demand Check**: inspect rendered Mihomo / sing-box configs straight in the
+  portal (**Preview**), or trigger `verify-profile.yml` (**Check**) to verify a profile with real
+  `sing-box check` and `mihomo -t` binaries in GitHub Actions.
+- **Encrypted at rest**: `proxy_nodes.config_enc` and `proxy_subscriptions.token_enc` are encrypted
+  with AES-256-GCM before hitting D1, so nightly SQL backups (`backup.yml`) never contain plaintext
+  credentials.
 
-## Config portal
+## Portal
 
-`https://sub.divcat.net/ui` is a mobile-friendly editor for this repo (and later the dotfiles repo),
-behind Cloudflare Access with Microsoft login. Code in `portal/` (Worker `cfg-portal`, reached via a
-service binding from `sub-worker`); design in [`docs/portal-design.md`](docs/portal-design.md).
-Its GitHub token comes from the bot-vault item `portal-github-token`; Access settings are the
-`[vars]` in `portal/wrangler.toml`.
+`https://sub.divcat.net/ui` is served directly by the same `sub-worker` Worker (via Cloudflare
+Workers Static Assets + `run_worker_first = true`), behind Cloudflare Access.
+
+- **Subscriptions**: create/manage per-device subscriptions, filter nodes by tag/name/regex, copy
+  Mihomo/sing-box links, live **Preview**, rotate tokens, and run on-demand **Check**.
+- **Proxy Nodes**: add via form or paste (share links, Clash YAML, sing-box JSON), organize with
+  **tags**, toggle **enabled/disabled** without deleting, and edit without ever exposing stored
+  passwords/UUIDs.
+- **Proxy Rules**: VS Code-style file tree for `rules/`, `rule-sets/` (`rule-local` / `rule-remote`),
+  and `base/` templates, with full version history.
+- **Dotfiles**: manage dotfiles in D1 and export via `machine/cfg` (chezmoi).
 
 ## Files
 
 | Path | What |
 |---|---|
-| *(bot vault)* | Servers: items `node-*`, each holding one share link (ss, vmess, vless incl. Reality, trojan, hysteria2, tuic), added from the portal. An optional `config/nodes.yaml` can instead list nodes, airport subscriptions (mihomo only) or another `vault_nodes.prefix` |
-| `defaults/rules/<name>.yaml` (seed; live copies in D1) | Rule sets: `default` (mainland direct, the rest proxied) and `blacklist` (only listed sites proxied, `final: DIRECT`). |
-| *(D1)* `subscriptions/<name>.yaml` | A subscription: rule set + node selection; its token is the bot-vault item `sub-<name>`; link `https://<domain>/<token>/mihomo` or `…/singbox` |
-| | Rule set contents: proxy groups (`select` / `url-test` / `fallback`, members + regex include/exclude), rule sets, rules, final |
-| `defaults/base/mihomo.yaml`, `defaults/base/singbox.json` (seed; live copy in D1) | Everything else (DNS, inbounds, TUN, sniffing). Generated sections are merged in. With `final: DIRECT` the sing-box DNS rules are generated from the route rules (proxied domains: fake IP; the rest: the local server, the one without `detour`), and rule files download through `Proxy` |
-| `src/` | Schema, validation, secret resolution, renderers, CLI |
-| `worker/` | The Cloudflare Worker: subscriptions, public SSH keys, and a rule-file mirror at `/gh/<owner>/<repo>/<ref>/<path>` (repositories in `src/mirror.ts`); and own lists at `/<token>/lists/<name>.json|.list`; deploy renders with `SUB_BASE_URL` so clients download both directly |
-
-## Secret references
-
-| Reference | Value |
-|---|---|
-| `${bw:ITEM}` | login password of item `ITEM` |
-| `${bw:ITEM#username}` / `#password` / `#notes` / `#uri` | that part of the item |
-| `${bw:ITEM#FIELD}` | custom field `FIELD` |
-
-Item names must be unique in the bot vault. `npm run refs` lists every item the config needs.
+| `wrangler.toml` | Unified Cloudflare Worker config (D1 `DB`, `[assets]` from `portal/dist`, Access vars) |
+| `migrations/` | D1 SQL migrations (`files`, `history`, `proxy_nodes`, `proxy_subscriptions`) |
+| `defaults/` | Seed files (`rules/`, `rule-sets/`, `base/mihomo.yaml`, `base/singbox.json`) loaded into D1 on first deploy |
+| `src/` | Schema, AES-256-GCM crypto (`src/crypto.ts`), link/Clash parsers, rule-set converters, renderers, CLI |
+| `worker/` | Single Cloudflare Worker entrypoint: `/ui/*` (Portal), `/<token>/mihomo\|clash\|singbox`, `/<token>/lists/*`, `/gh/*` |
+| `portal/` | Portal API (`portal/worker/`) and Preact SPA (`portal/web/`) |
+| `scripts/migrate-warden-to-d1.ts` | One-time idempotent migration from Bitwarden `node-*` / `sub-token-*` + legacy D1 `subscriptions/*.yaml` into encrypted D1 tables |
 
 ## Commands
 
 ```sh
-npm run check                     # validate + render with fake secrets
-npm run refs                      # vault items the config needs
-npm run render -- --out out --fake && scripts/verify.sh out   # full check with real clients (Linux)
-npm test
+npm run typecheck                 # TypeScript check (worker + portal web)
+npm run build:portal              # Build Portal SPA into portal/dist/ui
+npm run check                     # Validate + render defaults with dummy nodes
+npm test                          # Run vitest suite
 ```
 
-## First-time setup
+## Setup & Secrets
 
-1. **Bot vault account**: register a separate account on your Warden for automation; add the items `npm run refs` lists,
-   and an item `sub-tokens` whose password (and any custom field values) are the subscription tokens
-   (≥ 16 chars each, comma-separated allowed; one per device). Each deploy sets them on the Worker as `SUB_TOKENS`.
-2. **Cloudflare** (`npx wrangler login`):
-   - `npx wrangler kv namespace create SUBS` → put the id in `wrangler.toml`
-   - set the custom domain in `wrangler.toml` `routes`
-   - create an API token with *Workers Scripts: Edit*, *Workers KV Storage: Edit* and *Workers Routes / Zone: Edit* for the zone
-3. **GitHub** (repository settings → Actions secrets and variables):
-   - variable `BW_SERVER` (your Warden URL)
-   - secrets `BW_EMAIL`, `BW_PASSWORD` (bot account), `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`
-4. Push to `main` (or run the *deploy* workflow). Subscribe clients to
-   `https://<domain>/<token>/mihomo` or `https://<domain>/<token>/singbox`.
+1. **Cloudflare**:
+   - Create a D1 database `cfg` and put its `database_id` in `wrangler.toml`.
+   - Set custom domain `routes` and Cloudflare Access `[vars]` in `wrangler.toml`.
+2. **GitHub Actions secrets**:
+   - `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`
+   - `ENCRYPTION_KEY`: random secret (≥ 32 chars, e.g. `openssl rand -base64 32`) synced to the Worker and used by `verify-profile.yml`
+   - `PORTAL_GITHUB_TOKEN` (optional): fine-grained GitHub PAT (`actions: write`) so the Portal's **Check** button can dispatch `verify-profile.yml`
+3. Push to `main` (or run *Deploy*). Subscribe clients to `https://<domain>/<token>/mihomo` or `…/singbox`.
 
-To revoke a link, remove its token from the `sub-tokens` vault item and run *deploy*. Secret-only changes (rotated password in the vault) need a manual *deploy* run.
+### One-time migration from Bitwarden/Warden
 
-## Dotfiles and SSH public keys
+If upgrading from the older Bitwarden-backed setup:
 
-Edited in the portal (Files → space `dotfiles` / `ssh`), stored in D1 with history and backups
-(design section 15).
+```sh
+export ENCRYPTION_KEY="..."   # same value configured on the Worker
+bw list items | npx tsx scripts/migrate-warden-to-d1.ts          # dry run
+bw list items | npx tsx scripts/migrate-warden-to-d1.ts --apply  # idempotent INSERT OR IGNORE into D1
+```
 
-**Dotfiles on a machine** (chezmoi does the applying):
+## Dotfiles
+
+Edited in the portal (**Dotfiles** tab), stored in D1 with history and nightly backups (`backup.yml`).
 
 1. Zero Trust → Access → Service credentials → **Service Tokens** → create one for the machine.
 2. On the portal's Access application add a policy: Action **Service Auth**, Include
-   **Service Token** = that token (a machine can only download `/ui/api/export/dotfiles.tar`).
-3. On the machine: install chezmoi, copy `machine/cfg` into `PATH`, run `cfg init` (paste the
-   token's id and secret), then `cfg diff` / `cfg sync`. Optionally run `cfg sync` from cron.
-
-Secrets in templates come from your own vault on that machine, e.g.
-`{{ (rbw "github-token").data.password }}`; they never pass through the portal.
-
-**SSH public keys**: `keys/<group>.keys` (authorized_keys format) is published at
-`https://<domain>/keys/<group>`. On a server:
-`AuthorizedKeysCommand /usr/bin/curl -fsS https://<domain>/keys/servers` (with
-`AuthorizedKeysCommandUser nobody`), or render `authorized_keys` from a dotfiles template.
-Private keys stay in your personal Warden (SSH-key items).
+   **Service Token** = that token (machines can only download `/ui/api/export/dotfiles.tar`).
+3. On the machine: install chezmoi, copy `machine/cfg` into `PATH`, run `cfg init`, then `cfg diff` / `cfg sync`.

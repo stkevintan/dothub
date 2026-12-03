@@ -16,7 +16,7 @@ export function SaveSheet({
   file: StoredFile;
   text: string;
   close: () => void;
-  saved: (version: number, publish: string) => void;
+  saved: (version: number) => void;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
@@ -25,7 +25,7 @@ export function SaveSheet({
     setError(undefined);
     try {
       const r = await api.save(space, file.path, text, file.version);
-      saved(r.version, r.publish);
+      saved(r.version);
     } catch (e) {
       const err = e as ApiError;
       setError(err.status === 409 ? `${err.message}. Your edit is kept in the editor; reload the file to see the newer version.` : err.message);
@@ -117,7 +117,7 @@ export function HistorySheet({
   );
 }
 
-export type FilePresetId = "rule-local" | "rule-remote" | "routing" | "ssh-keys" | "custom";
+export type FilePresetId = "rule-local" | "rule-remote" | "routing" | "custom";
 
 interface FilePreset {
   id: FilePresetId;
@@ -179,12 +179,6 @@ function presetsFor(space: string): FilePreset[] {
       { id: "custom", label: "custom", title: "New template or config file", desc: "Base client template or custom file (e.g. base/custom.yaml)", placeholder: "base/custom.yaml", template: "" },
     ];
   }
-  if (space === "ssh") {
-    return [
-      { id: "ssh-keys", label: "ssh-keys", title: "New SSH key group", desc: "Authorized public keys published at /keys/<name> → keys/<name>.keys", dir: "keys/", ext: ".keys", placeholder: "servers", template: "# ssh-ed25519 AAAA… comment\n" },
-      { id: "custom", label: "custom", title: "New file", desc: "Any editable path in this space", placeholder: "keys/extra.keys", template: "" },
-    ];
-  }
   return [{ id: "custom", label: "custom", title: `New file in ${space}`, desc: "Relative file path in this space", placeholder: "dot_zshrc", template: "" }];
 }
 
@@ -196,7 +190,6 @@ function defaultPresetFor(space: string, initialDir?: string, lockedPreset?: Fil
     if (initialDir) return "custom";
     return "rule-local";
   }
-  if (space === "ssh") return !initialDir || initialDir === "keys/" ? "ssh-keys" : "custom";
   return "custom";
 }
 

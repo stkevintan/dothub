@@ -1,5 +1,5 @@
 import { parse, stringify } from "yaml";
-import { nodesFileSchema, rulesFileSchema, validate, type Config } from "../schema.js";
+import { nodesFileSchema, rulesFileSchema, validate, type Config, type Node } from "../schema.js";
 import { parseNodeValue } from "../clash.js";
 import { fakeLookup, resolveSecrets, shapeFakes, type Lookup } from "../secrets.js";
 import { selectNodes, type Selection } from "../subscriptions.js";
@@ -8,8 +8,12 @@ import { renderSingbox } from "./singbox.js";
 import { mirrored } from "../mirror.js";
 import { inferMihomoFormat, isDomainOnly, parseList, parseRuleSetFile, type RuleList } from "../lists.js";
 
+export type TaggedNode = Node & { tags?: string[] };
+
 export interface Sources {
-  nodesYaml: string;
+  nodesYaml?: string;
+  /** Structured nodes loaded directly from D1 (replaces Bitwarden vault_nodes). */
+  nodes?: TaggedNode[];
   rulesYaml: string;
   mihomoBaseYaml: string;
   singboxBaseJson: string;
@@ -67,8 +71,8 @@ function load(src: Sources, listBase: string): Config {
   };
   let nodes, rules;
   try {
-    // No config/nodes.yaml: nodes come from the bot vault (items named node-*).
-    nodes = nodesFileSchema.parse(src.nodesYaml.trim() ? (parse(src.nodesYaml) ?? {}) : { vault_nodes: { prefix: "node-" } });
+    // No config/nodes.yaml: nodes come from D1 proxy_nodes (or vault_nodes in legacy callers).
+    nodes = nodesFileSchema.parse(src.nodesYaml?.trim() ? (parse(src.nodesYaml) ?? {}) : src.nodes !== undefined ? {} : { vault_nodes: { prefix: "node-" } });
   } catch (e) {
     throw where("config/nodes.yaml", e);
   }
@@ -149,15 +153,24 @@ export function render(src: Sources, lookup: Lookup, links: VaultLink[] = [], se
   const fake = lookup === fakeLookup;
   const loaded = load(src, (opts.listBase ?? PLACEHOLDER_LIST_BASE).replace(/\/+$/, ""));
   const skipped: string[] = [];
-  const fromVault = loaded.vault_nodes ? (fake ? [FAKE_VAULT_NODE] : vaultNodes(loaded.vault_nodes.prefix, links, skipped)) : [];
-  const all = [...loaded.nodes, ...fromVault];
+  const directNodes: TaggedNode[] = src.nodes ?? [];
+  const fromVault: TaggedNode[] = loaded.vault_nodes ? (fake ? [FAKE_VAULT_NODE] : vaultNodes(loaded.vault_nodes.prefix, links, skipped)) : [];
+  const all: TaggedNode[] = [...loaded.nodes, ...directNodes, ...fromVault];
+  if (fake && !all.length) all.push(FAKE_VAULT_NODE);
   // With fake secrets the real node names are unknown: keep the placeholder.
-  const raw = { ...loaded, nodes: fake ? all : selectNodes(all, selection).nodes };
+  const picked = fake ? all : selectNodes(all, selection).nodes;
+  const cleanNodes: Node[] = picked.map((n) => {
+    const { tags: _tags, ...rest } = n;
+    return rest as Node;
+  });
+  const raw = { ...loaded, nodes: cleanNodes };
   if (!raw.nodes.length && !raw.providers.length)
     throw new NoNodesError(
-      loaded.vault_nodes
-        ? `no nodes yet: add a share link as a bot-vault item named "${loaded.vault_nodes.prefix}…" (portal → Secrets → Add node)`
-        : "no nodes: add some to config/nodes.yaml, or remove it to use the bot vault",
+      src.nodes !== undefined
+        ? "no nodes yet: add a node on the Nodes page"
+        : loaded.vault_nodes
+          ? `no nodes yet: add a share link as a bot-vault item named "${loaded.vault_nodes.prefix}…" (portal → Nodes → Add node)`
+          : "no nodes: add some on the Nodes page",
     );
   const groups = validate(raw);
   // Secrets are resolved only after validation, so error messages never contain them.

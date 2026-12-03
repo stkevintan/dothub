@@ -41,27 +41,13 @@ jobs:
           path: .cache/bin
           key: verify-bins-${{ hashFiles('scripts/verify.sh') }}
 
-      - name: Pull proxy config from D1
+      - name: Pull proxy config from D1 (for rules check)
+        if: inputs.kind == 'rules'
         run: npx tsx scripts/d1-config.ts pull --space proxy --dir "$RUNNER_TEMP/config"
 
-      - name: Fetch bot vault (for subscription check)
-        if: inputs.kind == 'subscription'
-        env:
-          BW_SERVER: ${{ vars.BW_SERVER }}
-          BW_EMAIL: ${{ secrets.BW_EMAIL }}
-          BW_PASSWORD: ${{ secrets.BW_PASSWORD }}
-        run: |
-          npm install -g @bitwarden/cli@2026.7.0 >/dev/null
-          bw config server "$BW_SERVER" >/dev/null
-          BW_SESSION="$(bw login "$BW_EMAIL" "$BW_PASSWORD" --raw)"
-          echo "::add-mask::$BW_SESSION"
-          export BW_SESSION
-          bw sync >/dev/null
-          umask 077
-          bw list items > "$RUNNER_TEMP/vault.json"
-          bw logout >/dev/null
-
       - name: Render and verify profile with sing-box and mihomo
+        env:
+          ENCRYPTION_KEY: ${{ secrets.ENCRYPTION_KEY }}
         run: |
           if ! [[ "$PROFILE_NAME" =~ ^[A-Za-z0-9._-]+$ ]]; then
             echo "::error::invalid profile name: $PROFILE_NAME"
@@ -69,19 +55,15 @@ jobs:
           fi
           umask 077
           mkdir -p out
-          export CONFIG_ROOT="$RUNNER_TEMP/config"
           export SUB_BASE_URL="https://sub.divcat.net"
           if [ "$PROFILE_KIND" = "rules" ]; then
+            export CONFIG_ROOT="$RUNNER_TEMP/config"
             npx tsx src/cli.ts check --rules "$PROFILE_NAME" --out out
           else
-            npx tsx src/cli.ts render-all --only "$PROFILE_NAME" --out out < "$RUNNER_TEMP/vault.json"
-            if [ ! -d "out/$PROFILE_NAME" ]; then
-              echo "::error::subscription $PROFILE_NAME failed to render (see above)"
-              exit 1
-            fi
+            npx tsx scripts/d1-config.ts render-sub --name "$PROFILE_NAME" --out out
           fi
           scripts/verify.sh "out/$PROFILE_NAME"
 
-      - name: Remove secrets
+      - name: Clean up
         if: always()
-        run: rm -rf out "$RUNNER_TEMP/vault.json"
+        run: rm -rf out

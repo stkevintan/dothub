@@ -416,3 +416,20 @@ label.check { flex-direction: row !important; align-items: center; gap: 6px !imp
 .with-btn input { flex: 1; min-width: 0; }
 .issues { margin: 0; padding-left: 18px; color: var(--danger); font-size: 13px; }
 .preview .hint { overflow-wrap: anywhere; }
+.tag-filter { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.tag-pill {
+  min-height: 28px !important; padding: 0 10px !important; border-radius: 999px !important;
+  font-size: 12px; color: var(--muted);
+}
+.tag-pill.on { border-color: var(--accent) !important; color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--bg)) !important; }
+.badge-tag, .badge-muted {
+  display: inline-block; margin-left: 6px; padding: 1px 7px; border-radius: 999px; font-size: 11px; vertical-align: middle;
+}
+.badge-tag { background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); }
+.badge-muted { border: 1px solid var(--line); color: var(--muted); }
+.row.disabled-row { opacity: 0.58; }
+.preview-code {
+  margin: 0; padding: 12px; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--side); font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 12px; line-height: 1.5; max-height: 62dvh; overflow: auto; white-space: pre;
+}

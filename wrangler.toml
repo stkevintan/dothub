@@ -8,19 +8,32 @@ preview_urls = false
 # Custom domain (must be a zone on the Cloudflare account).
 routes = [{ pattern = "sub.divcat.net", custom_domain = true }]
 
-# The config portal at /ui (portal/wrangler.toml). Deploy cfg-portal first.
-services = [{ binding = "PORTAL", service = "cfg-portal" }]
+# Portal SPA served at /ui and /ui/* (Access JWT checked on every request).
+[assets]
+directory = "./portal/dist"
+binding = "ASSETS"
+html_handling = "auto-trailing-slash"
+not_found_handling = "none"
+run_worker_first = true
 
-# Read-only use: public SSH keys (space "ssh") for /keys/<group>.
 [[d1_databases]]
 binding = "DB"
 database_name = "cfg-portal"
 database_id = "64f1c568-d255-4d5e-b132-4608c1180fe5"
-
-[[kv_namespaces]]
-binding = "SUBS"
-id = "ebca8d3253f645dabfa988c3f620b9d2"
+migrations_dir = "migrations"
 
 [vars]
-PROFILE_NAME = "sub"
+# Cloudflare Zero Trust team domain and the Access application's AUD tag.
+ACCESS_TEAM_DOMAIN = "https://divcat.cloudflareaccess.com"
+ACCESS_AUD = "a52043f69ae6eb5df44545c83cc23cbd9f932f6028cbf3670b8b7ff48ca2c56f"
+ALLOWED_EMAILS = "stkevintan@hotmail.com"
+SPACES = '[{"name":"proxy","paths":["rules/","rule-sets/","base/"],"validate":"proxy"},{"name":"dotfiles","paths":[""],"validate":"syntax"}]'
+EXPORT_SPACES = "dotfiles"
+SUB_BASE_URL = "https://sub.divcat.net"
+# On-demand real client (sing-box / mihomo) check for a single subscription or routing profile.
+VERIFY = '{"repo":"stkevintan/sub-worker","workflow":"verify-profile.yml","ref":"main"}'
+
+# Worker secrets:
+#   ENCRYPTION_KEY — AES-256-GCM key for encrypting node credentials & subscription tokens in D1
+#   GITHUB_TOKEN   — optional GitHub token for dispatching/listing verify-profile.yml
 

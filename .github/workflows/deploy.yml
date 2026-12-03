@@ -14,8 +14,6 @@ concurrency:
 
 jobs:
   deploy:
-    # Skipped until first-time setup sets the BW_SERVER variable (see README).
-    if: vars.BW_SERVER != ''
     runs-on: ubuntu-latest
     env:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -29,85 +27,21 @@ jobs:
       - run: npm ci
       - run: npm test
 
-      - name: Fetch the bot vault
-        env:
-          BW_SERVER: ${{ vars.BW_SERVER }}
-          BW_EMAIL: ${{ secrets.BW_EMAIL }}
-          BW_PASSWORD: ${{ secrets.BW_PASSWORD }}
-        run: |
-          # Pinned before 2026.8: newer CLIs run a user-key-id backfill that Warden does not implement (404).
-          npm install -g @bitwarden/cli@2026.7.0 >/dev/null
-          bw config server "$BW_SERVER" >/dev/null
-          BW_SESSION="$(bw login "$BW_EMAIL" "$BW_PASSWORD" --raw)"
-          echo "::add-mask::$BW_SESSION"
-          export BW_SESSION
-          bw sync >/dev/null
-          umask 077
-          bw list items > "$RUNNER_TEMP/vault.json"
-          # Portal vault client: derive its login hash and user key here (KDF is too slow
-          # for a Worker), then prove it interoperates with bw before deploying it.
-          npx tsx scripts/portal-bootstrap.ts > "$RUNNER_TEMP/bootstrap.json"
-          npx tsx scripts/bw-selftest.ts < "$RUNNER_TEMP/bootstrap.json"
-          bw logout >/dev/null
-
-      # Code goes first and does not depend on the proxy config, so a broken config can
-      # still be fixed from the portal. cfg-portal before sub-worker (service binding).
       - name: Config store (D1) migrations and first-run seed
         run: |
-          npx wrangler d1 migrations apply cfg-portal --remote -c portal/wrangler.toml
+          npx wrangler d1 migrations apply cfg-portal --remote -c wrangler.toml
           npx tsx scripts/d1-config.ts push --space proxy --dir defaults --if-empty --by seed
 
-      - name: Deploy the Workers (cfg-portal, sub-worker)
+      - name: Build portal and deploy single Worker
+        env:
+          ENCRYPTION_KEY: ${{ secrets.ENCRYPTION_KEY }}
+          PORTAL_GITHUB_TOKEN: ${{ secrets.PORTAL_GITHUB_TOKEN }}
         run: |
           npm run -s build:portal
-          npx wrangler deploy -c portal/wrangler.toml
-          npx wrangler secret bulk "$RUNNER_TEMP/bootstrap.json" -c portal/wrangler.toml
-          umask 077
-          npm run -s secret portal-github-token < "$RUNNER_TEMP/vault.json" > "$RUNNER_TEMP/gh-token"
-          if [ -s "$RUNNER_TEMP/gh-token" ]; then
-            npx wrangler secret put GITHUB_TOKEN -c portal/wrangler.toml < "$RUNNER_TEMP/gh-token"
-          else
-            echo "::warning::bot vault has no item portal-github-token; the portal cannot read GitHub"
-          fi
-          rm -f "$RUNNER_TEMP/gh-token"
           npx wrangler deploy
-
-      - name: Render subscriptions
-        id: render
-        run: |
-          umask 077
-          mkdir -p out
-          # The config lives in D1 (design section 13); render from a fresh copy of it.
-          npx tsx scripts/d1-config.ts pull --space proxy --dir "$RUNNER_TEMP/config"
-          export CONFIG_ROOT="$RUNNER_TEMP/config"
-          # Rule files come from this Worker's mirror (src/mirror.ts), own lists from /<token>/lists.
-          export SUB_BASE_URL="https://sub.divcat.net"
-          code=0
-          npx tsx src/cli.ts render-all --out out < "$RUNNER_TEMP/vault.json" || code=$?
-          if [ "$code" = 3 ]; then
-            echo "::notice::Nothing to publish yet (no subscriptions or no nodes); published subscriptions are left as they are."
-            echo "skip=true" >> "$GITHUB_OUTPUT"
-            exit 0
+          if [ -n "$ENCRYPTION_KEY" ]; then
+            printf '%s' "$ENCRYPTION_KEY" | npx wrangler secret put ENCRYPTION_KEY
           fi
-          exit "$code"
-
-      # Each subscription is checked on its own; one that fails keeps its previous version.
-      - name: Check each subscription with sing-box and mihomo
-        if: steps.render.outputs.skip != 'true'
-        run: |
-          : > out/check-failed
-          for d in out/*/; do
-            name=$(basename "$d")
-            if ! scripts/verify.sh "$d"; then
-              echo "::error::subscription $name failed the client check"
-              echo "$name" >> out/check-failed
-            fi
-          done
-
-      - name: Publish subscriptions
-        if: steps.render.outputs.skip != 'true'
-        run: npx tsx scripts/publish.ts out out/check-failed
-
-      - name: Remove secrets
-        if: always()
-        run: rm -rf out "$RUNNER_TEMP/vault.json" "$RUNNER_TEMP/gh-token" "$RUNNER_TEMP/bootstrap.json"
+          if [ -n "$PORTAL_GITHUB_TOKEN" ]; then
+            printf '%s' "$PORTAL_GITHUB_TOKEN" | npx wrangler secret put GITHUB_TOKEN
+          fi

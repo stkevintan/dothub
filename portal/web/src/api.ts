@@ -37,37 +37,6 @@ async function get<T>(path: string, params: Record<string, string> = {}): Promis
   return j as T;
 }
 
-export const api = {
-  me: () => get<{ email: string }>("/me"),
-  spaces: () => get<Space[]>("/spaces"),
-  files: (space: string) => get<{ files: StoredFile[] }>("/files", { space }),
-  save: (space: string, path: string, content: string, baseVersion: number) =>
-    send<{ ok: true; version: number; publish: string }>("PUT", `/files?${new URLSearchParams({ space, path })}`, { content, baseVersion }),
-  remove: (space: string, path: string, baseVersion: number) =>
-    send<{ ok: true; publish: string }>("DELETE", `/files?${new URLSearchParams({ space, path })}`, { baseVersion }),
-  rename: (space: string, from: string, to: string, baseVersion: number) =>
-    send<{ ok: true; version: number; publish: string }>("POST", `/files/rename?${new URLSearchParams({ space })}`, { from, to, baseVersion }),
-  history: (space: string, path: string) => get<{ versions: Version[] }>("/history", { space, path }),
-  version: (space: string, path: string, version: number) => get<{ content: string }>("/history", { space, path, version: String(version) }),
-};
-
-export interface SecretItem {
-  id: string;
-  name: string;
-  hasPassword: boolean;
-  fieldNames: string[];
-  revisionDate?: string;
-  /** Managed by the portal/CI: shown but not editable here. */
-  protected?: boolean;
-}
-
-export interface Need {
-  ref: string;
-  item: string;
-  field?: string;
-  present: boolean;
-}
-
 async function send<T>(method: string, path: string, body?: unknown): Promise<T> {
   const r = await fetch(`/ui/api${path}`, {
     method,
@@ -80,28 +49,56 @@ async function send<T>(method: string, path: string, body?: unknown): Promise<T>
   return j;
 }
 
-export const secretsApi = {
-  list: () => get<{ items: SecretItem[]; needs: Need[] }>("/secrets"),
-  set: (name: string, body: { field?: string; value?: string; generate?: { length: number } }) =>
-    send<{ ok: true; created: boolean; publish?: string }>("PUT", `/secrets/${encodeURIComponent(name)}`, body),
-  remove: (name: string) => send<{ ok: true; publish?: string }>("DELETE", `/secrets/${encodeURIComponent(name)}`),
+export const api = {
+  me: () => get<{ email: string }>("/me"),
+  spaces: () => get<Space[]>("/spaces"),
+  files: (space: string) => get<{ files: StoredFile[] }>("/files", { space }),
+  save: (space: string, path: string, content: string, baseVersion: number) =>
+    send<{ ok: true; version: number }>("PUT", `/files?${new URLSearchParams({ space, path })}`, { content, baseVersion }),
+  remove: (space: string, path: string, baseVersion: number) =>
+    send<{ ok: true }>("DELETE", `/files?${new URLSearchParams({ space, path })}`, { baseVersion }),
+  rename: (space: string, from: string, to: string, baseVersion: number) =>
+    send<{ ok: true; version: number }>("POST", `/files/rename?${new URLSearchParams({ space })}`, { from, to, baseVersion }),
+  history: (space: string, path: string) => get<{ versions: Version[] }>("/history", { space, path }),
+  version: (space: string, path: string, version: number) => get<{ content: string }>("/history", { space, path, version: String(version) }),
 };
 
 export interface NodeSummary {
-  item: string;
-  name?: string;
-  type?: string;
-  server?: string;
-  port?: number;
-  error?: string;
+  id: string;
+  name: string;
+  type: string;
+  server: string;
+  port: number;
+  tags: string[];
+  enabled: boolean;
+  updated_at: string;
+  updated_by: string;
 }
 
 export const nodesApi = {
-  list: () => get<{ prefix: string; nodes: NodeSummary[] }>("/nodes"),
-  get: (item: string) => get<{ item: string; node: unknown }>(`/nodes/${encodeURIComponent(item)}`),
-  add: (node: unknown) => send<{ ok: true; added: Required<Pick<NodeSummary, "item" | "name" | "type" | "server" | "port">>[]; errors: string[]; publish?: string }>("POST", "/nodes", { node }),
-  import: (text: string, name?: string) => send<{ ok: true; added: Required<Pick<NodeSummary, "item" | "name" | "type" | "server" | "port">>[]; errors: string[]; publish?: string }>("POST", "/nodes", { text, name }),
-  update: (item: string, node: unknown) => send<{ ok: true; node: { name: string }; publish?: string }>("PUT", `/nodes/${encodeURIComponent(item)}`, { node }),
+  list: () => get<{ nodes: NodeSummary[] }>("/nodes"),
+  get: (id: string) => get<{ id: string; tags: string[]; enabled: boolean; node: unknown }>(`/nodes/${encodeURIComponent(id)}`),
+  add: (node: unknown, tags?: string[], enabled?: boolean) =>
+    send<{ ok: true; added: Pick<NodeSummary, "id" | "name" | "type" | "server" | "port" | "tags" | "enabled">[]; errors: string[] }>("POST", "/nodes", {
+      node,
+      tags,
+      enabled,
+    }),
+  import: (text: string, name?: string, tags?: string[]) =>
+    send<{ ok: true; added: Pick<NodeSummary, "id" | "name" | "type" | "server" | "port" | "tags" | "enabled">[]; errors: string[] }>("POST", "/nodes", {
+      text,
+      name,
+      tags,
+    }),
+  update: (id: string, node: unknown, tags?: string[], enabled?: boolean) =>
+    send<{ ok: true; node: { id: string; name: string; tags: string[]; enabled: boolean } }>("PUT", `/nodes/${encodeURIComponent(id)}`, {
+      node,
+      tags,
+      enabled,
+    }),
+  patch: (id: string, body: { enabled?: boolean; tags?: string[] }) =>
+    send<{ ok: true; node: { id: string; name: string; tags: string[]; enabled: boolean } }>("PATCH", `/nodes/${encodeURIComponent(id)}`, body),
+  remove: (id: string) => send<{ ok: true }>("DELETE", `/nodes/${encodeURIComponent(id)}`),
 };
 
 export interface Run {
@@ -115,11 +112,6 @@ export interface Run {
   html_url: string;
 }
 
-export const publishApi = {
-  runs: () => get<{ runs: Run[] }>("/publish"),
-  start: () => send<{ ok: true }>("POST", "/publish"),
-};
-
 export const checkApi = {
   runs: () => get<{ runs: Run[] }>("/check"),
   start: (kind: "subscription" | "rules", name: string) =>
@@ -128,8 +120,15 @@ export const checkApi = {
 
 export interface SubSelection {
   names?: string[];
+  tags?: string[];
   include?: string;
   exclude?: string;
+}
+
+export interface SubNodeRef {
+  name: string;
+  tags: string[];
+  enabled: boolean;
 }
 
 export interface SubscriptionView {
@@ -144,10 +143,12 @@ export interface SubscriptionView {
 }
 
 export const subsApi = {
-  list: () => get<{ rules: string[]; nodes: string[]; subscriptions: SubscriptionView[] }>("/subscriptions"),
-  create: (name: string, rules: string, nodes?: SubSelection) => send<{ ok: true; publish?: string }>("POST", "/subscriptions", { name, rules, nodes }),
+  list: () => get<{ rules: string[]; nodes: SubNodeRef[]; tags: string[]; subscriptions: SubscriptionView[] }>("/subscriptions"),
+  create: (name: string, rules: string, nodes?: SubSelection) => send<{ ok: true; version: number }>("POST", "/subscriptions", { name, rules, nodes }),
   update: (name: string, rules: string, nodes: SubSelection | undefined, baseVersion: number) =>
-    send<{ ok: true; publish?: string }>("PUT", `/subscriptions/${encodeURIComponent(name)}`, { rules, nodes, baseVersion }),
-  regenerate: (name: string) => send<{ ok: true; publish?: string }>("POST", `/subscriptions/${encodeURIComponent(name)}/token`),
-  remove: (name: string) => send<{ ok: true; publish?: string }>("DELETE", `/subscriptions/${encodeURIComponent(name)}`),
+    send<{ ok: true; version: number }>("PUT", `/subscriptions/${encodeURIComponent(name)}`, { rules, nodes, baseVersion }),
+  regenerate: (name: string) => send<{ ok: true }>("POST", `/subscriptions/${encodeURIComponent(name)}/token`),
+  remove: (name: string) => send<{ ok: true }>("DELETE", `/subscriptions/${encodeURIComponent(name)}`),
+  preview: (name: string, format: "mihomo" | "singbox") =>
+    get<{ name: string; format: string; content: string }>(`/subscriptions/${encodeURIComponent(name)}/preview`, { format }),
 };

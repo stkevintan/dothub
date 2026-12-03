@@ -29,7 +29,7 @@ class Stmt {
 
 export function memoryD1(): D1Database {
   const db = new DatabaseSync(":memory:");
-  const dir = new URL("../portal/migrations/", import.meta.url);
+  const dir = new URL("../migrations/", import.meta.url);
   for (const f of readdirSync(dir).sort()) db.exec(readFileSync(new URL(f, dir), "utf8"));
   const d1 = {
     prepare: (sql: string) => new Stmt(db, sql),
