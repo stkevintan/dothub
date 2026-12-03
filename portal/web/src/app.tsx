@@ -587,7 +587,7 @@ export function App() {
                     type="button"
                     class="sec-pill"
                     title="New template or config file"
-                    onClick={() => openNewFile({ dir: "config/", preset: "custom" })}
+                    onClick={() => openNewFile({ dir: "base/", preset: "custom" })}
                   >
                     +
                   </button>

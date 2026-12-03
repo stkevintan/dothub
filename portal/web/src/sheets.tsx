@@ -173,7 +173,7 @@ function presetsFor(space: string): FilePreset[] {
       { id: "rule-local", label: "rule-local", title: "New local rule list", desc: "Domains or IP CIDRs served dynamically by the Worker → rule-sets/<name>.yaml", dir: "rule-sets/", ext: ".yaml", placeholder: "my-work", template: RULE_LOCAL_TEMPLATE },
       { id: "rule-remote", label: "rule-remote", title: "New remote rule set", desc: "Upstream mihomo (.mrs) & sing-box (.srs) URLs → rule-sets/<name>.yaml", dir: "rule-sets/", ext: ".yaml", placeholder: "google", template: RULE_REMOTE_TEMPLATE },
       { id: "routing", label: "routing", title: "New routing profile", desc: "Proxy groups, rules and final action → rules/<name>.yaml", dir: "rules/", ext: ".yaml", placeholder: "global", template: ROUTING_TEMPLATE },
-      { id: "custom", label: "custom", title: "New template or config file", desc: "Base client template or advanced config (e.g. base/... or config/...)", placeholder: "config/nodes.yaml", template: "" },
+      { id: "custom", label: "custom", title: "New template or config file", desc: "Base client template or custom file (e.g. base/custom.yaml)", placeholder: "base/custom.yaml", template: "" },
     ];
   }
   if (space === "ssh") {
