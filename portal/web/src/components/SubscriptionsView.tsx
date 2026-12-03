@@ -52,6 +52,7 @@ export function SubscriptionsView() {
 
   const [runs, setRuns] = useState<Run[]>([]);
   const [requestedAt, setRequestedAt] = useState<Record<string, number>>({});
+  const requestedAtRef = useRef<Record<string, number>>({});
   const pollRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const mountedRef = useRef(true);
 
@@ -80,7 +81,13 @@ export function SubscriptionsView() {
         const r = await checkApi.runs();
         if (!mountedRef.current) return;
         setRuns(r.runs);
-        if (r.runs.some((x) => x.status !== "completed")) pollChecks(5000);
+        const now = Date.now();
+        const pendingReq = Object.entries(requestedAtRef.current).some(([name, ts]) => {
+          if (now - ts >= 30_000) return false;
+          const run = r.runs.find((x) => x.display_title === `Check subscription: ${name}`);
+          return !run || new Date(run.created_at).getTime() < ts - 5000;
+        });
+        if (r.runs.some((x) => x.status !== "completed") || pendingReq) pollChecks(5000);
       } catch {
         // verify workflow may not be configured
       }
@@ -102,7 +109,7 @@ export function SubscriptionsView() {
     const run = runs.find((r) => r.display_title === title);
     const reqAt = requestedAt[name] ?? 0;
     const runAt = run ? new Date(run.created_at).getTime() : 0;
-    if (reqAt && (!run || runAt < reqAt - 5000)) {
+    if (reqAt && Date.now() - reqAt < 30_000 && (!run || runAt < reqAt - 5000)) {
       return { label: "Checking…", variant: "info" as const, busy: true, url: undefined as string | undefined };
     }
     if (!run) return undefined;
@@ -115,7 +122,9 @@ export function SubscriptionsView() {
     setError(undefined);
     try {
       await checkApi.start("subscription", name);
-      setRequestedAt((prev) => ({ ...prev, [name]: Date.now() }));
+      const next = { ...requestedAtRef.current, [name]: Date.now() };
+      requestedAtRef.current = next;
+      setRequestedAt(next);
       pollChecks(2500);
       toast.info(`Started sing-box & mihomo check for "${name}"`);
     } catch (e) {

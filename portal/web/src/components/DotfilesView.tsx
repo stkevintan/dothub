@@ -62,7 +62,7 @@ export function DotfilesView({ onStatus }: DotfilesViewProps) {
   const [subTab, setSubTab] = useState<"files" | "tokens">("files");
 
   const [selected, setSelected] = useState<string>();
-  const [draft, setDraft] = useState("");
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [docEpoch, setDocEpoch] = useState(0);
   const [error, setError] = useState<string>();
   const [expandedKeys, setExpandedKeys] = useState<Record<string, boolean>>({});
@@ -86,12 +86,42 @@ export function DotfilesView({ onStatus }: DotfilesViewProps) {
 
   const byPath = useMemo(() => new Map(files.map((f) => [f.path, f])), [files]);
   const current = selected ? byPath.get(selected) : undefined;
-  const dirty = !!current && draft !== current.content;
+  const draft = current ? (drafts[current.path] ?? current.content) : "";
+  const dirty = !!current && drafts[current.path] !== undefined && drafts[current.path] !== current.content;
 
-  async function loadAll(selectAfter?: string) {
+  function setCurrentDraft(value: string) {
+    if (!current) return;
+    setDrafts((prev) => {
+      if (value === current.content) {
+        if (!(current.path in prev)) return prev;
+        const next = { ...prev };
+        delete next[current.path];
+        return next;
+      }
+      return { ...prev, [current.path]: value };
+    });
+  }
+
+  async function loadAll(
+    selectAfter?: string,
+    opts?: { clearPath?: string; moveDraft?: { from: string; to: string } },
+  ) {
     try {
       const [fr, tr] = await Promise.all([api.files("dotfiles"), dotfilesApi.tokens()]);
       setFiles(fr.files);
+      const validPaths = new Set(fr.files.map((f) => f.path));
+      setDrafts((prev) => {
+        const next: Record<string, string> = {};
+        for (const [k, v] of Object.entries(prev)) {
+          if (k === opts?.clearPath) continue;
+          if (opts?.moveDraft && k === opts.moveDraft.from) {
+            if (validPaths.has(opts.moveDraft.to)) next[opts.moveDraft.to] = v;
+            continue;
+          }
+          if (validPaths.has(k)) next[k] = v;
+        }
+        return next;
+      });
       const discovered = new Set<string>([...DEFAULT_SYSTEMS, ...tr.systems]);
       for (const f of fr.files) {
         const first = f.path.split("/")[0];
@@ -99,15 +129,15 @@ export function DotfilesView({ onStatus }: DotfilesViewProps) {
       }
       setSystems([...discovered].sort());
       setTokens(tr.tokens);
-      const next = selectAfter && fr.files.some((f) => f.path === selectAfter) ? selectAfter : selected;
+      const next = selectAfter && validPaths.has(selectAfter) ? selectAfter : selected;
       const target = (next ? fr.files.find((f) => f.path === next) : undefined) ?? fr.files[0];
       if (target) {
         setSelected(target.path);
-        setDraft(target.content);
-        setDocEpoch((n) => n + 1);
+        if (opts?.clearPath === target.path || target.path !== selected) {
+          setDocEpoch((n) => n + 1);
+        }
       } else {
         setSelected(undefined);
-        setDraft("");
       }
     } catch (e) {
       setError((e as Error).message);
@@ -179,11 +209,10 @@ export function DotfilesView({ onStatus }: DotfilesViewProps) {
   }, [treeNodes]);
 
   function openFile(path: string) {
-    if (dirty && !confirm("Discard unsaved changes?")) return;
+    if (path === selected) return;
     const f = byPath.get(path);
     if (!f) return;
     setSelected(path);
-    setDraft(f.content);
     setDocEpoch((n) => n + 1);
     setError(undefined);
   }
@@ -234,7 +263,7 @@ export function DotfilesView({ onStatus }: DotfilesViewProps) {
     setError(undefined);
     try {
       await api.rename("dotfiles", fromPath, to, f.version);
-      await loadAll(selected === fromPath ? to : selected);
+      await loadAll(selected === fromPath ? to : selected, { moveDraft: { from: fromPath, to } });
       toast.success(`Renamed ${fromPath} → ${to}`);
     } catch (e) {
       setError((e as Error).message);
@@ -253,7 +282,7 @@ export function DotfilesView({ onStatus }: DotfilesViewProps) {
         const f = byPath.get(act.path);
         if (!f) return;
         await api.remove("dotfiles", act.path, f.version);
-        await loadAll();
+        await loadAll(undefined, { clearPath: act.path });
         toast.info(`Deleted ${act.path}`);
       } else if (act.kind === "rotateToken") {
         await dotfilesApi.rotateToken(act.name);
@@ -334,7 +363,7 @@ export function DotfilesView({ onStatus }: DotfilesViewProps) {
 
       {subTab === "files" ? (
         <div className="flex min-h-0 flex-1">
-          <aside className="flex w-72 shrink-0 flex-col border-r bg-sidebar text-sidebar-foreground">
+          <aside className="flex min-h-0 w-72 shrink-0 flex-col overflow-hidden border-r bg-sidebar text-sidebar-foreground">
             <div className="flex items-center justify-between border-b px-3 py-2">
               <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Dotfiles Explorer</span>
               <Button
@@ -447,7 +476,7 @@ export function DotfilesView({ onStatus }: DotfilesViewProps) {
                       History
                     </Button>
                     {dirty && (
-                      <Button variant="ghost" size="xs" onClick={() => { setDraft(current.content); setDocEpoch((n) => n + 1); }}>
+                      <Button variant="ghost" size="xs" onClick={() => { setCurrentDraft(current.content); setDocEpoch((n) => n + 1); }}>
                         Revert
                       </Button>
                     )}
@@ -456,12 +485,12 @@ export function DotfilesView({ onStatus }: DotfilesViewProps) {
                     </Button>
                   </div>
                 </div>
-                <div className="min-h-0 flex-1">
+                <div className="flex min-h-0 flex-1">
                   <CodeEditor
                     content={draft}
                     path={current.path}
                     docKey={`${current.path}:${docEpoch}`}
-                    onChange={setDraft}
+                    onChange={setCurrentDraft}
                     onSave={() => {
                       if (dirty) setSaving(true);
                     }}
@@ -564,7 +593,7 @@ export function DotfilesView({ onStatus }: DotfilesViewProps) {
           onClose={() => setSaving(false)}
           onSaved={async () => {
             setSaving(false);
-            await loadAll(current.path);
+            await loadAll(current.path, { clearPath: current.path });
             toast.success(`Saved ${current.path}`);
             onStatus?.(`Saved ${current.path}`);
           }}
@@ -575,11 +604,11 @@ export function DotfilesView({ onStatus }: DotfilesViewProps) {
         <HistoryDialog
           space="dotfiles"
           path={current.path}
-          current={current.content}
+          current={draft}
           onClose={() => setHistoryOpen(false)}
           onLoad={(content) => {
             setHistoryOpen(false);
-            setDraft(content);
+            setCurrentDraft(content);
             setDocEpoch((n) => n + 1);
             toast.info("Loaded historical version into editor — click Save to apply.");
           }}

@@ -3,6 +3,8 @@ import { resetCertCache, verifyAccess } from "../portal/worker/access.js";
 import { editable } from "../portal/worker/github.js";
 import { readFileSync } from "node:fs";
 import { handle, type Env } from "../portal/worker/index.js";
+import { nodeSchema } from "../src/schema.js";
+import { emptyNodeForm, fromNode, toNode } from "../portal/web/src/node-form.js";
 import { memoryD1 } from "./d1.js";
 
 const TEAM = "https://team.cloudflareaccess.com";
@@ -609,5 +611,125 @@ describe("portal explorer grouping", async () => {
     ], "inherited:");
     expect(relNodes.map((n) => n.label)).toEqual([".config", ".zshrc"]);
     expect(relNodes[0]!.children![0]!.key).toBe("common/.config/starship.toml");
+  });
+});
+
+describe("node-form payload builder", () => {
+  it("produces strict nodeSchema-valid payloads for all supported protocols", () => {
+    const cases = [
+      {
+        ...emptyNodeForm("ss"),
+        name: "ss-hk",
+        server: "1.2.3.4",
+        port: "8388",
+        method: "2022-blake3-aes-128-gcm",
+        password: "secret",
+        udp: false,
+      },
+      {
+        ...emptyNodeForm("trojan"),
+        name: "tr-jp",
+        server: "tr.example.com",
+        port: "443",
+        password: "pw",
+        sni: "tr.example.com",
+        alpn: "h2, http/1.1",
+        fingerprint: "chrome",
+        transport: "ws" as const,
+        wsPath: "/ws",
+        wsHost: "cdn.example.com",
+      },
+      {
+        ...emptyNodeForm("vless"),
+        name: "vl-reality",
+        server: "vl.example.com",
+        port: "443",
+        uuid: "11111111-1111-1111-1111-111111111111",
+        flow: "xtls-rprx-vision",
+        security: "reality" as const,
+        sni: "www.microsoft.com",
+        fingerprint: "chrome",
+        publicKey: "pubkey123",
+        shortId: "abcd",
+      },
+      {
+        ...emptyNodeForm("vmess"),
+        name: "vm-grpc",
+        server: "vm.example.com",
+        port: "443",
+        uuid: "22222222-2222-2222-2222-222222222222",
+        vmessCipher: "auto",
+        security: "tls" as const,
+        sni: "vm.example.com",
+        transport: "grpc" as const,
+        grpcService: "gun",
+      },
+      {
+        ...emptyNodeForm("hysteria2"),
+        name: "hy2-us",
+        server: "hy2.example.com",
+        port: "443",
+        password: "hy2pw",
+        obfs: true,
+        obfsPassword: "obfspw",
+        up: "100",
+        down: "500",
+        sni: "hy2.example.com",
+        insecure: true,
+      },
+      {
+        ...emptyNodeForm("tuic"),
+        name: "tuic-sg",
+        server: "tuic.example.com",
+        port: "443",
+        uuid: "33333333-3333-3333-3333-333333333333",
+        password: "tuicpw",
+        congestion: "bbr",
+        sni: "tuic.example.com",
+        alpn: "h3",
+      },
+    ];
+
+    for (const form of cases) {
+      const payload = toNode(form);
+      const parsed = nodeSchema.safeParse(payload);
+      expect(parsed.success, `${form.type}: ${parsed.success ? "" : JSON.stringify(parsed.error.issues)}`).toBe(true);
+    }
+  });
+
+  it("hydrates nested tls, transport, reality, and hysteria2 obfs in fromNode", () => {
+    const hy2 = fromNode({
+      type: "hysteria2",
+      name: "hy2-1",
+      server: "hy2.example.com",
+      port: 443,
+      obfs: { type: "salamander" },
+      up_mbps: 50,
+      down_mbps: 200,
+      tls: { sni: "sni.example.com", insecure: true, alpn: ["h3"], fingerprint: "safari" },
+    });
+    expect(hy2.obfs).toBe(true);
+    expect(hy2.sni).toBe("sni.example.com");
+    expect(hy2.insecure).toBe(true);
+    expect(hy2.alpn).toBe("h3");
+    expect(hy2.fingerprint).toBe("safari");
+    expect(hy2.up).toBe("50");
+    expect(hy2.down).toBe("200");
+
+    const vless = fromNode({
+      type: "vless",
+      name: "vl-1",
+      server: "vl.example.com",
+      port: 443,
+      flow: "xtls-rprx-vision",
+      tls: { sni: "www.apple.com", fingerprint: "chrome" },
+      reality: { public_key: "pk", short_id: "01" },
+      transport: { type: "grpc", service_name: "svc" },
+    });
+    expect(vless.security).toBe("reality");
+    expect(vless.publicKey).toBe("pk");
+    expect(vless.shortId).toBe("01");
+    expect(vless.transport).toBe("grpc");
+    expect(vless.grpcService).toBe("svc");
   });
 });

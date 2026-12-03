@@ -99,8 +99,8 @@ export function FileTree({
     });
 
   return (
-    <div className="flex flex-col gap-1.5 p-2">
-      <div className="relative">
+    <div className="flex min-h-0 flex-1 flex-col gap-1.5 overflow-hidden p-2">
+      <div className="relative shrink-0">
         <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
         <Input
           value={query}
@@ -120,7 +120,7 @@ export function FileTree({
           </button>
         )}
       </div>
-      <div role="tree" className="flex flex-col gap-0.5">
+      <div role="tree" className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto">
         {visibleNodes.length > 0 ? (
           renderBranch(visibleNodes, 0)
         ) : (

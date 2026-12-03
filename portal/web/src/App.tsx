@@ -69,7 +69,7 @@ export function App() {
 
   const [files, setFiles] = useState<StoredFile[]>([]);
   const [selected, setSelected] = useState<string>();
-  const [draft, setDraft] = useState("");
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [docEpoch, setDocEpoch] = useState(0);
   const [error, setError] = useState<string>();
   const [expandedKeys, setExpandedKeys] = useState<Record<string, boolean>>({
@@ -89,6 +89,7 @@ export function App() {
 
   const [checkRuns, setCheckRuns] = useState<Run[]>([]);
   const [checkRequestedAt, setCheckRequestedAt] = useState<Record<string, number>>({});
+  const checkRequestedAtRef = useRef<Record<string, number>>({});
   const pollRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const mountedRef = useRef(true);
 
@@ -100,7 +101,25 @@ export function App() {
   const isFileSpace = section !== "nodes" && section !== "subs" && section !== "dotfiles";
   const byPath = useMemo(() => new Map(files.map((f) => [f.path, f])), [files]);
   const current = selected ? byPath.get(selected) : undefined;
-  const dirty = !!current && draft !== current.content;
+  const draft = current ? (drafts[current.path] ?? current.content) : "";
+  const dirty = !!current && drafts[current.path] !== undefined && drafts[current.path] !== current.content;
+  const anyDirty = useMemo(
+    () => files.some((f) => drafts[f.path] !== undefined && drafts[f.path] !== f.content),
+    [files, drafts],
+  );
+
+  function setCurrentDraft(value: string) {
+    if (!current) return;
+    setDrafts((prev) => {
+      if (value === current.content) {
+        if (!(current.path in prev)) return prev;
+        const next = { ...prev };
+        delete next[current.path];
+        return next;
+      }
+      return { ...prev, [current.path]: value };
+    });
+  }
 
   const treeNodes = useMemo<ExplorerTreeNode[]>(() => {
     if (section === "proxy") return buildProxyTreeNodes(files);
@@ -119,30 +138,54 @@ export function App() {
         const r = await checkApi.runs();
         if (!mountedRef.current) return;
         setCheckRuns(r.runs);
-        if (r.runs.some((x) => x.status !== "completed")) pollChecks(5000);
+        const now = Date.now();
+        const pendingReq = Object.entries(checkRequestedAtRef.current).some(([name, ts]) => {
+          if (now - ts >= 30_000) return false;
+          const run = r.runs.find((x) => x.display_title === `Check rules: ${name}`);
+          return !run || new Date(run.created_at).getTime() < ts - 5000;
+        });
+        if (r.runs.some((x) => x.status !== "completed") || pendingReq) pollChecks(5000);
       } catch {
         // verify workflow may not be configured
       }
     }, delay);
   }
 
-  async function loadSpaceFiles(space: string, selectAfter?: string) {
+  async function loadSpaceFiles(
+    space: string,
+    selectAfter?: string,
+    opts?: { resetDrafts?: boolean; clearPath?: string; moveDraft?: { from: string; to: string } },
+  ) {
     setError(undefined);
     try {
       const r = await api.files(space);
       setFiles(r.files);
-      const next = selectAfter && r.files.some((f) => f.path === selectAfter) ? selectAfter : selected;
+      const validPaths = new Set(r.files.map((f) => f.path));
+      setDrafts((prev) => {
+        if (opts?.resetDrafts) return {};
+        const next: Record<string, string> = {};
+        for (const [k, v] of Object.entries(prev)) {
+          if (k === opts?.clearPath) continue;
+          if (opts?.moveDraft && k === opts.moveDraft.from) {
+            if (validPaths.has(opts.moveDraft.to)) next[opts.moveDraft.to] = v;
+            continue;
+          }
+          if (validPaths.has(k)) next[k] = v;
+        }
+        return next;
+      });
+      const nextSel = selectAfter && validPaths.has(selectAfter) ? selectAfter : selected;
       const target =
-        (next ? r.files.find((f) => f.path === next) : undefined) ??
+        (nextSel ? r.files.find((f) => f.path === nextSel) : undefined) ??
         r.files.find((f) => f.path === "rules/default.yaml") ??
         r.files[0];
       if (target) {
         setSelected(target.path);
-        setDraft(target.content);
-        setDocEpoch((n) => n + 1);
+        if (opts?.resetDrafts || opts?.clearPath === target.path || target.path !== selected) {
+          setDocEpoch((n) => n + 1);
+        }
       } else {
         setSelected(undefined);
-        setDraft("");
       }
     } catch (e) {
       setError((e as Error).message);
@@ -167,13 +210,13 @@ export function App() {
 
   useEffect(() => {
     if (isFileSpace) {
-      loadSpaceFiles(section);
+      loadSpaceFiles(section, undefined, { resetDrafts: true });
     }
   }, [section]);
 
   function switchSection(next: Section) {
     if (next === section) return;
-    if (dirty && !confirm("Discard unsaved changes?")) return;
+    if (anyDirty && !confirm("Discard unsaved changes?")) return;
     setRenamingPath(undefined);
     setError(undefined);
     setSection(next);
@@ -181,11 +224,9 @@ export function App() {
 
   function openFile(path: string) {
     if (path === selected) return;
-    if (dirty && !confirm("Discard unsaved changes?")) return;
     const f = byPath.get(path);
     if (!f) return;
     setSelected(path);
-    setDraft(f.content);
     setDocEpoch((n) => n + 1);
     setError(undefined);
   }
@@ -202,7 +243,7 @@ export function App() {
     setError(undefined);
     try {
       await api.rename(section, fromPath, to, f.version);
-      await loadSpaceFiles(section, selected === fromPath ? to : selected);
+      await loadSpaceFiles(section, selected === fromPath ? to : selected, { moveDraft: { from: fromPath, to } });
       toast.success(`Renamed ${fromPath} → ${to}`);
     } catch (e) {
       setError((e as Error).message);
@@ -220,7 +261,7 @@ export function App() {
     setError(undefined);
     try {
       await api.remove(section, target, f.version);
-      await loadSpaceFiles(section);
+      await loadSpaceFiles(section, undefined, { clearPath: target });
       toast.info(`Deleted ${target}`);
     } catch (e) {
       setError((e as Error).message);
@@ -238,7 +279,7 @@ export function App() {
     const run = checkRuns.find((r) => r.display_title === title);
     const reqAt = checkRequestedAt[currentRuleName] ?? 0;
     const runAt = run ? new Date(run.created_at).getTime() : 0;
-    if (reqAt && (!run || runAt < reqAt - 5000)) {
+    if (reqAt && Date.now() - reqAt < 30_000 && (!run || runAt < reqAt - 5000)) {
       return { label: "Checking…", variant: "info" as const, busy: true, url: undefined as string | undefined };
     }
     if (!run) return undefined;
@@ -251,7 +292,9 @@ export function App() {
     setError(undefined);
     try {
       await checkApi.start("rules", ruleName);
-      setCheckRequestedAt((prev) => ({ ...prev, [ruleName]: Date.now() }));
+      const next = { ...checkRequestedAtRef.current, [ruleName]: Date.now() };
+      checkRequestedAtRef.current = next;
+      setCheckRequestedAt(next);
       pollChecks(2500);
       toast.info(`Started sing-box & mihomo check for rules/${ruleName}.yaml`);
     } catch (e) {
@@ -329,7 +372,7 @@ export function App() {
             <DotfilesView />
           ) : (
             <div className="flex min-h-0 min-w-0 flex-1">
-              <aside className="flex w-72 shrink-0 flex-col border-r bg-sidebar text-sidebar-foreground">
+              <aside className="flex min-h-0 w-72 shrink-0 flex-col overflow-hidden border-r bg-sidebar text-sidebar-foreground">
                 <div className="flex items-center justify-between border-b px-3 py-2">
                   <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
                     {section === "proxy" ? "Proxy Explorer" : `${section} Explorer`}
@@ -507,7 +550,7 @@ export function App() {
                           History
                         </Button>
                         {dirty && (
-                          <Button variant="ghost" size="xs" onClick={() => { setDraft(current.content); setDocEpoch((n) => n + 1); }}>
+                          <Button variant="ghost" size="xs" onClick={() => { setCurrentDraft(current.content); setDocEpoch((n) => n + 1); }}>
                             <RotateCcw className="h-3 w-3" />
                             Revert
                           </Button>
@@ -519,12 +562,12 @@ export function App() {
                       </div>
                     </div>
 
-                    <div className="min-h-0 flex-1">
+                    <div className="flex min-h-0 flex-1">
                       <CodeEditor
                         content={draft}
                         path={current.path}
                         docKey={`${section}:${current.path}:${docEpoch}`}
-                        onChange={setDraft}
+                        onChange={setCurrentDraft}
                         onSave={() => {
                           if (dirty) setSaving(true);
                         }}
@@ -549,7 +592,7 @@ export function App() {
             onClose={() => setSaving(false)}
             onSaved={async () => {
               setSaving(false);
-              await loadSpaceFiles(section, current.path);
+              await loadSpaceFiles(section, current.path, { clearPath: current.path });
               toast.success(`Saved ${current.path}`);
             }}
           />
@@ -559,11 +602,11 @@ export function App() {
           <HistoryDialog
             space={section}
             path={current.path}
-            current={current.content}
+            current={draft}
             onClose={() => setHistoryOpen(false)}
             onLoad={(content) => {
               setHistoryOpen(false);
-              setDraft(content);
+              setCurrentDraft(content);
               setDocEpoch((n) => n + 1);
               toast.info("Loaded historical version into editor — click Save to apply.");
             }}
