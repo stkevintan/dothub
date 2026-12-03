@@ -24,15 +24,31 @@ const INI_NAMES = new Set([
   "ssh_config",
 ]);
 
-/** Strip chezmoi `.tmpl` suffix and convert `dot_` path segments to leading `.`. */
+const VALIDATING_LANGUAGES = new Set([
+  "json",
+  "yaml",
+  "typescript",
+  "javascript",
+  "css",
+  "scss",
+  "html",
+]);
+
+/** Return true for chezmoi Go-template files (`*.tmpl`), which skip strict JSON/YAML validation. */
+export function isTemplatePath(path: string): boolean {
+  return path.replace(/^\/+/, "").toLowerCase().endsWith(".tmpl");
+}
+
+/**
+ * Convert chezmoi `dot_` path segments to leading `.` for schema `fileMatch` matching.
+ * Preserves `.tmpl` suffixes so Go templates are never matched against strict JSON/YAML schemas.
+ */
 export function normalizeSchemaPath(path: string): string {
   const clean = path.replace(/^\/+/, "");
-  const parts = clean.split("/").map((seg) => (seg.startsWith("dot_") ? `.${seg.slice(4)}` : seg));
-  const last = parts[parts.length - 1];
-  if (last && last.endsWith(".tmpl")) {
-    parts[parts.length - 1] = last.slice(0, -5);
-  }
-  return parts.join("/");
+  return clean
+    .split("/")
+    .map((seg) => (seg.startsWith("dot_") ? `.${seg.slice(4)}` : seg))
+    .join("/");
 }
 
 /** Build a virtual Monaco model URI that preserves the normalized path for schema `fileMatch`. */
@@ -47,11 +63,21 @@ export function modelUriFor(path: string, scope: string): string {
 
 /** Pick a Monaco language ID for a file path. */
 export function languageIdFor(path: string): string {
-  const norm = normalizeSchemaPath(path);
+  const isTmpl = isTemplatePath(path);
+  const rawNorm = normalizeSchemaPath(path);
+  const norm = isTmpl ? rawNorm.slice(0, -5) : rawNorm;
   const name = norm.split("/").pop() ?? norm;
   const lower = name.toLowerCase();
   const bare = lower.startsWith(".") ? lower.slice(1) : lower;
 
+  const lang = detectBaseLanguage(lower, bare);
+  if (isTmpl && VALIDATING_LANGUAGES.has(lang)) {
+    return "gotemplate";
+  }
+  return lang;
+}
+
+function detectBaseLanguage(lower: string, bare: string): string {
   if (lower === "dockerfile" || lower.startsWith("dockerfile.")) return "dockerfile";
   if (lower === ".prettierrc" || lower === ".eslintrc" || lower === ".babelrc") return "json";
   if (SHELL_NAMES.has(bare)) return "shell";

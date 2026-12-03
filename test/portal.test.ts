@@ -873,25 +873,38 @@ describe("node-form payload builder", () => {
 });
 
 describe("portal Monaco language & schema mapping", () => {
-  it("normalizes chezmoi dot_ prefixes and .tmpl suffixes for language and schema matching", async () => {
-    const { normalizeSchemaPath, languageIdFor, modelUriFor } = await import("../portal/web/src/languages.js");
+  it("normalizes chezmoi dot_ prefixes while keeping .tmpl files out of strict validators", async () => {
+    const { isTemplatePath, normalizeSchemaPath, languageIdFor, modelUriFor } = await import(
+      "../portal/web/src/languages.js"
+    );
 
-    expect(normalizeSchemaPath("common/dot_claude/settings.json.tmpl")).toBe("common/.claude/settings.json");
+    expect(isTemplatePath("common/dot_claude/settings.json.tmpl")).toBe(true);
+    expect(isTemplatePath("common/dot_claude/settings.json")).toBe(false);
+
+    expect(normalizeSchemaPath("common/dot_claude/settings.json.tmpl")).toBe("common/.claude/settings.json.tmpl");
     expect(normalizeSchemaPath("macos/dot_config/zed/settings.json")).toBe("macos/.config/zed/settings.json");
     expect(normalizeSchemaPath("common/dot_zshrc")).toBe("common/.zshrc");
     expect(normalizeSchemaPath("/rules/default.yaml")).toBe("rules/default.yaml");
 
     expect(languageIdFor("rules/default.yaml")).toBe("yaml");
     expect(languageIdFor("base/singbox.json")).toBe("json");
-    expect(languageIdFor("common/dot_claude/settings.json.tmpl")).toBe("json");
+    expect(languageIdFor("common/dot_claude/settings.json")).toBe("json");
+    // Validating languages wrapped in chezmoi .tmpl switch to non-validating gotemplate highlighting.
+    expect(languageIdFor("common/dot_claude/settings.json.tmpl")).toBe("gotemplate");
+    expect(languageIdFor("common/config.yaml.tmpl")).toBe("gotemplate");
+    // Non-validating languages keep their underlying Monarch highlighting in .tmpl files.
     expect(languageIdFor("common/dot_config/starship.toml.tmpl")).toBe("toml");
+    expect(languageIdFor("common/dot_zshrc.tmpl")).toBe("shell");
     expect(languageIdFor("common/dot_zshrc")).toBe("shell");
     expect(languageIdFor("common/dot_config/nvim/init.lua")).toBe("lua");
     expect(languageIdFor("windows/Microsoft.PowerShell_profile.ps1")).toBe("powershell");
     expect(languageIdFor("notes.unknown")).toBe("plaintext");
 
-    expect(modelUriFor("common/dot_claude/settings.json.tmpl", "edit-1")).toBe(
+    expect(modelUriFor("common/dot_claude/settings.json", "edit-1")).toBe(
       "inmemory://portal/edit-1/common/.claude/settings.json",
+    );
+    expect(modelUriFor("common/dot_claude/settings.json.tmpl", "edit-2")).toBe(
+      "inmemory://portal/edit-2/common/.claude/settings.json.tmpl",
     );
   });
 
@@ -909,10 +922,11 @@ describe("portal Monaco language & schema mapping", () => {
     expect(schemaForPath("base/mihomo.yaml")?.uri).toBe("https://sub-worker.local/schemas/mihomo-config.json");
     expect(schemaForPath("base/singbox.json")?.uri).toBe("https://sub-worker.local/schemas/singbox-config.json");
 
-    // Dotfiles JSON & YAML (including chezmoi paths)
-    expect(schemaForPath("common/dot_claude/settings.json.tmpl")?.uri).toBe(
+    // Dotfiles JSON & YAML (chezmoi dot_ matches, .tmpl skips schema validation)
+    expect(schemaForPath("common/dot_claude/settings.json")?.uri).toBe(
       "https://sub-worker.local/schemas/claude-settings.json",
     );
+    expect(schemaForPath("common/dot_claude/settings.json.tmpl")).toBeUndefined();
     expect(schemaForPath("macos/dot_config/Code/User/settings.json")?.uri).toBe(
       "https://sub-worker.local/schemas/vscode-settings.json",
     );
@@ -927,6 +941,42 @@ describe("portal Monaco language & schema mapping", () => {
       "https://sub-worker.local/schemas/github-workflow.json",
     );
     expect(schemaForPath("common/dot_zshrc")).toBeUndefined();
+
+    // Rule-set schemas accept all backend-supported shapes (local, remote, Clash payload+behavior/type, sing-box rules+type, plain text).
+    const yamlRuleSet = YAML_SCHEMAS.find((s) => s.uri === "https://sub-worker.local/schemas/rule-set-yaml.json");
+    const yamlBranches = (yamlRuleSet?.schema.oneOf ?? []) as Array<Record<string, unknown>>;
+    expect(yamlBranches.some((b) => b.type === "string")).toBe(true);
+    const payloadBranch = yamlBranches.find(
+      (b) => Array.isArray(b.required) && (b.required as string[]).includes("payload"),
+    );
+    expect(Object.keys((payloadBranch?.properties as Record<string, unknown>) ?? {})).toEqual(
+      expect.arrayContaining(["type", "behavior", "payload"]),
+    );
+    const singboxBranch = yamlBranches.find(
+      (b) => Array.isArray(b.required) && (b.required as string[]).includes("rules"),
+    );
+    expect(Object.keys((singboxBranch?.properties as Record<string, unknown>) ?? {})).toEqual(
+      expect.arrayContaining(["type", "version", "rules"]),
+    );
+
+    const legacyList = YAML_SCHEMAS.find((s) => s.uri === "https://sub-worker.local/schemas/legacy-list.json");
+    const legacyBranches = (legacyList?.schema.oneOf ?? []) as Array<Record<string, unknown>>;
+    expect(legacyBranches.some((b) => b.type === "string")).toBe(true);
+    expect(
+      legacyBranches.some((b) => Array.isArray(b.required) && (b.required as string[]).includes("payload")),
+    ).toBe(true);
+    expect(
+      legacyBranches.some((b) => Array.isArray(b.required) && (b.required as string[]).includes("rules")),
+    ).toBe(true);
+
+    const jsonRuleSet = JSON_SCHEMAS.find((s) => s.uri === "https://sub-worker.local/schemas/rule-set-json.json");
+    const jsonBranches = (jsonRuleSet?.schema.oneOf ?? []) as Array<Record<string, unknown>>;
+    const jsonSingbox = jsonBranches.find(
+      (b) => Array.isArray(b.required) && (b.required as string[]).includes("rules"),
+    );
+    expect(Object.keys((jsonSingbox?.properties as Record<string, unknown>) ?? {})).toEqual(
+      expect.arrayContaining(["type", "version", "rules"]),
+    );
 
     // Every registered schema has a unique URI and at least one fileMatch pattern.
     const all = [...YAML_SCHEMAS, ...JSON_SCHEMAS];

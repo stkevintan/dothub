@@ -4,7 +4,7 @@
  * diagnostics work instantaneously offline and behind restrictive networks.
  */
 import type { JSONSchema } from "monaco-yaml";
-import { normalizeSchemaPath } from "./languages.js";
+import { isTemplatePath, normalizeSchemaPath } from "./languages.js";
 
 export interface SchemaEntry {
   uri: string;
@@ -50,6 +50,79 @@ const LOCAL_RULE_PROPS: Record<string, JSONSchema> = {
   domain_regex: { ...DOMAIN_LIST, description: "Regular expressions matched against domains." },
   ip_cidr: { ...DOMAIN_LIST, description: "IPv4/IPv6 CIDR ranges (e.g. 203.0.113.0/24)." },
   process_name: { ...DOMAIN_LIST, description: "Exact process names (e.g. curl, ssh)." },
+};
+
+const LOCAL_RULE_SET_BRANCH: JSONSchema = {
+  title: "Local rule set",
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    type: { const: "local", description: "Local rule list served by the Worker." },
+    ...LOCAL_RULE_PROPS,
+  },
+};
+
+const REMOTE_RULE_SET_BRANCH: JSONSchema = {
+  title: "Remote rule set",
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    type: { const: "remote", description: "Remote upstream rule set." },
+    ...RULE_SET_REMOTE_PROPS,
+  },
+  anyOf: [{ required: ["mihomo"] }, { required: ["singbox"] }],
+};
+
+const CLASH_PAYLOAD_BRANCH: JSONSchema = {
+  title: "Clash payload rule set",
+  type: "object",
+  additionalProperties: false,
+  required: ["payload"],
+  properties: {
+    type: { const: "local", description: "Optional explicit local marker." },
+    behavior: {
+      type: "string",
+      enum: ["domain", "ipcidr", "classical"],
+      description: "Optional Clash rule-provider behavior hint for payload entries.",
+    },
+    payload: {
+      type: "array",
+      minItems: 1,
+      items: { type: "string" },
+      description: "Clash rule-provider payload entries (e.g. '+.example.com' or 'DOMAIN-SUFFIX,example.com').",
+    },
+  },
+};
+
+const SINGBOX_RULES_BRANCH: JSONSchema = {
+  title: "sing-box source rule-set",
+  type: "object",
+  additionalProperties: false,
+  required: ["rules"],
+  properties: {
+    type: { const: "local", description: "Optional explicit local marker." },
+    version: { type: "integer", enum: [1, 2, 3], default: 3, description: "sing-box rule-set format version." },
+    rules: {
+      type: "array",
+      minItems: 1,
+      items: {
+        type: "object",
+        additionalProperties: true,
+        properties: {
+          ...LOCAL_RULE_PROPS,
+          invert: { type: "boolean" },
+          type: { type: "string", enum: ["logical"] },
+          mode: { type: "string", enum: ["and", "or"] },
+        },
+      },
+    },
+  },
+};
+
+const PLAIN_TEXT_CLASH_BRANCH: JSONSchema = {
+  title: "Plain-text Clash rules",
+  type: "string",
+  description: "Newline-separated Clash rule lines (e.g. 'DOMAIN-SUFFIX,example.com' or '+.example.com').",
 };
 
 const PRETTIER_SCHEMA: JSONSchema = {
@@ -189,41 +262,13 @@ export const YAML_SCHEMAS: SchemaEntry[] = [
     fileMatch: ["**/rule-sets/*.yaml", "**/rule-sets/**/*.yaml", "**/rule-sets/*.yml", "**/rule-sets/**/*.yml"],
     schema: {
       title: "Proxy Rule Set (YAML)",
-      description: "Local rule list, remote rule-set URLs, or Clash payload YAML.",
+      description: "Local rule list, remote rule-set URLs, Clash payload, sing-box source rules, or plain-text Clash lines.",
       oneOf: [
-        {
-          title: "Local rule set",
-          type: "object",
-          additionalProperties: false,
-          properties: {
-            type: { const: "local", description: "Local rule list served by the Worker." },
-            ...LOCAL_RULE_PROPS,
-          },
-        },
-        {
-          title: "Remote rule set",
-          type: "object",
-          additionalProperties: false,
-          properties: {
-            type: { const: "remote", description: "Remote upstream rule set." },
-            ...RULE_SET_REMOTE_PROPS,
-          },
-          anyOf: [{ required: ["mihomo"] }, { required: ["singbox"] }],
-        },
-        {
-          title: "Clash payload rule set",
-          type: "object",
-          additionalProperties: false,
-          required: ["payload"],
-          properties: {
-            payload: {
-              type: "array",
-              minItems: 1,
-              items: { type: "string" },
-              description: "Clash rule-provider payload entries (e.g. '+.example.com' or 'DOMAIN-SUFFIX,example.com').",
-            },
-          },
-        },
+        LOCAL_RULE_SET_BRANCH,
+        REMOTE_RULE_SET_BRANCH,
+        CLASH_PAYLOAD_BRANCH,
+        SINGBOX_RULES_BRANCH,
+        PLAIN_TEXT_CLASH_BRANCH,
       ],
     },
   },
@@ -233,12 +278,13 @@ export const YAML_SCHEMAS: SchemaEntry[] = [
     fileMatch: ["**/lists/*.yaml", "**/lists/**/*.yaml", "**/lists/*.yml", "**/lists/**/*.yml"],
     schema: {
       title: "Legacy Local Rule List",
-      type: "object",
-      additionalProperties: false,
-      properties: {
-        type: { const: "local" },
-        ...LOCAL_RULE_PROPS,
-      },
+      description: "Local rule list (structured fields, Clash payload, sing-box rules, or plain-text Clash lines).",
+      oneOf: [
+        LOCAL_RULE_SET_BRANCH,
+        CLASH_PAYLOAD_BRANCH,
+        SINGBOX_RULES_BRANCH,
+        PLAIN_TEXT_CLASH_BRANCH,
+      ],
     },
   },
   {
@@ -657,50 +703,12 @@ export const JSON_SCHEMAS: SchemaEntry[] = [
     fileMatch: ["**/rule-sets/*.json", "**/rule-sets/**/*.json"],
     schema: {
       title: "Proxy Rule Set (JSON)",
-      description: "sing-box source rule-set JSON (version + rules), or sub-worker local/remote JSON rule-set.",
+      description: "sing-box source rule-set JSON (version + rules), Clash payload, or sub-worker local/remote JSON rule-set.",
       oneOf: [
-        {
-          title: "sing-box source rule-set",
-          type: "object",
-          additionalProperties: false,
-          required: ["rules"],
-          properties: {
-            version: { type: "integer", enum: [1, 2, 3], default: 3, description: "sing-box rule-set format version." },
-            rules: {
-              type: "array",
-              minItems: 1,
-              items: {
-                type: "object",
-                additionalProperties: true,
-                properties: {
-                  ...LOCAL_RULE_PROPS,
-                  invert: { type: "boolean" },
-                  type: { type: "string", enum: ["logical"] },
-                  mode: { type: "string", enum: ["and", "or"] },
-                },
-              },
-            },
-          },
-        },
-        {
-          title: "Local rule set (JSON)",
-          type: "object",
-          additionalProperties: false,
-          properties: {
-            type: { const: "local" },
-            ...LOCAL_RULE_PROPS,
-          },
-        },
-        {
-          title: "Remote rule set (JSON)",
-          type: "object",
-          additionalProperties: false,
-          properties: {
-            type: { const: "remote" },
-            ...RULE_SET_REMOTE_PROPS,
-          },
-          anyOf: [{ required: ["mihomo"] }, { required: ["singbox"] }],
-        },
+        SINGBOX_RULES_BRANCH,
+        LOCAL_RULE_SET_BRANCH,
+        REMOTE_RULE_SET_BRANCH,
+        CLASH_PAYLOAD_BRANCH,
       ],
     },
   },
@@ -1071,6 +1079,7 @@ const ALL_SCHEMAS = [...YAML_SCHEMAS, ...JSON_SCHEMAS].map((entry) => ({
 
 /** Return the built-in schema metadata matched by a repository file path, if any. */
 export function schemaForPath(path: string): { uri: string; title: string } | undefined {
+  if (isTemplatePath(path)) return undefined;
   const norm = normalizeSchemaPath(path);
   for (const { entry, matchers } of ALL_SCHEMAS) {
     if (matchers.some((re) => re.test(norm))) {
