@@ -16,7 +16,6 @@ import {
   Save,
   Server,
   Shield,
-  SlidersHorizontal,
   Sun,
   Terminal,
   Trash2,
@@ -1092,8 +1091,8 @@ export function App() {
                               size="xs"
                               onClick={() => setRemoteConfigOpen(true)}
                             >
-                              <SlidersHorizontal className="h-3 w-3" />
-                              Configure
+                              <Pencil className="h-3 w-3" />
+                              Edit
                             </Button>
                             <Button
                               variant="outline"
@@ -1222,8 +1221,8 @@ export function App() {
                           <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center text-xs text-muted-foreground">
                             <p>No remote URL (`mihomo` or `singbox`) configured yet.</p>
                             <Button variant="outline" size="xs" onClick={() => setRemoteConfigOpen(true)}>
-                              <SlidersHorizontal className="h-3 w-3" />
-                              Configure Source
+                              <Pencil className="h-3 w-3" />
+                              Edit
                             </Button>
                           </div>
                         ) : activeRemoteSource.unsupportedReason ? (
@@ -1258,8 +1257,8 @@ export function App() {
 
                               <div className="mt-4 flex flex-wrap items-center gap-2 border-t pt-4">
                                 <Button variant="outline" size="xs" onClick={() => setRemoteConfigOpen(true)}>
-                                  <SlidersHorizontal className="h-3 w-3" />
-                                  Configure Source
+                                  <Pencil className="h-3 w-3" />
+                                  Edit
                                 </Button>
                                 <Button
                                   variant="outline"
@@ -1318,8 +1317,8 @@ export function App() {
                                 Retry
                               </Button>
                               <Button variant="outline" size="xs" onClick={() => setRemoteConfigOpen(true)}>
-                                <SlidersHorizontal className="h-3 w-3" />
-                                Configure Source
+                                <Pencil className="h-3 w-3" />
+                                Edit
                               </Button>
                             </div>
                           </div>

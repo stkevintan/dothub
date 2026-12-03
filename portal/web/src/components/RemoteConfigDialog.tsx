@@ -63,7 +63,7 @@ export function RemoteConfigDialog({ space, file, initial, onClose, onSaved }: R
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent className="max-w-lg">
         <DialogHeader>
-          <DialogTitle>Configure Remote Rule Set</DialogTitle>
+          <DialogTitle>Edit Remote Rule Set</DialogTitle>
         </DialogHeader>
 
         <div className="flex flex-col gap-3">
