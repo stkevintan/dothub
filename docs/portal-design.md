@@ -533,8 +533,10 @@ direct) other than long `domain_suffix` arrays in each rule set.
   configs point there and download directly from the subscription domain.
 - **Unified rule sets** (`rule-sets/<name>.yaml` in the `proxy` space, edited in the portal with
   history and validation on save):
-  - `type: local` (`rule-local`): your own domains/IPs (`domain_suffix`, `domain`, `domain_keyword`,
-    `ip_cidr`), served dynamically by the Worker:
+  - `type: local` (`rule-local`): your own domains/IPs/process names (`domain_suffix`, `domain`,
+    `domain_keyword`, `domain_regex`, `ip_cidr`, `process_name`), or pasted native Clash
+    (`payload:` YAML / plain classical or domain lines) / sing-box source JSON, served dynamically
+    by the Worker in both formats:
 
     ```yaml
     # rule-sets/my-proxy.yaml
@@ -545,8 +547,12 @@ direct) other than long `domain_suffix` arrays in each rule set.
     ip_cidr: [203.0.113.0/24]
     ```
 
-  - `type: remote` (`rule-remote`): upstream `.mrs`/`.srs` URLs shared across all routing profiles
-    (mirrored through `/gh/...` automatically on publish):
+  - `type: remote` (`rule-remote`): upstream `mihomo` and/or `singbox` URLs shared across all
+    routing profiles (mirrored through `/gh/...` automatically on publish). Providing only one
+    side (text/yaml Clash source or `.json` sing-box source) auto-converts on the fly for the
+    other client via `/<token>/lists/<name>.json|.list`; `Loyalsoldier/clash-rules` `.txt` files
+    are recognized as `format: yaml`, and `behavior` supports `domain`, `ipcidr`, and `classical`.
+    Binary `.mrs`/`.srs` URLs still require the matching URL on the other side:
 
     ```yaml
     # rule-sets/gfw.yaml
@@ -576,7 +582,9 @@ direct) other than long `domain_suffix` arrays in each rule set.
   - `/<token>/lists/<name>.json`: sing-box rule-set source format (`{"version": 3, "rules":
     [{domain_suffix: […], …}]}`)
   - `/<token>/lists/<name>.list`: mihomo `classical` text (`DOMAIN-SUFFIX,example.com`, …)
-- `type: remote` rule sets return 404 on `/<token>/lists/...`.
+- Dual-source `type: remote` rule sets return 404 on `/<token>/lists/...`; single-source remote
+  rule sets serve the missing client's format (`.json` for `mihomo`-only, `.list` for
+  `singbox`-only) by fetching and converting the upstream source with Cloudflare edge caching.
 - The renderer turns local rule sets into those URLs (sing-box `format: source`, mihomo
   `behavior: classical`, `format: text`), downloaded directly. Publishing needs the token, which
   `render-all` already reads; `check` renders with a placeholder token.

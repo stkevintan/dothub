@@ -16,7 +16,7 @@
  * /ui and /ui/* go to the config portal (service binding).
  */
 import { mirrorUpstream } from "../src/mirror.js";
-import { LIST_NAME, listToMihomo, listToSingbox, parseRuleSetFile } from "../src/lists.js";
+import { isSafeUpstreamUrl, LIST_NAME, listToMihomo, listToSingbox, parseClashRuleSet, parseRuleSetFile, parseSingboxRuleSet } from "../src/lists.js";
 
 export interface Env {
   SUBS: KVNamespace;
@@ -55,7 +55,10 @@ export async function tokenHash(token: string): Promise<string> {
 const validToken = async (env: Env, token: string) =>
   token.length >= 16 && token.length <= 128 && (await env.SUBS.get(`t:${await tokenHash(token)}`)) !== null;
 
-/** An own list for a subscription holder: <name>.json (sing-box source) or <name>.list (mihomo). */
+/**
+ * An own list or single-source remote rule set converted on the fly for a subscription holder:
+ * <name>.json (sing-box source) or <name>.list (mihomo classical text).
+ */
 async function list(token: string, file: string, method: string, env: Env): Promise<Response> {
   const m = file.match(/^(.+)\.(json|list)$/);
   if (!m || !LIST_NAME.test(m[1]!) || !env.DB || !(await validToken(env, token))) return notFound();
@@ -64,21 +67,45 @@ async function list(token: string, file: string, method: string, env: Env): Prom
     (await stmt.bind(`rule-sets/${m[1]}.yaml`).first<{ content: string }>()) ??
     (await stmt.bind(`lists/${m[1]}.yaml`).first<{ content: string }>());
   if (!row) return notFound();
-  let body: string;
+  let parsed;
   try {
-    const parsed = parseRuleSetFile(m[1]!, row.content);
-    if (parsed.kind !== "local") return notFound();
-    body = m[2] === "json" ? listToSingbox(parsed) : listToMihomo(parsed);
+    parsed = parseRuleSetFile(m[1]!, row.content);
   } catch {
     // Saving checks lists; this only happens if D1 was written another way.
     return new Response("invalid list", { status: 500 });
   }
-  return new Response(method === "HEAD" ? null : body, {
-    headers: {
-      "content-type": m[2] === "json" ? "application/json; charset=utf-8" : "text/plain; charset=utf-8",
-      "cache-control": "private, max-age=300",
-      "x-robots-tag": "noindex",
-    },
+  const contentType = m[2] === "json" ? "application/json; charset=utf-8" : "text/plain; charset=utf-8";
+  if (parsed.kind === "local") {
+    const body = m[2] === "json" ? listToSingbox(parsed) : listToMihomo(parsed);
+    return new Response(method === "HEAD" ? null : body, {
+      headers: { "content-type": contentType, "cache-control": "private, max-age=300", "x-robots-tag": "noindex" },
+    });
+  }
+  // Single-source remote rule set: convert the provided upstream into the missing client's format.
+  const wantSingbox = m[2] === "json";
+  const upstream = wantSingbox ? (!parsed.singbox ? parsed.mihomo : undefined) : !parsed.mihomo ? parsed.singbox : undefined;
+  if (!upstream) return notFound();
+  if (!isSafeUpstreamUrl(upstream)) return new Response("invalid upstream url", { status: 400 });
+  const r = await fetch(upstream, {
+    cf: { cacheEverything: true, cacheTtlByStatus: { "200-299": 86400, "404": 60, "500-599": 0 } },
+  } as RequestInit);
+  if (r.status === 404) return notFound();
+  if (!r.ok) return new Response("upstream error", { status: 502 });
+  if (method === "HEAD") {
+    return new Response(null, {
+      headers: { "content-type": contentType, "cache-control": "private, max-age=3600", "x-robots-tag": "noindex" },
+    });
+  }
+  const raw = await r.text();
+  let body: string;
+  try {
+    const converted = wantSingbox ? parseClashRuleSet(raw, parsed.behavior) : parseSingboxRuleSet(raw);
+    body = wantSingbox ? listToSingbox(converted) : listToMihomo(converted);
+  } catch {
+    return new Response("upstream rule set could not be converted", { status: 502 });
+  }
+  return new Response(body, {
+    headers: { "content-type": contentType, "cache-control": "private, max-age=3600", "x-robots-tag": "noindex" },
   });
 }
 

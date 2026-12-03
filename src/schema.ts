@@ -144,8 +144,10 @@ export const nodesFileSchema = z
 
 const urlRuleSetSchema = z
   .object({
-    behavior: z.enum(["domain", "ipcidr"]),
-    /** mihomo rule-provider URL (.mrs / .yaml / .list) */
+    behavior: z.enum(["domain", "ipcidr", "classical"]),
+    /** Optional mihomo rule-provider format override (.mrs / .yaml / .text). */
+    format: z.enum(["mrs", "yaml", "text"]).optional(),
+    /** mihomo rule-provider URL (.mrs / .yaml / .txt / .list) */
     mihomo: z.string().url(),
     /** sing-box remote rule-set URL (.srs / .json) */
     singbox: z.string().url(),
@@ -186,8 +188,14 @@ export type Node = z.infer<typeof nodeSchema>;
 export type Provider = z.infer<typeof providerSchema>;
 export type Group = z.infer<typeof groupSchema>;
 export type RuleSetSource = z.infer<typeof ruleSetSchema>;
-/** A rule set with its download URLs; own lists also keep their name. */
-export type RuleSet = z.infer<typeof urlRuleSetSchema> & { list?: string };
+/** A rule set with its download URLs; own/converted lists also carry per-client overrides. */
+export type RuleSet = z.infer<typeof urlRuleSetSchema> & {
+  list?: string;
+  mihomoFormat?: "mrs" | "yaml" | "text";
+  mihomoBehavior?: "domain" | "ipcidr" | "classical";
+  mihomoDirect?: boolean;
+  singboxDirect?: boolean;
+};
 export type Rule = z.infer<typeof ruleSchema>;
 export type NodesFile = z.infer<typeof nodesFileSchema>;
 export type RulesFile = z.infer<typeof rulesFileSchema>;

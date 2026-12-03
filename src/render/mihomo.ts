@@ -1,5 +1,6 @@
 import type { Config, Node, ResolvedGroup, Rule } from "../schema.js";
 import { downloadGroup } from "../schema.js";
+import { inferMihomoFormat } from "../lists.js";
 
 type Obj = Record<string, unknown>;
 
@@ -100,13 +101,6 @@ function ruleLines(r: Rule): string[] {
   return [];
 }
 
-function formatOf(url: string): string {
-  const path = new URL(url).pathname;
-  if (path.endsWith(".mrs")) return "mrs";
-  if (path.endsWith(".yaml") || path.endsWith(".yml")) return "yaml";
-  return "text";
-}
-
 /**
  * Merge generated sections into the base config. Base `rules` (if any) are kept in
  * front of the generated rules; everything else in the base is left untouched.
@@ -121,12 +115,12 @@ export function renderMihomo(cfg: Config, groups: ResolvedGroup[], baseCfg: Obj,
         name,
         clean({
           type: "http",
-          // Own lists are served as classical text (domains and IP ranges in one file).
-          behavior: rs.list ? "classical" : rs.behavior,
-          format: formatOf(rs.mihomo),
+          // Own lists and converted sing-box sources are served as classical text.
+          behavior: rs.mihomoBehavior ?? (rs.list ? "classical" : rs.behavior),
+          format: rs.mihomoFormat ?? inferMihomoFormat(rs.mihomo),
           url: rs.mihomo,
           interval: 86400,
-          proxy: direct.has(name) ? undefined : downloadGroup(cfg),
+          proxy: rs.mihomoDirect || direct.has(name) ? undefined : downloadGroup(cfg),
         }),
       ]),
   );
