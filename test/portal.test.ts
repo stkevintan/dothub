@@ -469,6 +469,27 @@ describe("portal D1 nodes, subscriptions & check API", () => {
     expect(((await (await call("GET", "/ui/api/subscriptions")).json()) as { subscriptions: unknown[] }).subscriptions).toEqual([]);
   });
 
+  it("blocks disabling, retagging, deleting, or renaming a node when it would break a subscription", async () => {
+    const { call } = setup();
+    const hkRes = (await (await call("POST", "/ui/api/nodes", { link: "trojan://pw1@hk.example:443#HK", tags: ["hk"] })).json()) as { added: { id: string }[] };
+    const hkId = hkRes.added[0]!.id;
+    await call("POST", "/ui/api/nodes", { link: "trojan://pw2@jp.example:443#JP", tags: ["jp"] });
+    await call("POST", "/ui/api/subscriptions", { name: "hk-only", rules: "default", nodes: { tags: ["hk"] } });
+    await call("POST", "/ui/api/subscriptions", { name: "pinned", rules: "default", nodes: { names: ["HK"] } });
+
+    // Disabling the only matching node for hk-only fails with 422.
+    expect((await call("PATCH", `/ui/api/nodes/${hkId}`, { enabled: false })).status).toBe(422);
+    // Removing the "hk" tag breaks hk-only -> 422.
+    expect((await call("PATCH", `/ui/api/nodes/${hkId}`, { tags: [] })).status).toBe(422);
+    // Deleting HK breaks hk-only / pinned -> 422.
+    expect((await call("DELETE", `/ui/api/nodes/${hkId}`)).status).toBe(422);
+    // Renaming HK while pinned selects it by name -> 422.
+    const got = (await (await call("GET", `/ui/api/nodes/${hkId}`)).json()) as { node: Record<string, unknown> };
+    const ren = await call("PUT", `/ui/api/nodes/${hkId}`, { node: { ...got.node, name: "HK-Renamed" }, tags: ["hk"], enabled: true });
+    expect(ren.status).toBe(422);
+    expect(((await ren.json()) as { error: string }).error).toMatch(/pinned/);
+  });
+
   it("rejects nodes calls without a valid JWT or missing ENCRYPTION_KEY", async () => {
     const { env, call } = setup();
     const unauth = await handle(new Request("https://sub.test/ui/api/nodes"), env, { fetchCerts, fetch, now: NOW });

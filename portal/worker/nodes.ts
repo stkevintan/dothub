@@ -4,9 +4,77 @@
  */
 import { parse } from "yaml";
 import { mergeSecrets, parsePasted, redact } from "../../src/clash.js";
-import { nodeSchema } from "../../src/schema.js";
-import { normalizeTags, ProxyStore } from "./proxy-store.js";
+import { render, type TaggedNode } from "../../src/render/index.js";
+import { nodeSchema, type Node as ProxyNode } from "../../src/schema.js";
+import { normalizeTags, ProxyStore, type NodeRecord } from "./proxy-store.js";
 import type { FileStore } from "./store.js";
+
+const noSecrets = () => {
+  throw new Error("Bitwarden references are not supported");
+};
+
+/**
+ * Dry-run render every existing subscription against a candidate node set before mutating D1,
+ * so editing, renaming, disabling, retagging, or deleting a node cannot break live subscriptions.
+ */
+async function checkSubscriptionsImpact(
+  store: FileStore,
+  proxy: ProxyStore,
+  secret: string,
+  space: string,
+  change:
+    | { kind: "update"; rec: NodeRecord; next: ProxyNode; tags: string[]; enabled: boolean }
+    | { kind: "patch"; rec: NodeRecord; tags: string[]; enabled: boolean }
+    | { kind: "delete"; rec: NodeRecord },
+): Promise<string | null> {
+  const subs = await proxy.listSubs();
+  if (!subs.length) return null;
+
+  if (change.kind === "update" && change.next.name !== change.rec.name) {
+    const refs = subs.filter((s) => s.nodes?.names?.includes(change.rec.name)).map((s) => s.name);
+    if (refs.length) {
+      return `cannot rename "${change.rec.name}": explicitly selected by subscription(s) ${refs.join(", ")}`;
+    }
+  }
+
+  const allNodes = await proxy.listNodes();
+  const candidateNodes: TaggedNode[] = [];
+  for (const row of allNodes) {
+    if (row.id === change.rec.id) {
+      if (change.kind === "delete") continue;
+      if (change.kind === "update") {
+        if (change.enabled) candidateNodes.push({ ...change.next, tags: change.tags });
+      } else {
+        if (change.enabled) candidateNodes.push({ ...(await proxy.decryptNode(secret, row)), tags: change.tags });
+      }
+    } else if (row.enabled) {
+      candidateNodes.push({ ...(await proxy.decryptNode(secret, row)), tags: row.tags });
+    }
+  }
+
+  const files = new Map((await store.list(space)).map((f) => [f.path, f.content]));
+  const mihomoBaseYaml = files.get("base/mihomo.yaml");
+  const singboxBaseJson = files.get("base/singbox.json");
+  if (!mihomoBaseYaml || !singboxBaseJson) return null;
+
+  const ruleSets: Record<string, string> = {};
+  const lists: Record<string, string> = {};
+  for (const [p, c] of files) {
+    if (p.startsWith("rule-sets/") && p.endsWith(".yaml")) ruleSets[p.slice(10, -5)] = c;
+    if (p.startsWith("lists/") && p.endsWith(".yaml")) lists[p.slice(6, -5)] = c;
+  }
+
+  for (const sub of subs) {
+    const rulesYaml = files.get(`rules/${sub.rules}.yaml`);
+    if (!rulesYaml) continue;
+    try {
+      render({ nodes: candidateNodes, rulesYaml, mihomoBaseYaml, singboxBaseJson, ruleSets, lists }, noSecrets, [], sub.nodes);
+    } catch (e) {
+      return `would break subscription "${sub.name}": ${(e as Error).message}`;
+    }
+  }
+  return null;
+}
 
 const json = (data: unknown, status = 200) =>
   new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
@@ -143,18 +211,26 @@ export async function nodesApi(
     }
     const tags = body.tags !== undefined ? normalizeTags(body.tags) : rec.tags;
     const enabled = body.enabled !== undefined ? !!body.enabled : rec.enabled;
+    const impact = await checkSubscriptionsImpact(store, proxy, secret, space, { kind: "update", rec, next, tags, enabled });
+    if (impact) return json({ error: impact }, 422);
     await proxy.updateNode(secret, id, next, tags, enabled, who);
     return json({ ok: true, id, node: { name: next.name, type: next.type, server: next.server, port: next.port }, tags, enabled });
   }
 
   if (req.method === "PATCH") {
+    const rec = await proxy.getNode(id);
+    if (!rec) return json({ error: "node not found" }, 404);
     const body = (await req.json().catch(() => null)) as { tags?: unknown; enabled?: unknown } | null;
     if (!body) return json({ error: "invalid JSON body" }, 400);
+    const nextTags = body.tags !== undefined ? normalizeTags(body.tags) : rec.tags;
+    const nextEnabled = body.enabled !== undefined ? !!body.enabled : rec.enabled;
+    const impact = await checkSubscriptionsImpact(store, proxy, secret, space, { kind: "patch", rec, tags: nextTags, enabled: nextEnabled });
+    if (impact) return json({ error: impact }, 422);
     const updated = await proxy.patchNode(
       id,
       {
-        tags: body.tags !== undefined ? normalizeTags(body.tags) : undefined,
-        enabled: body.enabled !== undefined ? !!body.enabled : undefined,
+        tags: body.tags !== undefined ? nextTags : undefined,
+        enabled: body.enabled !== undefined ? nextEnabled : undefined,
       },
       who,
     );
@@ -163,6 +239,10 @@ export async function nodesApi(
   }
 
   if (req.method === "DELETE") {
+    const rec = await proxy.getNode(id);
+    if (!rec) return json({ error: "node not found" }, 404);
+    const impact = await checkSubscriptionsImpact(store, proxy, secret, space, { kind: "delete", rec });
+    if (impact) return json({ error: impact }, 422);
     const deleted = await proxy.deleteNode(id);
     if (!deleted) return json({ error: "node not found" }, 404);
     return json({ ok: true });

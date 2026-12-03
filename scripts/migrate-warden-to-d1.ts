@@ -14,9 +14,8 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { parseNodeValue } from "../src/clash.js";
 import { encryptJson, encryptText, sha256Hex } from "../src/crypto.js";
-import { parseShareLink } from "../src/links.js";
-import { nodeSchema } from "../src/schema.js";
 import { parseSubscription, tokenItem } from "../src/subscriptions.js";
 import { q } from "./d1-sql.js";
 
@@ -59,9 +58,7 @@ async function readStdin(): Promise<string> {
 }
 
 function parseNodePayload(raw: string, fallbackName: string) {
-  const t = raw.trim();
-  if (t.startsWith("{")) return nodeSchema.parse(JSON.parse(t));
-  return nodeSchema.parse(parseShareLink(t, fallbackName));
+  return parseNodeValue(raw, fallbackName);
 }
 
 async function main() {
