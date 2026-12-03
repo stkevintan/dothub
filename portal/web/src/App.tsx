@@ -678,7 +678,7 @@ export function App() {
                         <div className="flex h-5 min-w-0 flex-1 items-center justify-between gap-1">
                           <span className="truncate text-xs">{node.label}</span>
                           <div
-                            className="hidden shrink-0 items-center gap-0.5 group-hover:flex"
+                            className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100"
                             onClick={(e) => e.stopPropagation()}
                           >
                             {isRuleSetDir ? (
