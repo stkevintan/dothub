@@ -38,17 +38,24 @@ async function checkSubscriptionsImpact(
   }
 
   const allNodes = await proxy.listNodes();
+  const currentNodes: TaggedNode[] = [];
   const candidateNodes: TaggedNode[] = [];
   for (const row of allNodes) {
+    const decrypted = row.enabled || (row.id === change.rec.id && change.kind === "patch" && change.enabled)
+      ? await proxy.decryptNode(secret, row)
+      : null;
+    if (row.enabled && decrypted) {
+      currentNodes.push({ ...decrypted, tags: row.tags });
+    }
     if (row.id === change.rec.id) {
       if (change.kind === "delete") continue;
       if (change.kind === "update") {
         if (change.enabled) candidateNodes.push({ ...change.next, tags: change.tags });
       } else {
-        if (change.enabled) candidateNodes.push({ ...(await proxy.decryptNode(secret, row)), tags: change.tags });
+        if (change.enabled && decrypted) candidateNodes.push({ ...decrypted, tags: change.tags });
       }
-    } else if (row.enabled) {
-      candidateNodes.push({ ...(await proxy.decryptNode(secret, row)), tags: row.tags });
+    } else if (row.enabled && decrypted) {
+      candidateNodes.push({ ...decrypted, tags: row.tags });
     }
   }
 
@@ -70,7 +77,15 @@ async function checkSubscriptionsImpact(
     try {
       render({ nodes: candidateNodes, rulesYaml, mihomoBaseYaml, singboxBaseJson, ruleSets, lists }, noSecrets, [], sub.nodes);
     } catch (e) {
-      return `would break subscription "${sub.name}": ${(e as Error).message}`;
+      // Only reject if this change broke a previously working subscription.
+      let wasWorking = false;
+      try {
+        render({ nodes: currentNodes, rulesYaml, mihomoBaseYaml, singboxBaseJson, ruleSets, lists }, noSecrets, [], sub.nodes);
+        wasWorking = true;
+      } catch {
+        // Subscription was already failing before this edit.
+      }
+      if (wasWorking) return `would break subscription "${sub.name}": ${(e as Error).message}`;
     }
   }
   return null;

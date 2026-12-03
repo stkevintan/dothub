@@ -488,6 +488,12 @@ describe("portal D1 nodes, subscriptions & check API", () => {
     const ren = await call("PUT", `/ui/api/nodes/${hkId}`, { node: { ...got.node, name: "HK-Renamed" }, tags: ["hk"], enabled: true });
     expect(ren.status).toBe(422);
     expect(((await ren.json()) as { error: string }).error).toMatch(/pinned/);
+
+    // An already-broken subscription (matching no nodes) must not block unrelated node edits.
+    await call("POST", "/ui/api/subscriptions", { name: "empty-us", rules: "default", nodes: { tags: ["us"] } });
+    const jpList = (await (await call("GET", "/ui/api/nodes")).json()) as { nodes: { id: string; name: string }[] };
+    const jpId = jpList.nodes.find((n) => n.name === "JP")!.id;
+    expect((await call("PATCH", `/ui/api/nodes/${jpId}`, { enabled: false })).status).toBe(200);
   });
 
   it("rejects nodes calls without a valid JWT or missing ENCRYPTION_KEY", async () => {
