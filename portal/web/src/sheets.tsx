@@ -117,11 +117,12 @@ export function HistorySheet({
   );
 }
 
-type FilePresetId = "rule-local" | "rule-remote" | "routing" | "ssh-keys" | "custom";
+export type FilePresetId = "rule-local" | "rule-remote" | "routing" | "ssh-keys" | "custom";
 
 interface FilePreset {
   id: FilePresetId;
   label: string;
+  title: string;
   desc: string;
   dir?: string;
   ext?: string;
@@ -169,22 +170,23 @@ final: Proxy
 function presetsFor(space: string): FilePreset[] {
   if (space === "proxy") {
     return [
-      { id: "rule-local", label: "rule-local", desc: "Local domain/IP list → rule-sets/<name>.yaml", dir: "rule-sets/", ext: ".yaml", placeholder: "my-work", template: RULE_LOCAL_TEMPLATE },
-      { id: "rule-remote", label: "rule-remote", desc: "Remote rule set URL → rule-sets/<name>.yaml", dir: "rule-sets/", ext: ".yaml", placeholder: "google", template: RULE_REMOTE_TEMPLATE },
-      { id: "routing", label: "routing", desc: "Routing profile → rules/<name>.yaml", dir: "rules/", ext: ".yaml", placeholder: "global", template: ROUTING_TEMPLATE },
-      { id: "custom", label: "custom", desc: "Any editable path in this space", placeholder: "base/custom.yaml", template: "" },
+      { id: "rule-local", label: "rule-local", title: "New local rule list", desc: "Domains or IP CIDRs served dynamically by the Worker → rule-sets/<name>.yaml", dir: "rule-sets/", ext: ".yaml", placeholder: "my-work", template: RULE_LOCAL_TEMPLATE },
+      { id: "rule-remote", label: "rule-remote", title: "New remote rule set", desc: "Upstream mihomo (.mrs) & sing-box (.srs) URLs → rule-sets/<name>.yaml", dir: "rule-sets/", ext: ".yaml", placeholder: "google", template: RULE_REMOTE_TEMPLATE },
+      { id: "routing", label: "routing", title: "New routing profile", desc: "Proxy groups, rules and final action → rules/<name>.yaml", dir: "rules/", ext: ".yaml", placeholder: "global", template: ROUTING_TEMPLATE },
+      { id: "custom", label: "custom", title: "New template or config file", desc: "Base client template or advanced config (e.g. base/... or config/...)", placeholder: "config/nodes.yaml", template: "" },
     ];
   }
   if (space === "ssh") {
     return [
-      { id: "ssh-keys", label: "ssh-keys", desc: "Authorized public keys → keys/<name>.keys", dir: "keys/", ext: ".keys", placeholder: "servers", template: "# ssh-ed25519 AAAA… comment\n" },
-      { id: "custom", label: "custom", desc: "Any editable path in this space", placeholder: "keys/extra.keys", template: "" },
+      { id: "ssh-keys", label: "ssh-keys", title: "New SSH key group", desc: "Authorized public keys published at /keys/<name> → keys/<name>.keys", dir: "keys/", ext: ".keys", placeholder: "servers", template: "# ssh-ed25519 AAAA… comment\n" },
+      { id: "custom", label: "custom", title: "New file", desc: "Any editable path in this space", placeholder: "keys/extra.keys", template: "" },
     ];
   }
-  return [{ id: "custom", label: "custom", desc: "File path in this space", placeholder: "dot_zshrc", template: "" }];
+  return [{ id: "custom", label: "custom", title: `New file in ${space}`, desc: "Relative file path in this space", placeholder: "dot_zshrc", template: "" }];
 }
 
-function defaultPresetFor(space: string, initialDir?: string): FilePresetId {
+function defaultPresetFor(space: string, initialDir?: string, lockedPreset?: FilePresetId): FilePresetId {
+  if (lockedPreset) return lockedPreset;
   if (space === "proxy") {
     if (initialDir === "rule-sets/") return "rule-local";
     if (initialDir === "rules/") return "routing";
@@ -195,22 +197,24 @@ function defaultPresetFor(space: string, initialDir?: string): FilePresetId {
   return "custom";
 }
 
-/** Create a new file from a predefined type (rule-local, rule-remote, routing, custom). */
+/** Create a new file; when lockedPreset is set, opens a focused single-purpose form for that section. */
 export function NewFileSheet({
   space,
   initialDir,
+  lockedPreset,
   existing,
   close,
   created,
 }: {
   space: string;
   initialDir?: string;
+  lockedPreset?: FilePresetId;
   existing: Map<string, StoredFile>;
   close: () => void;
   created: (path: string, version: number) => void;
 }) {
   const presets = presetsFor(space);
-  const [presetId, setPresetId] = useState<FilePresetId>(() => defaultPresetFor(space, initialDir));
+  const [presetId, setPresetId] = useState<FilePresetId>(() => defaultPresetFor(space, initialDir, lockedPreset));
   const preset = presets.find((p) => p.id === presetId) ?? presets[0]!;
   const [name, setName] = useState(() => (preset.id === "custom" && initialDir ? initialDir : ""));
   const [copyFrom, setCopyFrom] = useState("");
@@ -221,7 +225,7 @@ export function NewFileSheet({
 
   const fullPath = (() => {
     const raw = name.trim().replace(/^\/+/, "");
-    if (!raw) return "";
+    if (!raw || raw.endsWith("/")) return "";
     if (!preset.dir) return raw;
     const stripped = preset.ext && raw.endsWith(preset.ext) ? raw.slice(0, -preset.ext.length) : raw;
     const base = stripped.startsWith(preset.dir) ? stripped.slice(preset.dir.length) : stripped;
@@ -255,8 +259,9 @@ export function NewFileSheet({
   return (
     <div class="sheet-backdrop" onClick={close}>
       <form class="sheet" onClick={(e) => e.stopPropagation()} onSubmit={submit}>
-        <h2>New file in {space}</h2>
-        {presets.length > 1 && (
+        <h2>{lockedPreset || presets.length === 1 ? preset.title : `New file in ${space}`}</h2>
+        {(lockedPreset || presets.length === 1) && <p class="hint">{preset.desc}</p>}
+        {!lockedPreset && presets.length > 1 && (
           <div class="preset-grid" role="radiogroup" aria-label="File type">
             {presets.map((p) => (
               <button

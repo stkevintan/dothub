@@ -622,3 +622,33 @@ describe("portal secrets API", async () => {
     expect(r.status).toBe(403);
   });
 });
+
+describe("portal explorer grouping", async () => {
+  const { groupProxyFiles, ruleSetKind } = await import("../portal/web/src/explorer.js");
+  const file = (path: string, content = "") => ({ path, content, version: 1, updated_at: "t", updated_by: "u" });
+
+  it("splits proxy files into routing, ruleSets, and templates while excluding subscriptions", () => {
+    const groups = groupProxyFiles([
+      file("subscriptions/phone.yaml"),
+      file("rules/default.yaml"),
+      file("rules/blacklist.yaml"),
+      file("rule-sets/gfw.yaml", "type: remote\nbehavior: domain\n"),
+      file("rule-sets/my-proxy.yaml", "type: local\ndomain_suffix:\n  - example.com\n"),
+      file("lists/legacy.yaml", "domain_suffix:\n  - old.example\n"),
+      file("config/groups.yaml"),
+      file("base/mihomo.yaml"),
+    ]);
+    expect(groups.routing.map((f) => f.path)).toEqual(["rules/blacklist.yaml", "rules/default.yaml"]);
+    expect(groups.ruleSets.map((f) => f.path)).toEqual(["lists/legacy.yaml", "rule-sets/gfw.yaml", "rule-sets/my-proxy.yaml"]);
+    expect(groups.templates.map((f) => f.path)).toEqual(["base/mihomo.yaml", "config/groups.yaml"]);
+  });
+
+  it("classifies local and remote rule-set tags", () => {
+    expect(ruleSetKind("rule-sets/a.yaml", "type: remote\n")).toBe("remote");
+    expect(ruleSetKind("rule-sets/b.yaml", "type: local\n")).toBe("local");
+    expect(ruleSetKind("rule-sets/c.yaml", "behavior: domain\nmihomo: https://x\n")).toBe("remote");
+    expect(ruleSetKind("rule-sets/d.yaml", "domain_suffix:\n  - a.com\n")).toBe("local");
+    expect(ruleSetKind("lists/legacy.yaml", "")).toBe("local");
+    expect(ruleSetKind("rules/default.yaml", "")).toBeUndefined();
+  });
+});
