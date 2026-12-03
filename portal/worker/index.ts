@@ -7,6 +7,7 @@
  */
 import { AccessError, verifyAccess, type FetchCerts, type Identity } from "./access.js";
 import { checkApi } from "./check.js";
+import { DotfilesTokenStore, dotfilesTokensApi } from "./dotfiles.js";
 import { GitHub, HttpError, editable, type Fetch } from "./github.js";
 import { nodesApi } from "./nodes.js";
 import { ProxyStore } from "./proxy-store.js";
@@ -230,6 +231,10 @@ export async function handle(req: Request, env: Env, deps: Deps = defaultDeps): 
     if (route === "/subscriptions" || route.startsWith("/subscriptions/")) {
       if (!env.ENCRYPTION_KEY) return json({ error: "ENCRYPTION_KEY is not configured" }, 503);
       return subscriptionsApi(req, url, route, env.DB, env.ENCRYPTION_KEY, space, env.SUB_BASE_URL || url.origin, store, proxy, who.email);
+    }
+    if (route === "/dotfiles/tokens" || route.startsWith("/dotfiles/tokens/")) {
+      if (!env.ENCRYPTION_KEY) return json({ error: "ENCRYPTION_KEY is not configured" }, 503);
+      return dotfilesTokensApi(req, route, env.ENCRYPTION_KEY, env.SUB_BASE_URL || url.origin, store, new DotfilesTokenStore(env.DB), who.email);
     }
 
     const t1 = Date.now();

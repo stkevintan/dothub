@@ -12,6 +12,7 @@ import { sha256Hex } from "../src/crypto.js";
 import { isSafeUpstreamUrl, LIST_NAME, listToMihomo, listToSingbox, parseClashRuleSet, parseRuleSetFile, parseSingboxRuleSet } from "../src/lists.js";
 import { mirrorUpstream } from "../src/mirror.js";
 import { NoNodesError } from "../src/render/index.js";
+import { handleDotfilesSync } from "../portal/worker/dotfiles.js";
 import { handle as handlePortal, type Env as PortalEnv } from "../portal/worker/index.js";
 import { ProxyStore, renderSubscriptionLive } from "../portal/worker/proxy-store.js";
 
@@ -105,6 +106,7 @@ export default {
 
     if (req.method !== "GET" && req.method !== "HEAD") return new Response("method not allowed", { status: 405 });
     if (pathname.startsWith("/gh/")) return mirror(pathname.slice(4), req.method);
+    if (pathname.startsWith("/d/")) return handleDotfilesSync(req, url, env.DB, env.SUB_BASE_URL || url.origin);
 
     const parts = pathname.split("/").filter(Boolean);
     if (parts.length === 3 && parts[1] === "lists") return list(parts[0]!, parts[2]!, req.method, env);

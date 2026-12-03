@@ -152,3 +152,22 @@ export const subsApi = {
   preview: (name: string, format: "mihomo" | "singbox") =>
     get<{ name: string; format: string; content: string }>(`/subscriptions/${encodeURIComponent(name)}/preview`, { format }),
 };
+
+export interface DotfilesTokenView {
+  name: string;
+  system: string;
+  updated_at: string;
+  updated_by: string;
+  installSh: string;
+  installPs1: string;
+  bundleUrl: string;
+  manifestUrl: string;
+}
+
+export const dotfilesApi = {
+  tokens: () => get<{ systems: string[]; tokens: DotfilesTokenView[] }>("/dotfiles/tokens"),
+  createToken: (name: string, system: string) => send<{ ok: true; name: string; system: string }>("POST", "/dotfiles/tokens", { name, system }),
+  rotateToken: (name: string) => send<{ ok: true }>("POST", `/dotfiles/tokens/${encodeURIComponent(name)}/rotate`),
+  removeToken: (name: string) => send<{ ok: true }>("DELETE", `/dotfiles/tokens/${encodeURIComponent(name)}`),
+};
+
