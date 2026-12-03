@@ -68,8 +68,16 @@ export function NewFileDialog({ space, initialDir = "", lockedPreset, existing, 
             : "rule-local"
       : "custom");
 
+  const initialFolder =
+    initialPreset === "routing"
+      ? initialDir.replace(/^rules\/?/, "").replace(/\/+$/, "")
+      : initialPreset === "rule-local" || initialPreset === "rule-remote"
+        ? initialDir.replace(/^rule-sets\/?/, "").replace(/\/+$/, "")
+        : initialDir.replace(/^\/+/, "").replace(/\/+$/, "");
+
   const [preset, setPreset] = useState<FilePresetId>(initialPreset);
-  const [name, setName] = useState(initialPreset === "custom" ? initialDir : "");
+  const [folder, setFolder] = useState(initialFolder);
+  const [name, setName] = useState("");
   const [localFmt, setLocalFmt] = useState<LocalFormat>("yaml");
   const [behavior, setBehavior] = useState<Behavior>("domain");
   const [busy, setBusy] = useState(false);
@@ -86,8 +94,10 @@ export function NewFileDialog({ space, initialDir = "", lockedPreset, existing, 
   const [copyFrom, setCopyFrom] = useState<string>(existingRoutes[0] ?? "__blank__");
 
   const targetPath = useMemo(() => {
-    const raw = name.trim().replace(/^\/+/, "");
-    if (!raw) return "";
+    const cleanName = name.trim().replace(/^\/+/, "");
+    if (!cleanName) return "";
+    const cleanFolder = folder.trim().replace(/^\/+|\/+$/g, "");
+    const raw = cleanFolder ? `${cleanFolder}/${cleanName}` : cleanName;
     if (preset === "rule-local") {
       if (raw.endsWith(".json")) return `rule-sets/${raw}`;
       if (raw.endsWith(".yaml")) return `rule-sets/${raw}`;
@@ -96,7 +106,7 @@ export function NewFileDialog({ space, initialDir = "", lockedPreset, existing, 
     if (preset === "rule-remote") return `rule-sets/${raw.endsWith(".yaml") ? raw : `${raw}.yaml`}`;
     if (preset === "routing") return `rules/${raw.endsWith(".yaml") ? raw : `${raw}.yaml`}`;
     return raw;
-  }, [name, preset, localFmt]);
+  }, [folder, name, preset, localFmt]);
 
   const title =
     lockedPreset === "routing"
@@ -111,8 +121,9 @@ export function NewFileDialog({ space, initialDir = "", lockedPreset, existing, 
 
   async function submit() {
     const p = targetPath;
-    if (!p || p.endsWith("/") || p.includes("..")) {
-      setError("Enter a valid file name.");
+    const segments = p.split("/");
+    if (!p || p.endsWith("/") || segments.some((s) => !s || s === "." || s === "..")) {
+      setError("Enter a valid folder and file name.");
       return;
     }
     if (existing.has(p)) {
@@ -167,7 +178,6 @@ export function NewFileDialog({ space, initialDir = "", lockedPreset, existing, 
                     variant={preset === id ? "default" : "outline"}
                     onClick={() => {
                       setPreset(id);
-                      if (id === "custom" && !name) setName(initialDir);
                     }}
                   >
                     {label}
@@ -178,7 +188,23 @@ export function NewFileDialog({ space, initialDir = "", lockedPreset, existing, 
           )}
 
           <div className="flex flex-col gap-1.5">
-            <label className="text-xs font-medium">{preset === "custom" ? "File path" : "Name"}</label>
+            <label className="text-xs font-medium">Folder (optional)</label>
+            <Input
+              value={folder}
+              onChange={(e) => setFolder(e.target.value)}
+              placeholder={
+                preset === "rule-local" || preset === "rule-remote"
+                  ? "e.g. cn"
+                  : preset === "routing"
+                    ? "e.g. work"
+                    : "e.g. base"
+              }
+              onKeyDown={(e) => e.key === "Enter" && submit()}
+            />
+          </div>
+
+          <div className="flex flex-col gap-1.5">
+            <label className="text-xs font-medium">{preset === "custom" ? "File name" : "Name"}</label>
             <Input
               autoFocus
               value={name}
@@ -191,8 +217,8 @@ export function NewFileDialog({ space, initialDir = "", lockedPreset, existing, 
                   : preset === "rule-remote"
                     ? "e.g. telegram"
                     : preset === "routing"
-                      ? "e.g. work"
-                      : "e.g. base/custom.yaml"
+                      ? "e.g. office"
+                      : "e.g. custom.yaml"
               }
               onKeyDown={(e) => e.key === "Enter" && submit()}
             />

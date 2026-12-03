@@ -111,7 +111,7 @@ function fileIcon(path: string): string {
   return "pi pi-file-edit";
 }
 
-/** Build PrimeVue TreeNode[] for the Proxy Rules space (ROUTING / RULE SETS / TEMPLATES). */
+/** Build nested ExplorerTreeNode[] for the Proxy Rules space (ROUTING / RULE SETS / TEMPLATES). */
 export function buildProxyTreeNodes(files: Iterable<StoredFile>): PrimeTreeNode[] {
   const g = groupProxyFiles(files);
   return [
@@ -121,16 +121,15 @@ export function buildProxyTreeNodes(files: Iterable<StoredFile>): PrimeTreeNode[
       icon: "pi pi-directions",
       selectable: false,
       data: { kind: "section", section: "routing", dir: "rules/", count: g.routing.length } satisfies ExplorerNodeData,
-      children: g.routing.map((f) => {
-        const label = f.path.replace(/^rules\//, "");
-        return {
-          key: f.path,
-          label,
-          icon: fileIcon(f.path),
-          leaf: true,
-          data: { kind: "file", file: f, label, prefix: "rules/" } satisfies ExplorerNodeData,
-        };
-      }),
+      children: buildRelativeTreeNodes(
+        g.routing.map((f) => ({
+          file: f,
+          rel: f.path.replace(/^rules\//, ""),
+          prefix: "rules/",
+        })),
+        "sec:routing:",
+        "rules/",
+      ),
     },
     {
       key: "sec:ruleSets",
@@ -138,37 +137,32 @@ export function buildProxyTreeNodes(files: Iterable<StoredFile>): PrimeTreeNode[
       icon: "pi pi-list",
       selectable: false,
       data: { kind: "section", section: "ruleSets", dir: "rule-sets/", count: g.ruleSets.length } satisfies ExplorerNodeData,
-      children: g.ruleSets.map((f) => {
-        const label = f.path.replace(/^(rule-sets|lists)\//, "");
-        const prefix = f.path.startsWith("rule-sets/") ? "rule-sets/" : "lists/";
-        return {
-          key: f.path,
-          label,
-          icon: fileIcon(f.path),
-          leaf: true,
-          data: {
-            kind: "file",
-            file: f,
-            label,
-            prefix,
-            tag: ruleSetKind(f.path, f.content),
-          } satisfies ExplorerNodeData,
-        };
-      }),
+      children: buildRelativeTreeNodes(
+        g.ruleSets.map((f) => ({
+          file: f,
+          rel: f.path.replace(/^(rule-sets|lists)\//, ""),
+          prefix: f.path.startsWith("rule-sets/") ? "rule-sets/" : "lists/",
+          tag: ruleSetKind(f.path, f.content),
+        })),
+        "sec:ruleSets:",
+        "rule-sets/",
+      ),
     },
     {
       key: "sec:templates",
       label: "TEMPLATES",
       icon: "pi pi-cog",
       selectable: false,
-      data: { kind: "section", section: "templates", dir: "base/", count: g.templates.length } satisfies ExplorerNodeData,
-      children: g.templates.map((f) => ({
-        key: f.path,
-        label: f.path,
-        icon: fileIcon(f.path),
-        leaf: true,
-        data: { kind: "file", file: f, label: f.path, prefix: "" } satisfies ExplorerNodeData,
-      })),
+      data: { kind: "section", section: "templates", dir: "", count: g.templates.length } satisfies ExplorerNodeData,
+      children: buildRelativeTreeNodes(
+        g.templates.map((f) => ({
+          file: f,
+          rel: f.path,
+          prefix: "",
+        })),
+        "sec:templates:",
+        "",
+      ),
     },
   ];
 }
@@ -202,10 +196,11 @@ export function buildGenericTreeNodes(stored: Map<string, StoredFile>): PrimeTre
   return convert(buildTree(flat));
 }
 
-/** Build a nested PrimeVue TreeNode[] from relative paths inside a dotfiles layer. */
+/** Build a nested ExplorerTreeNode[] from relative paths inside a section or dotfiles layer. */
 export function buildRelativeTreeNodes(
-  entries: { file: StoredFile; rel: string; prefix: string; tag?: "override" | "common"; inherited?: boolean; unlayered?: boolean }[],
+  entries: { file: StoredFile; rel: string; prefix: string; tag?: "local" | "remote" | "override" | "common"; inherited?: boolean; unlayered?: boolean }[],
   keyPrefix: string,
+  dirPrefix = "",
 ): PrimeTreeNode[] {
   const byRel = new Map(entries.map((e) => [e.rel, e]));
   const tree = buildTree(entries.map((e) => ({ path: e.rel })));
@@ -217,7 +212,7 @@ export function buildRelativeTreeNodes(
           label: n.name,
           icon: "pi pi-folder",
           selectable: false,
-          data: { kind: "folder", dir: `${n.path}/` } satisfies ExplorerNodeData,
+          data: { kind: "folder", dir: `${dirPrefix}${n.path}/` } satisfies ExplorerNodeData,
           children: convert(n.children),
         };
       }
@@ -242,3 +237,4 @@ export function buildRelativeTreeNodes(
     });
   return convert(tree);
 }
+

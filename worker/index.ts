@@ -110,7 +110,7 @@ export default {
     if (pathname.startsWith("/d/")) return handleDotfilesSync(req, url, env.DB, env.SUB_BASE_URL || url.origin);
 
     const parts = pathname.split("/").filter(Boolean);
-    if (parts.length === 3 && parts[1] === "lists") return list(parts[0]!, parts[2]!, req.method, env);
+    if (parts.length >= 3 && parts[1] === "lists") return list(parts[0]!, parts.slice(2).join("/"), req.method, env);
     if (parts.length !== 2) return notFound();
     const [token, format] = parts as [string, string];
     const f = FORMATS[format];

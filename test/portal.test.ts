@@ -584,18 +584,44 @@ describe("portal explorer grouping", async () => {
     expect(ruleSetKind("rules/default.yaml", "")).toBeUndefined();
   });
 
-  it("builds PrimeVue TreeNode hierarchies for proxy, generic, and relative trees", () => {
+  it("builds nested folder hierarchies under every proxy section, generic, and relative trees", () => {
     const proxyNodes = buildProxyTreeNodes([
       file("rules/default.yaml"),
+      file("rules/work/office.yaml"),
       file("rule-sets/sb.json", '{"version":3,"rules":[{"domain_suffix":["a.com"]}]}'),
       file("rule-sets/gfw.yaml", "type: remote\nbehavior: domain\n"),
+      file("rule-sets/cn/direct.yaml", "type: local\ndomain_suffix:\n  - cn\n"),
+      file("base/mihomo.yaml", "port: 7890\n"),
       file("base/singbox.json", "{}"),
     ]);
     expect(proxyNodes.map((n) => n.key)).toEqual(["sec:routing", "sec:ruleSets", "sec:templates"]);
-    expect(proxyNodes[0]!.children!.map((c) => c.key)).toEqual(["rules/default.yaml"]);
-    expect(proxyNodes[1]!.children!.map((c) => [c.key, c.label, (c.data as { tag?: string }).tag])).toEqual([
+
+    // ROUTING: folders first (work/office.yaml), then root files (default.yaml)
+    expect(proxyNodes[0]!.children!.map((c) => c.label)).toEqual(["work", "default.yaml"]);
+    expect(proxyNodes[0]!.children![0]!.data).toEqual({ kind: "folder", dir: "rules/work/" });
+    expect(proxyNodes[0]!.children![0]!.children!.map((c) => [c.key, c.label])).toEqual([
+      ["rules/work/office.yaml", "office.yaml"],
+    ]);
+
+    // RULE SETS: folders first (cn/direct.yaml), then root files
+    expect(proxyNodes[1]!.children!.map((c) => c.label)).toEqual(["cn", "gfw.yaml", "sb.json"]);
+    expect(proxyNodes[1]!.children![0]!.data).toEqual({ kind: "folder", dir: "rule-sets/cn/" });
+    expect(
+      proxyNodes[1]!.children![0]!.children!.map((c) => [c.key, c.label, (c.data as { tag?: string }).tag]),
+    ).toEqual([["rule-sets/cn/direct.yaml", "direct.yaml", "local"]]);
+    expect(
+      proxyNodes[1]!.children!.slice(1).map((c) => [c.key, c.label, (c.data as { tag?: string }).tag]),
+    ).toEqual([
       ["rule-sets/gfw.yaml", "gfw.yaml", "remote"],
       ["rule-sets/sb.json", "sb.json", "local"],
+    ]);
+
+    // TEMPLATES: base/ becomes a folder containing mihomo.yaml and singbox.json
+    expect(proxyNodes[2]!.children!.map((c) => c.label)).toEqual(["base"]);
+    expect(proxyNodes[2]!.children![0]!.data).toEqual({ kind: "folder", dir: "base/" });
+    expect(proxyNodes[2]!.children![0]!.children!.map((c) => [c.key, c.label])).toEqual([
+      ["base/mihomo.yaml", "mihomo.yaml"],
+      ["base/singbox.json", "singbox.json"],
     ]);
 
     const genericNodes = buildGenericTreeNodes(new Map([
@@ -611,6 +637,18 @@ describe("portal explorer grouping", async () => {
     ], "inherited:");
     expect(relNodes.map((n) => n.label)).toEqual([".config", ".zshrc"]);
     expect(relNodes[0]!.children![0]!.key).toBe("common/.config/starship.toml");
+  });
+
+  it("supports nested subfolders in rule-sets/ paths and rejects traversal", async () => {
+    const { parseRuleSetPath, collectRuleSets, parseRuleSetFile } = await import("../src/lists.js");
+    expect(parseRuleSetPath("rule-sets/cn/direct.yaml")).toEqual({ name: "cn/direct", ext: "yaml" });
+    expect(parseRuleSetPath("rule-sets/cn/sub/apps.json")).toEqual({ name: "cn/sub/apps", ext: "json" });
+    expect(parseRuleSetPath("rule-sets/../evil.yaml")).toBeNull();
+    expect(parseRuleSetPath("rule-sets/cn//direct.yaml")).toBeNull();
+    const collected = collectRuleSets([["rule-sets/cn/direct.yaml", "type: local\ndomain_suffix:\n  - example.cn\n"]]);
+    expect(Object.keys(collected)).toEqual(["cn/direct"]);
+    const parsed = parseRuleSetFile("cn/direct", collected["cn/direct"]!.content);
+    expect(parsed.kind).toBe("local");
   });
 });
 
