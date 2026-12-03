@@ -93,11 +93,19 @@ function load(src: Sources, listBase: string): Config {
     singbox: `${listBase}/${listName}.json`,
     singboxDirect: true,
   });
+  const needed = new Set<string>();
+  for (const r of rules.rules) {
+    for (const rs of r.rule_set ?? []) {
+      if (!(rs in rules.rule_sets)) needed.add(rs);
+    }
+  }
   const ruleSets: Config["rule_sets"] = {};
   for (const [name, content] of Object.entries(src.lists ?? {})) {
+    if (!needed.has(name)) continue;
     ruleSets[name] = localRuleSet(name, parseList(name, content, "lists"));
   }
   for (const [name, entry] of Object.entries(src.ruleSets ?? {})) {
+    if (!needed.has(name)) continue;
     const { content, ext } = typeof entry === "string" ? { content: entry, ext: "yaml" as const } : entry;
     const parsed = parseRuleSetFile(name, content, "rule-sets", ext);
     if (parsed.kind === "local") {

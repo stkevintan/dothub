@@ -3,6 +3,7 @@
  */
 import { parse } from "yaml";
 import { NoNodesError, render } from "../../src/render/index.js";
+import { rulesFileSchema } from "../../src/schema.js";
 import { fakeLookup } from "../../src/secrets.js";
 import { collectRuleSets, parseRuleSetFile, parseRuleSetPath } from "../../src/lists.js";
 
@@ -86,6 +87,63 @@ export function validateSpace(
     } catch (e) {
       if (e instanceof NoNodesError) continue;
       throw new Error(rules.length > 1 ? `rules/${r}.yaml: ${(e as Error).message}` : (e as Error).message);
+    }
+  }
+}
+
+function ruleSetStem(path: string): string | undefined {
+  const rs = parseRuleSetPath(path);
+  if (rs) return rs.name;
+  const legacy = path.match(/^lists\/(.+)\.yaml$/);
+  return legacy?.[1];
+}
+
+/**
+ * Structural check for renaming `from` → `to` without parsing file contents, so a user can rename
+ * e.g. `rule-sets/sb.yaml` → `rule-sets/sb.json` before editing its body into JSON.
+ */
+export function validateRename(
+  kind: Validator,
+  files: Map<string, string>,
+  from: string,
+  to: string,
+  referencedRules?: Map<string, string[]>,
+): void {
+  if (kind !== "proxy") return;
+  if (to.startsWith("rule-sets/") && !parseRuleSetPath(to)) {
+    throw new Error(`${to}: rule sets are files rule-sets/<name>.yaml or rule-sets/<name>.json`);
+  }
+  if (to.startsWith("lists/") && !/^lists\/(.+)\.yaml$/.test(to)) {
+    throw new Error(`${to}: lists are files lists/<name>.yaml`);
+  }
+  // Reject duplicate stems across .yaml and .json (path-only check; does not parse file content).
+  const ruleSets = collectRuleSets(files);
+  const rules = inDir(files, "rules/");
+  if (!rules.length) throw new Error("at least one rule set (rules/<name>.yaml) is required");
+  if (referencedRules) {
+    for (const [ruleName, subs] of referencedRules.entries()) {
+      if (!rules.includes(ruleName)) {
+        throw new Error(`rule set "${ruleName}" is used by subscription(s): ${subs.join(", ")}`);
+      }
+    }
+  }
+  const fromStem = ruleSetStem(from);
+  const toStem = ruleSetStem(to);
+  if (fromStem && fromStem !== toStem && !(fromStem in ruleSets) && !files.has(`lists/${fromStem}.yaml`)) {
+    for (const r of rules) {
+      const raw = files.get(`rules/${r}.yaml`);
+      if (!raw) continue;
+      let parsed;
+      try {
+        parsed = rulesFileSchema.parse(parse(raw) ?? {});
+      } catch {
+        continue;
+      }
+      const usedInRules = parsed.rules.some((rule) => rule.rule_set?.includes(fromStem) && !(fromStem in parsed.rule_sets));
+      const usedInLists = Object.values(parsed.rule_sets).some((rs) => "list" in rs && rs.list === fromStem);
+      if (usedInRules || usedInLists) {
+        throw new Error(`${from} is referenced by rules/${r}.yaml`);
+      }
     }
   }
 }

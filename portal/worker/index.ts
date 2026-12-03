@@ -14,7 +14,7 @@ import { ProxyStore } from "./proxy-store.js";
 import { ConflictError, FileStore } from "./store.js";
 import { subscriptionsApi } from "./subscriptions.js";
 import { tar } from "./tar.js";
-import { validateSpace, type Validator } from "./validate.js";
+import { validateRename, validateSpace, type Validator } from "./validate.js";
 
 export interface Env {
   ASSETS: Fetcher;
@@ -152,8 +152,7 @@ async function api(req: Request, url: URL, env: Env, who: Identity): Promise<Res
     current.set(to, content);
     try {
       const refs = space.validate === "proxy" ? await referencedRules(proxy) : undefined;
-      validateSpace(space.validate, current, to, refs);
-      validateSpace(space.validate, current, from, refs);
+      validateRename(space.validate, current, from, to, refs);
     } catch (e) {
       return json({ error: (e as Error).message }, 422);
     }

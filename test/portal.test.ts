@@ -263,6 +263,23 @@ describe("portal worker", () => {
     expect(ok.status).toBe(200);
     expect(await ok.json()).toMatchObject({ ok: true, version: 1 });
 
+    // Renaming a .yaml rule set to .json succeeds even when its content is still YAML (rename first, edit second).
+    const toJson = await call("/ui/api/files/rename?space=proxy", {
+      env: e,
+      method: "POST",
+      body: { from: "rule-sets/office.yaml", to: "rule-sets/office.json", baseVersion: 1 },
+    });
+    expect(toJson.status).toBe(200);
+
+    // Renaming another file onto a duplicate rule-set stem (.yaml vs .json) is refused (422).
+    expect((await put(e, "rule-sets/other.yaml", "type: local\ndomain_suffix: [other.test]\n", 0)).status).toBe(200);
+    const dupStem = await call("/ui/api/files/rename?space=proxy", {
+      env: e,
+      method: "POST",
+      body: { from: "rule-sets/other.yaml", to: "rule-sets/office.yaml", baseVersion: 1 },
+    });
+    expect(dupStem.status).toBe(422);
+
     // Renaming a rule set that is referenced by rules/default.yaml is refused (422).
     const inUse = await call("/ui/api/files/rename?space=proxy", {
       env: e,
@@ -275,9 +292,13 @@ describe("portal worker", () => {
     const exists = await call("/ui/api/files/rename?space=proxy", {
       env: e,
       method: "POST",
-      body: { from: "rule-sets/office.yaml", to: "rule-sets/private.yaml", baseVersion: 1 },
+      body: { from: "rule-sets/office.json", to: "rule-sets/private.yaml", baseVersion: 1 },
     });
     expect(exists.status).toBe(409);
+
+    // Unreferenced rule-sets/office.json (still holding YAML text) does not break live validation of rules/default.yaml.
+    const saveOther = await put(e, "rule-sets/other.yaml", "type: local\ndomain_suffix: [other2.test]\n", 1);
+    expect(saveOther.status).toBe(200);
 
     // Renaming a rules file referenced by a D1 subscription is refused (422).
     await call("/ui/api/nodes", { env: e, method: "POST", body: { link: "trojan://pw@hk.example:443#HK" } });

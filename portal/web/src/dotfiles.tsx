@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from "preact/hooks";
 import { api, dotfilesApi, type DotfilesTokenView, type StoredFile } from "./api.js";
 import { Editor } from "./editor.js";
-import { HistorySheet, RenameSheet, SaveSheet } from "./sheets.js";
+import { InlineRenameInput } from "./inline-rename.js";
+import { HistorySheet, SaveSheet } from "./sheets.js";
 
 const BUILTIN_SYSTEMS = ["macos", "linux", "windows"] as const;
 const SYSTEM_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
@@ -41,6 +42,7 @@ export function Dotfiles({ me }: { me?: string }) {
   const [docKey, setDocKey] = useState("");
   const [sheet, setSheet] = useState<"save" | "history">();
   const [renaming, setRenaming] = useState<StoredFile | null>(null);
+  const [renameBusy, setRenameBusy] = useState(false);
   const [creating, setCreating] = useState(false);
   const [tpl, setTpl] = useState("zshrc");
   const [newRelPath, setNewRelPath] = useState(".zshrc");
@@ -224,6 +226,36 @@ export function Dotfiles({ me }: { me?: string }) {
     }
   };
 
+  const commitRename = async (f: StoredFile, prefix: string, nextRel: string) => {
+    const to = prefix && !nextRel.startsWith(prefix) ? `${prefix}${nextRel}` : nextRel;
+    if (!to || to === f.path) return setRenaming(null);
+    if (files.has(to)) {
+      setError(`${to} already exists`);
+      return setRenaming(null);
+    }
+    setRenameBusy(true);
+    setError(undefined);
+    try {
+      await api.rename("dotfiles", f.path, to, f.version);
+      const wasSelected = f.path === selected;
+      setRenaming(null);
+      setDrafts((d) => {
+        if (!d.has(f.path)) return d;
+        const n = new Map(d);
+        n.set(to, n.get(f.path)!);
+        n.delete(f.path);
+        return n;
+      });
+      setNote(`Renamed ${f.path} → ${to}`);
+      await reload(wasSelected ? to : selected);
+    } catch (err) {
+      setError((err as Error).message);
+      setRenaming(null);
+    } finally {
+      setRenameBusy(false);
+    }
+  };
+
   const rotateToken = async (name: string) => {
     if (!confirm(`Rotate token "${name}"? Existing machines using it must re-run the install command.`)) return;
     try {
@@ -364,15 +396,26 @@ export function Dotfiles({ me }: { me?: string }) {
                 const overridesCommon = layer !== "common" && files.has(`common/${rel}`);
                 return (
                   <li key={f.path} class={f.path === selected ? "tree-item current" : "tree-item"}>
-                    <button type="button" class={f.path === selected ? "file current" : "file"} onClick={() => openFile(f.path)} title={f.path}>
-                      <span class="file-label">{rel}</span>
-                      {overridesCommon && <span class="tag local" title="Overrides common/">override</span>}
-                      {isDirty && <span class="dirty-dot">●</span>}
-                    </button>
-                    <span class="tree-actions">
-                      <button type="button" class="tree-act" title="Rename" onClick={() => setRenaming(f)}>✎</button>
-                      <button type="button" class="tree-act danger" title="Delete" onClick={() => deleteFile(f)}>🗑</button>
-                    </span>
+                    {renaming?.path === f.path ? (
+                      <InlineRenameInput
+                        initial={rel}
+                        busy={renameBusy}
+                        onCommit={(next) => commitRename(f, `${layer}/`, next)}
+                        onCancel={() => setRenaming(null)}
+                      />
+                    ) : (
+                      <>
+                        <button type="button" class={f.path === selected ? "file current" : "file"} onClick={() => openFile(f.path)} title={f.path}>
+                          <span class="file-label">{rel}</span>
+                          {overridesCommon && <span class="tag local" title="Overrides common/">override</span>}
+                          {isDirty && <span class="dirty-dot">●</span>}
+                        </button>
+                        <span class="tree-actions">
+                          <button type="button" class="tree-act" title="Rename" onClick={() => setRenaming(f)}>✎</button>
+                          <button type="button" class="tree-act danger" title="Delete" onClick={() => deleteFile(f)}>🗑</button>
+                        </span>
+                      </>
+                    )}
                   </li>
                 );
               })}
@@ -431,15 +474,26 @@ export function Dotfiles({ me }: { me?: string }) {
                     const isDirty = drafts.has(uf.path) && drafts.get(uf.path) !== uf.content;
                     return (
                       <li key={uf.path} class={uf.path === selected ? "tree-item current" : "tree-item"}>
-                        <button type="button" class={uf.path === selected ? "file current" : "file"} onClick={() => openFile(uf.path)} title={uf.path}>
-                          <span class="file-label">{uf.path}</span>
-                          {isDirty && <span class="dirty-dot">●</span>}
-                        </button>
-                        <span class="tree-actions">
-                          <button type="button" class="tree-act" title="Move to common/" onClick={() => moveUnlayeredToCommon(uf)}>→</button>
-                          <button type="button" class="tree-act" title="Rename" onClick={() => setRenaming(uf)}>✎</button>
-                          <button type="button" class="tree-act danger" title="Delete" onClick={() => deleteFile(uf)}>🗑</button>
-                        </span>
+                        {renaming?.path === uf.path ? (
+                          <InlineRenameInput
+                            initial={uf.path}
+                            busy={renameBusy}
+                            onCommit={(next) => commitRename(uf, "", next)}
+                            onCancel={() => setRenaming(null)}
+                          />
+                        ) : (
+                          <>
+                            <button type="button" class={uf.path === selected ? "file current" : "file"} onClick={() => openFile(uf.path)} title={uf.path}>
+                              <span class="file-label">{uf.path}</span>
+                              {isDirty && <span class="dirty-dot">●</span>}
+                            </button>
+                            <span class="tree-actions">
+                              <button type="button" class="tree-act" title="Move to common/" onClick={() => moveUnlayeredToCommon(uf)}>→</button>
+                              <button type="button" class="tree-act" title="Rename" onClick={() => setRenaming(uf)}>✎</button>
+                              <button type="button" class="tree-act danger" title="Delete" onClick={() => deleteFile(uf)}>🗑</button>
+                            </span>
+                          </>
+                        )}
                       </li>
                     );
                   })}
@@ -568,21 +622,6 @@ export function Dotfiles({ me }: { me?: string }) {
             setSheet(undefined);
             setDrafts((d) => new Map(d).set(file.path, content));
             setDocKey(`${file.path}@restore@${Date.now()}`);
-          }}
-        />
-      )}
-
-      {renaming && (
-        <RenameSheet
-          space="dotfiles"
-          file={renaming}
-          existing={files}
-          close={() => setRenaming(null)}
-          renamed={async (from, to) => {
-            const wasSelected = from === selected;
-            setRenaming(null);
-            setNote(`Renamed ${from} → ${to}`);
-            await reload(wasSelected ? to : selected);
           }}
         />
       )}

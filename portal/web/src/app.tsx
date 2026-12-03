@@ -4,9 +4,10 @@ import { api, checkApi, type Run, type Space, type StoredFile } from "./api.js";
 import { Dotfiles } from "./dotfiles.js";
 import { Editor } from "./editor.js";
 import { buildTree, groupProxyFiles, ruleSetKind, type TreeNode } from "./explorer.js";
+import { InlineRenameInput } from "./inline-rename.js";
 import { Nodes } from "./nodes.js";
 import { Subscriptions } from "./subscriptions.js";
-import { type FilePresetId, HistorySheet, NewFileSheet, RenameSheet, SaveSheet } from "./sheets.js";
+import { type FilePresetId, HistorySheet, NewFileSheet, SaveSheet } from "./sheets.js";
 
 const LAST = "cfg-portal:last";
 
@@ -108,8 +109,12 @@ function FileRow({
   current,
   isDirty,
   tag,
+  renaming,
+  renameBusy,
   open,
   onRename,
+  onCommitRename,
+  onCancelRename,
   onDelete,
 }: {
   file: StoredFile;
@@ -117,44 +122,59 @@ function FileRow({
   current?: string;
   isDirty: boolean;
   tag?: "local" | "remote";
+  renaming: boolean;
+  renameBusy: boolean;
   open: (path: string) => void;
   onRename: (file: StoredFile) => void;
+  onCommitRename: (file: StoredFile, label: string, nextLabel: string) => void;
+  onCancelRename: () => void;
   onDelete: (file: StoredFile) => void;
 }) {
   const active = file.path === current;
   return (
     <li class={active ? "tree-item current" : "tree-item"}>
-      <button type="button" class={active ? "file current" : "file"} onClick={() => open(file.path)} title={file.path}>
-        <span class="file-label">{label}</span>
-        {tag && <span class={`tag ${tag}`}>{tag}</span>}
-        {isDirty && <span class="dirty-dot" title="Unsaved changes">●</span>}
-      </button>
-      <span class="tree-actions">
-        <button
-          type="button"
-          class="tree-act"
-          title={`Rename ${file.path}`}
-          aria-label={`Rename ${file.path}`}
-          onClick={(e) => {
-            e.stopPropagation();
-            onRename(file);
-          }}
-        >
-          ✎
-        </button>
-        <button
-          type="button"
-          class="tree-act danger"
-          title={`Delete ${file.path}`}
-          aria-label={`Delete ${file.path}`}
-          onClick={(e) => {
-            e.stopPropagation();
-            onDelete(file);
-          }}
-        >
-          🗑
-        </button>
-      </span>
+      {renaming ? (
+        <InlineRenameInput
+          initial={label}
+          busy={renameBusy}
+          onCommit={(next) => onCommitRename(file, label, next)}
+          onCancel={onCancelRename}
+        />
+      ) : (
+        <>
+          <button type="button" class={active ? "file current" : "file"} onClick={() => open(file.path)} title={file.path}>
+            <span class="file-label">{label}</span>
+            {tag && <span class={`tag ${tag}`}>{tag}</span>}
+            {isDirty && <span class="dirty-dot" title="Unsaved changes">●</span>}
+          </button>
+          <span class="tree-actions">
+            <button
+              type="button"
+              class="tree-act"
+              title={`Rename ${file.path}`}
+              aria-label={`Rename ${file.path}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onRename(file);
+              }}
+            >
+              ✎
+            </button>
+            <button
+              type="button"
+              class="tree-act danger"
+              title={`Delete ${file.path}`}
+              aria-label={`Delete ${file.path}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onDelete(file);
+              }}
+            >
+              🗑
+            </button>
+          </span>
+        </>
+      )}
     </li>
   );
 }
@@ -165,8 +185,12 @@ function Tree({
   open,
   dirty,
   stored,
+  renamingPath,
+  renameBusy,
   onNewIn,
   onRename,
+  onCommitRename,
+  onCancelRename,
   onDelete,
 }: {
   nodes: TreeNode[];
@@ -174,8 +198,12 @@ function Tree({
   open: (path: string) => void;
   dirty: Set<string>;
   stored: Map<string, StoredFile>;
+  renamingPath?: string;
+  renameBusy: boolean;
   onNewIn: (dir: string) => void;
   onRename: (file: StoredFile) => void;
+  onCommitRename: (file: StoredFile, label: string, nextLabel: string) => void;
+  onCancelRename: () => void;
   onDelete: (file: StoredFile) => void;
 }) {
   return (
@@ -208,8 +236,12 @@ function Tree({
                 open={open}
                 dirty={dirty}
                 stored={stored}
+                renamingPath={renamingPath}
+                renameBusy={renameBusy}
                 onNewIn={onNewIn}
                 onRename={onRename}
+                onCommitRename={onCommitRename}
+                onCancelRename={onCancelRename}
                 onDelete={onDelete}
               />
             </details>
@@ -225,8 +257,12 @@ function Tree({
                 label={n.name}
                 current={current}
                 isDirty={dirty.has(n.path)}
+                renaming={renamingPath === f.path}
+                renameBusy={renameBusy}
                 open={open}
                 onRename={onRename}
+                onCommitRename={onCommitRename}
+                onCancelRename={onCancelRename}
                 onDelete={onDelete}
               />
             );
@@ -256,6 +292,7 @@ export function App() {
   const [sheet, setSheet] = useState<"save" | "history">();
   const [newFileModal, setNewFileModal] = useState<{ dir?: string; preset?: FilePresetId } | null>(null);
   const [renaming, setRenaming] = useState<StoredFile | null>(null);
+  const [renameBusy, setRenameBusy] = useState(false);
   const [drawer, setDrawer] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string>();
@@ -403,11 +440,43 @@ export function App() {
     setNewFileModal(opts);
   };
   const openRename = (target: StoredFile) => {
-    if (drafts.has(target.path) && drafts.get(target.path) !== target.content) {
-      return setError(`Save or discard unsaved changes in ${target.path} before renaming.`);
-    }
     setError(undefined);
     setRenaming(target);
+  };
+  const commitRename = async (target: StoredFile, label: string, nextLabel: string) => {
+    if (!space) return setRenaming(null);
+    const prefix = target.path.endsWith(label) ? target.path.slice(0, target.path.length - label.length) : "";
+    const to = prefix && !nextLabel.startsWith(prefix) ? `${prefix}${nextLabel}` : nextLabel;
+    if (!to || to === target.path) return setRenaming(null);
+    if (stored.has(to)) {
+      setError(`${to} already exists`);
+      return setRenaming(null);
+    }
+    setRenameBusy(true);
+    setError(undefined);
+    try {
+      const r = await api.rename(space, target.path, to, target.version);
+      setRenaming(null);
+      setDrafts((d) => {
+        if (!d.has(target.path)) return d;
+        const n = new Map(d);
+        n.set(to, n.get(target.path)!);
+        n.delete(target.path);
+        return n;
+      });
+      setNote(`Renamed ${target.path} → ${to} (v${r.version})`);
+      const nextOpen = path === target.path ? to : path;
+      await reload(nextOpen);
+      if (path === target.path) {
+        setPath(to);
+        localStorage.setItem(LAST, JSON.stringify({ space, path: to }));
+      }
+    } catch (e) {
+      setError((e as Error).message);
+      setRenaming(null);
+    } finally {
+      setRenameBusy(false);
+    }
   };
   const deleteFile = async (target: StoredFile | undefined = file) => {
     if (!space || !target || !confirm(`Delete ${target.path}? It stays in History.`)) return;
@@ -610,8 +679,12 @@ export function App() {
                       label={f.path.replace(/^rules\//, "")}
                       current={path}
                       isDirty={dirtyPaths.has(f.path)}
+                      renaming={renaming?.path === f.path}
+                      renameBusy={renameBusy}
                       open={open}
                       onRename={openRename}
+                      onCommitRename={commitRename}
+                      onCancelRename={() => setRenaming(null)}
                       onDelete={deleteFile}
                     />
                   ))}
@@ -654,8 +727,12 @@ export function App() {
                       current={path}
                       isDirty={dirtyPaths.has(f.path)}
                       tag={ruleSetKind(f.path, f.content)}
+                      renaming={renaming?.path === f.path}
+                      renameBusy={renameBusy}
                       open={open}
                       onRename={openRename}
+                      onCommitRename={commitRename}
+                      onCancelRename={() => setRenaming(null)}
                       onDelete={deleteFile}
                     />
                   ))}
@@ -687,8 +764,12 @@ export function App() {
                       label={f.path}
                       current={path}
                       isDirty={dirtyPaths.has(f.path)}
+                      renaming={renaming?.path === f.path}
+                      renameBusy={renameBusy}
                       open={open}
                       onRename={openRename}
+                      onCommitRename={commitRename}
+                      onCancelRename={() => setRenaming(null)}
                       onDelete={deleteFile}
                     />
                   ))}
@@ -719,8 +800,12 @@ export function App() {
                 open={open}
                 dirty={dirtyPaths}
                 stored={stored}
+                renamingPath={renaming?.path}
+                renameBusy={renameBusy}
                 onNewIn={(dir) => openNewFile({ dir, preset: "custom" })}
                 onRename={openRename}
+                onCommitRename={commitRename}
+                onCancelRename={() => setRenaming(null)}
                 onDelete={deleteFile}
               />
               {space === "dotfiles" && (
@@ -816,24 +901,6 @@ export function App() {
             setView("files");
             setDrawer(false);
             localStorage.setItem(LAST, JSON.stringify({ space, path: p }));
-          }}
-        />
-      )}
-      {renaming && space && (
-        <RenameSheet
-          space={space}
-          file={renaming}
-          existing={stored}
-          close={() => setRenaming(null)}
-          renamed={async (from, to, version) => {
-            setRenaming(null);
-            setNote(`Renamed ${from} → ${to} (v${version})`);
-            const nextOpen = path === from ? to : path;
-            await reload(nextOpen);
-            if (path === from) {
-              setPath(to);
-              localStorage.setItem(LAST, JSON.stringify({ space, path: to }));
-            }
           }}
         />
       )}
