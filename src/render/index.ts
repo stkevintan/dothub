@@ -6,7 +6,7 @@ import { selectNodes, type Selection } from "../subscriptions.js";
 import { renderMihomo } from "./mihomo.js";
 import { renderSingbox } from "./singbox.js";
 import { mirrored } from "../mirror.js";
-import { hasDomains, parseList, parseRuleSetFile, type RuleList } from "../lists.js";
+import { inferMihomoFormat, isDomainOnly, parseList, parseRuleSetFile, type RuleList } from "../lists.js";
 
 export interface Sources {
   nodesYaml: string;
@@ -80,10 +80,14 @@ function load(src: Sources, listBase: string): Config {
   // Shared rule store (rule-sets/<name>.yaml, local or remote) plus legacy lists/<name>.yaml.
   const localRuleSet = (listName: string, list: RuleList) => ({
     list: listName,
-    // "domain" only without IP ranges: sing-box DNS rules use domain-only rule sets.
-    behavior: hasDomains(list) && !list.ip_cidr?.length ? ("domain" as const) : ("ipcidr" as const),
+    // "domain" only without IP ranges or process rules: sing-box DNS rules use domain-only rule sets.
+    behavior: isDomainOnly(list) ? ("domain" as const) : ("ipcidr" as const),
     mihomo: `${listBase}/${listName}.list`,
+    mihomoBehavior: "classical" as const,
+    mihomoFormat: "text" as const,
+    mihomoDirect: true,
     singbox: `${listBase}/${listName}.json`,
+    singboxDirect: true,
   });
   const ruleSets: Config["rule_sets"] = {};
   for (const [name, content] of Object.entries(src.lists ?? {})) {
@@ -91,13 +95,27 @@ function load(src: Sources, listBase: string): Config {
   }
   for (const [name, content] of Object.entries(src.ruleSets ?? {})) {
     const parsed = parseRuleSetFile(name, content, "rule-sets");
-    ruleSets[name] = parsed.kind === "local" ? localRuleSet(name, parsed) : { behavior: parsed.behavior, mihomo: parsed.mihomo, singbox: parsed.singbox };
+    if (parsed.kind === "local") {
+      ruleSets[name] = localRuleSet(name, parsed);
+    } else {
+      const mihomo = parsed.mihomo ?? `${listBase}/${name}.list`;
+      const singbox = parsed.singbox ?? `${listBase}/${name}.json`;
+      ruleSets[name] = {
+        behavior: parsed.behavior ?? "classical",
+        mihomo,
+        mihomoFormat: parsed.mihomo ? (parsed.format ?? inferMihomoFormat(parsed.mihomo)) : "text",
+        mihomoBehavior: parsed.mihomo ? (parsed.behavior ?? "classical") : "classical",
+        mihomoDirect: !parsed.mihomo,
+        singbox,
+        singboxDirect: !parsed.singbox,
+      };
+    }
   }
   // Inline rule_sets in rules/<name>.yaml remain supported and override store entries of the same name.
   const errors: string[] = [];
   for (const [name, rs] of Object.entries(rules.rule_sets)) {
     if (!("list" in rs)) {
-      ruleSets[name] = rs;
+      ruleSets[name] = { ...rs, mihomoFormat: rs.format };
       continue;
     }
     const storeContent = src.ruleSets?.[rs.list];
@@ -145,7 +163,7 @@ export function render(src: Sources, lookup: Lookup, links: VaultLink[] = [], se
   // Secrets are resolved only after validation, so error messages never contain them.
   const resolved = resolveSecrets(raw, lookup);
   const shaped = fake ? shapeFakes(resolved) : resolved;
-  // Own lists and rule files the mirror serves are fetched directly; the rest through a proxy group.
+  // Own/converted lists and rule files the mirror serves are fetched directly; the rest through a proxy group.
   const direct = new Set(Object.entries(shaped.rule_sets).filter(([, rs]) => rs.list).map(([n]) => n));
   const cfg = opts.ruleMirror
     ? {
@@ -153,10 +171,18 @@ export function render(src: Sources, lookup: Lookup, links: VaultLink[] = [], se
         rule_sets: Object.fromEntries(
           Object.entries(shaped.rule_sets).map(([name, rs]) => {
             if (rs.list) return [name, rs];
-            const m = mirrored(rs.mihomo, opts.ruleMirror!);
-            const s = mirrored(rs.singbox, opts.ruleMirror!);
-            if (m && s) direct.add(name);
-            return [name, { ...rs, mihomo: m && s ? m : rs.mihomo, singbox: m && s ? s : rs.singbox }];
+            const m = rs.mihomoDirect ? undefined : mirrored(rs.mihomo, opts.ruleMirror!);
+            const s = rs.singboxDirect ? undefined : mirrored(rs.singbox, opts.ruleMirror!);
+            return [
+              name,
+              {
+                ...rs,
+                mihomo: m ?? rs.mihomo,
+                mihomoDirect: rs.mihomoDirect || !!m,
+                singbox: s ?? rs.singbox,
+                singboxDirect: rs.singboxDirect || !!s,
+              },
+            ];
           }),
         ),
       }

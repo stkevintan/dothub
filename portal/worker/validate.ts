@@ -49,7 +49,8 @@ const inDir = (files: Map<string, string>, dir: string) =>
 export function validateSpace(kind: Validator, files: Map<string, string>, changed: string): void {
   const content = files.get(changed);
   if (content !== undefined && kind === "keys") return keys(changed, content);
-  if (content !== undefined) syntax(changed, content);
+  const isRuleStore = kind === "proxy" && (changed.startsWith("rule-sets/") || changed.startsWith("lists/"));
+  if (content !== undefined && !isRuleStore) syntax(changed, content);
   if (kind !== "proxy") return;
 
   const need = (p: string) => {

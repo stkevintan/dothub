@@ -648,6 +648,8 @@ describe("portal explorer grouping", async () => {
     expect(ruleSetKind("rule-sets/b.yaml", "type: local\n")).toBe("local");
     expect(ruleSetKind("rule-sets/c.yaml", "behavior: domain\nmihomo: https://x\n")).toBe("remote");
     expect(ruleSetKind("rule-sets/d.yaml", "domain_suffix:\n  - a.com\n")).toBe("local");
+    expect(ruleSetKind("rule-sets/e.yaml", "behavior: domain\npayload:\n  - '+.a.com'\n")).toBe("local");
+    expect(ruleSetKind("rule-sets/f.yaml", '{"version":3,"rules":[{"domain":["a.com"]}]}')).toBe("local");
     expect(ruleSetKind("lists/legacy.yaml", "")).toBe("local");
     expect(ruleSetKind("rules/default.yaml", "")).toBeUndefined();
   });

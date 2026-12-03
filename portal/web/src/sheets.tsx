@@ -131,20 +131,23 @@ interface FilePreset {
 }
 
 const RULE_LOCAL_TEMPLATE = `# Local rule list: referenced by name in rules/*.yaml (e.g. rule_set: [my-list]).
-# Keep domains and IP ranges in separate lists for the best sing-box DNS.
+# Supports structured YAML below, or paste Clash (payload: / DOMAIN-SUFFIX,...) or sing-box JSON directly.
 type: local
 domain_suffix:
   - example.com
 # domain: [api.example.com]
 # domain_keyword: [example]
+# domain_regex: ["^ads\\\\."]
 # ip_cidr: [203.0.113.0/24]
+# process_name: [curl]
 `;
 
-const RULE_REMOTE_TEMPLATE = `# Remote rule set: referenced by name in rules/*.yaml.
+const RULE_REMOTE_TEMPLATE = `# Remote rule set: provide mihomo, singbox, or both.
+# Single-source text/yaml Clash or .json sing-box URLs are auto-converted for the other client.
 type: remote
-behavior: domain
-mihomo: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/google.mrs
-singbox: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/google.srs
+behavior: domain # domain | ipcidr | classical
+mihomo: https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/proxy.txt
+# singbox: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/gfw.srs
 `;
 
 const ROUTING_TEMPLATE = `groups:
@@ -170,8 +173,8 @@ final: Proxy
 function presetsFor(space: string): FilePreset[] {
   if (space === "proxy") {
     return [
-      { id: "rule-local", label: "rule-local", title: "New local rule list", desc: "Domains or IP CIDRs served dynamically by the Worker → rule-sets/<name>.yaml", dir: "rule-sets/", ext: ".yaml", placeholder: "my-work", template: RULE_LOCAL_TEMPLATE },
-      { id: "rule-remote", label: "rule-remote", title: "New remote rule set", desc: "Upstream mihomo (.mrs) & sing-box (.srs) URLs → rule-sets/<name>.yaml", dir: "rule-sets/", ext: ".yaml", placeholder: "google", template: RULE_REMOTE_TEMPLATE },
+      { id: "rule-local", label: "rule-local", title: "New local rule list", desc: "YAML list, or paste Clash / sing-box rules directly → rule-sets/<name>.yaml", dir: "rule-sets/", ext: ".yaml", placeholder: "my-work", template: RULE_LOCAL_TEMPLATE },
+      { id: "rule-remote", label: "rule-remote", title: "New remote rule set", desc: "Upstream Clash and/or sing-box URL (auto-converted when single-source) → rule-sets/<name>.yaml", dir: "rule-sets/", ext: ".yaml", placeholder: "proxy", template: RULE_REMOTE_TEMPLATE },
       { id: "routing", label: "routing", title: "New routing profile", desc: "Proxy groups, rules and final action → rules/<name>.yaml", dir: "rules/", ext: ".yaml", placeholder: "global", template: ROUTING_TEMPLATE },
       { id: "custom", label: "custom", title: "New template or config file", desc: "Base client template or custom file (e.g. base/custom.yaml)", placeholder: "base/custom.yaml", template: "" },
     ];

@@ -210,7 +210,7 @@ export function renderSingbox(
             type: "remote",
             format: rs.singbox.endsWith(".json") ? "source" : "binary",
             url: rs.singbox,
-            download_detour: direct.has(name) ? DIRECT : detour,
+            download_detour: rs.singboxDirect || direct.has(name) ? DIRECT : detour,
           })),
         final: final === REJECT ? undefined : final,
       }),

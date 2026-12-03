@@ -64,5 +64,6 @@ export function ruleSetKind(path: string, content: string): "local" | "remote" |
   if (!path.startsWith("rule-sets/") || !path.endsWith(".yaml")) return undefined;
   if (/^\s*type:\s*remote\b/m.test(content)) return "remote";
   if (/^\s*type:\s*local\b/m.test(content)) return "local";
-  return /^\s*(mihomo|singbox|behavior):/m.test(content) ? "remote" : "local";
+  if (/^\s*payload:/m.test(content)) return "local";
+  return /^\s*(mihomo|singbox):/m.test(content) ? "remote" : "local";
 }

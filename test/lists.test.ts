@@ -1,7 +1,15 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
-import { listToMihomo, listToSingbox, parseList, parseRuleSetFile } from "../src/lists.js";
+import {
+  inferMihomoFormat,
+  listToMihomo,
+  listToSingbox,
+  parseClashRuleSet,
+  parseList,
+  parseRuleSetFile,
+  parseSingboxRuleSet,
+} from "../src/lists.js";
 import { render } from "../src/render/index.js";
 import { fakeLookup } from "../src/secrets.js";
 import { validateSpace } from "../portal/worker/validate.js";
@@ -169,5 +177,196 @@ describe("worker: list file names", () => {
     };
     for (const f of ["mine-json", "minexlist", "mine.jsonx"]) expect((await worker.fetch(new Request(`https://sub.test/${TOKEN}/lists/${f}`), env)).status, f).toBe(404);
     expect((await worker.fetch(new Request(`https://sub.test/${TOKEN}/lists/mine.json`), env)).status).toBe(200);
+  });
+});
+
+describe("native local formats & single-source remote conversion", () => {
+  it("accepts pasted Clash YAML payload, plain Clash lines, and sing-box source JSON in rule-sets/", () => {
+    const clashYaml = parseRuleSetFile(
+      "clash-yaml",
+      "payload:\n  - '+.google.com'\n  - '.sub.org'\n  - 'exact.net'\n  - '*.wild.io'\n  - '203.0.113.0/24'\n",
+    );
+    expect(clashYaml.kind).toBe("local");
+    if (clashYaml.kind !== "local") throw new Error("expected local");
+    expect(JSON.parse(listToSingbox(clashYaml))).toEqual({
+      version: 3,
+      rules: [
+        { domain: ["exact.net"], domain_suffix: ["google.com", ".sub.org"], domain_regex: ["^[^.]+\\.wild\\.io$"] },
+        { ip_cidr: ["203.0.113.0/24"] },
+      ],
+    });
+
+    const clashLines = parseRuleSetFile(
+      "clash-lines",
+      "# comment\nDOMAIN-SUFFIX,github.com\nDOMAIN,api.github.com\nIP-CIDR,198.51.100.0/24,no-resolve\nPROCESS-NAME,curl\n",
+    );
+    expect(clashLines.kind).toBe("local");
+    if (clashLines.kind !== "local") throw new Error("expected local");
+    expect(listToMihomo(clashLines).trim().split("\n")).toEqual([
+      "DOMAIN,api.github.com",
+      "DOMAIN-SUFFIX,github.com",
+      "IP-CIDR,198.51.100.0/24,no-resolve",
+      "PROCESS-NAME,curl",
+    ]);
+
+    const sbJson = parseRuleSetFile(
+      "sb-local",
+      JSON.stringify({
+        version: 3,
+        rules: [
+          { domain_suffix: "example.com", domain_keyword: ["track"] },
+          { type: "logical", mode: "or", rules: [{ ip_cidr: ["2001:db8::/32"] }] },
+        ],
+      }),
+    );
+    expect(sbJson.kind).toBe("local");
+    if (sbJson.kind !== "local") throw new Error("expected local");
+    expect(listToMihomo(sbJson).trim().split("\n")).toEqual([
+      "DOMAIN-SUFFIX,example.com",
+      "DOMAIN-KEYWORD,track",
+      "IP-CIDR6,2001:db8::/32,no-resolve",
+    ]);
+
+    // Portal validation accepts pasted plain-text Clash and sing-box JSON in rule-sets/.
+    const files = new Map([
+      ["rules/r.yaml", `groups:\n  - { name: Proxy, type: select, include: ".*" }\nrules:\n  - { rule_set: [pasted], target: Proxy }\nfinal: DIRECT\n`],
+      ["base/mihomo.yaml", base.mihomoBaseYaml],
+      ["base/singbox.json", base.singboxBaseJson],
+      ["config/nodes.yaml", one],
+      ["rule-sets/pasted.yaml", "DOMAIN-SUFFIX,example.com\n+.foo.org\n"],
+    ]);
+    expect(() => validateSpace("proxy", files, "rule-sets/pasted.yaml")).not.toThrow();
+  });
+
+  it("renders single-source remote rule sets with automatic conversion and Loyalsoldier yaml format", () => {
+    expect(inferMihomoFormat("https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/proxy.txt")).toBe("yaml");
+    expect(inferMihomoFormat("https://sub.test/gh/Loyalsoldier/clash-rules/release/proxy.txt")).toBe("yaml");
+    expect(inferMihomoFormat("https://cdn.jsdelivr.net/gh/Loyalsoldier/clash-rules@release/proxy.txt")).toBe("yaml");
+    expect(inferMihomoFormat("https://x.test/other.txt")).toBe("text");
+
+    const cleanRules = `
+groups:
+  - { name: Proxy, type: select, include: ".*" }
+rules:
+  - { rule_set: [ls-proxy], target: Proxy }
+  - { rule_set: [sb-only], target: Proxy }
+final: DIRECT
+`;
+    const ruleSets = {
+      "ls-proxy": "type: remote\nbehavior: domain\nmihomo: https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/proxy.txt\n",
+      "sb-only": "type: remote\nsingbox: https://x.test/custom.json\n",
+    };
+    const out = render({ nodesYaml: one, rulesYaml: cleanRules, ...base, ruleSets }, fakeLookup, [], undefined, {
+      ruleMirror: "https://sub.test/gh",
+      listBase: "https://sub.test/TOK/lists",
+    });
+
+    const m = parse(out.mihomo)["rule-providers"];
+    expect(m["ls-proxy"]).toMatchObject({
+      behavior: "domain",
+      format: "yaml",
+      url: "https://sub.test/gh/Loyalsoldier/clash-rules/release/proxy.txt",
+    });
+    expect(m["ls-proxy"].proxy).toBeUndefined();
+    expect(m["sb-only"]).toMatchObject({
+      behavior: "classical",
+      format: "text",
+      url: "https://sub.test/TOK/lists/sb-only.list",
+    });
+    expect(m["sb-only"].proxy).toBeUndefined();
+
+    const s = JSON.parse(out.singbox);
+    const byTag = Object.fromEntries(s.route.rule_set.map((r: any) => [r.tag, r]));
+    expect(byTag["ls-proxy"]).toMatchObject({
+      format: "source",
+      url: "https://sub.test/TOK/lists/ls-proxy.json",
+      download_detour: "DIRECT",
+    });
+    expect(byTag["sb-only"]).toMatchObject({
+      format: "source",
+      url: "https://x.test/custom.json",
+      download_detour: "Proxy",
+    });
+  });
+
+  it("refuses single-source binary .mrs/.srs, non-https URLs, and missing behavior for mihomo", () => {
+    expect(() => parseRuleSetFile("a", "type: remote\nbehavior: domain\nmihomo: https://x.test/a.mrs\n")).toThrow(/binary \.mrs/);
+    expect(() => parseRuleSetFile("b", "type: remote\nsingbox: https://x.test/b.srs\n")).toThrow(/binary \.srs/);
+    expect(() => parseRuleSetFile("c", "type: remote\nmihomo: https://x.test/c.yaml\n")).toThrow(/behavior/);
+    expect(() => parseRuleSetFile("d", "type: remote\nsingbox: http://127.0.0.1/d.json\n")).toThrow(/public https/);
+  });
+
+  it("worker converts single-source remote rule sets on the fly", async () => {
+    const TOKEN = "t0ken-0123456789abcdef";
+    const rows: Record<string, string> = {
+      "rule-sets/ls-proxy.yaml": "type: remote\nbehavior: domain\nmihomo: https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/proxy.txt\n",
+      "rule-sets/sb-only.yaml": "type: remote\nsingbox: https://example.com/rules.json\n",
+    };
+    const env: Env = {
+      SUBS: { get: async (k: string) => (k === `t:${await tokenHash(TOKEN)}` ? "phone" : null) } as unknown as KVNamespace,
+      DB: {
+        prepare: () => ({ bind: (p: string) => ({ first: async () => (rows[p] ? { content: rows[p] } : null) }) }),
+      } as unknown as D1Database,
+    };
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (u: string) => {
+      if (String(u).includes("proxy.txt")) return new Response("payload:\n  - '+.google.com'\n  - 'github.com'\n", { status: 200 });
+      if (String(u).includes("rules.json"))
+        return new Response(JSON.stringify({ version: 3, rules: [{ domain_suffix: ["openai.com"] }, { ip_cidr: ["1.1.1.0/24"] }] }), { status: 200 });
+      return new Response("nope", { status: 404 });
+    }) as typeof fetch;
+    try {
+      const sbRes = await worker.fetch(new Request(`https://sub.test/${TOKEN}/lists/ls-proxy.json`), env);
+      expect(sbRes.status).toBe(200);
+      expect(await sbRes.json()).toEqual({ version: 3, rules: [{ domain: ["github.com"], domain_suffix: ["google.com"] }] });
+      // Requesting .list on a mihomo-only remote returns 404 (mihomo fetches upstream directly).
+      expect((await worker.fetch(new Request(`https://sub.test/${TOKEN}/lists/ls-proxy.list`), env)).status).toBe(404);
+
+      const mhRes = await worker.fetch(new Request(`https://sub.test/${TOKEN}/lists/sb-only.list`), env);
+      expect(mhRes.status).toBe(200);
+      expect(await mhRes.text()).toBe("DOMAIN-SUFFIX,openai.com\nIP-CIDR,1.1.1.0/24,no-resolve\n");
+      expect((await worker.fetch(new Request(`https://sub.test/${TOKEN}/lists/sb-only.json`), env)).status).toBe(404);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
+  it("direct parser helpers skip unsupported classical and combined sing-box AND rules safely", () => {
+    const parsed = parseClashRuleSet("payload:\n  - 'DOMAIN-SUFFIX,foo.com'\n  - 'GEOIP,CN'\n  - 'DST-PORT,443'\n", "classical");
+    expect(parsed).toEqual({ domain_suffix: ["foo.com"] });
+    const sb = parseSingboxRuleSet(
+      JSON.stringify({
+        version: 3,
+        rules: [
+          { domain: "a.com" },
+          { invert: true, domain: "bad.com" },
+          { domain_suffix: ["example.com"], process_name: ["curl"] },
+          { domain_suffix: ["x.com"], port: [443] },
+          { process_name: ["git"] },
+        ],
+      }),
+    );
+    expect(sb).toEqual({ domain: ["a.com"], process_name: ["git"] });
+
+    // Local pasted sing-box JSON is strict and refuses combined/unsupported rules rather than broadening them.
+    expect(() =>
+      parseRuleSetFile("combined", JSON.stringify({ version: 3, rules: [{ domain_suffix: ["example.com"], process_name: ["curl"] }] })),
+    ).toThrow(/combined sing-box rule/);
+    expect(() =>
+      parseRuleSetFile("with-port", JSON.stringify({ version: 3, rules: [{ domain_suffix: ["x.com"], port: [443] }] })),
+    ).toThrow(/unsupported sing-box matcher/);
+
+    // Inline rule_sets format override is respected by renderMihomo.
+    const inlineRules = `
+groups:
+  - { name: Proxy, type: select, include: ".*" }
+rule_sets:
+  custom: { behavior: domain, format: yaml, mihomo: "https://cdn.example/x.txt", singbox: "https://cdn.example/x.srs" }
+rules:
+  - { rule_set: [custom], target: Proxy }
+final: DIRECT
+`;
+    const rendered = render({ nodesYaml: one, rulesYaml: inlineRules, ...base }, fakeLookup);
+    expect(parse(rendered.mihomo)["rule-providers"].custom.format).toBe("yaml");
   });
 });
