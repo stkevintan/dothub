@@ -153,12 +153,15 @@ export function NewFileDialog({ space, initialDir = "", lockedPreset, existing, 
           ? LOCAL_JSON_TPL
           : LOCAL_YAML_TPL
         : preset === "rule-remote"
-          ? serializeRemoteRuleSetConfig({
-              behavior,
-              format: remoteFormat === "__auto__" ? undefined : remoteFormat,
-              mihomo: mihomoUrl.trim() || undefined,
-              singbox: singboxUrl.trim() || undefined,
-            })
+          ? serializeRemoteRuleSetConfig(
+              {
+                behavior,
+                format: remoteFormat === "__auto__" ? undefined : remoteFormat,
+                mihomo: mihomoUrl.trim() || undefined,
+                singbox: singboxUrl.trim() || undefined,
+              },
+              p,
+            )
           : preset === "routing"
             ? (copyFrom !== "__blank__" ? existing.get(copyFrom)?.content : undefined) ?? ROUTING_TPL
             : "";

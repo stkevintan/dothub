@@ -85,12 +85,13 @@ export function parseRemoteRuleSetConfig(path: string, content: string): RemoteR
   return cfg;
 }
 
-export function serializeRemoteRuleSetConfig(cfg: RemoteRuleSetConfig): string {
+export function serializeRemoteRuleSetConfig(cfg: RemoteRuleSetConfig, path?: string): string {
   const doc: Record<string, string> = { type: "remote" };
   if (cfg.behavior) doc.behavior = cfg.behavior;
   if (cfg.format) doc.format = cfg.format;
   if (cfg.mihomo?.trim()) doc.mihomo = cfg.mihomo.trim();
   if (cfg.singbox?.trim()) doc.singbox = cfg.singbox.trim();
+  if (path?.endsWith(".json")) return `${JSON.stringify(doc, null, 2)}\n`;
   return stringify(doc);
 }
 

@@ -516,6 +516,17 @@ describe("portal D1 nodes, subscriptions & check API", () => {
     // Delete subscription.
     expect((await call("DELETE", "/ui/api/subscriptions/phone")).status).toBe(200);
     expect(((await (await call("GET", "/ui/api/subscriptions")).json()) as { subscriptions: unknown[] }).subscriptions).toEqual([]);
+
+    // Mixed-case subscription name preserves case and works with PUT + /ui/api/check.
+    const createMixed = await call("POST", "/ui/api/subscriptions", { name: "MyPhone", rules: "default" });
+    expect(createMixed.status).toBe(201);
+    expect(await createMixed.json()).toMatchObject({ ok: true, name: "MyPhone" });
+    const putMixed = await call("PUT", "/ui/api/subscriptions/MyPhone", { rules: "default" });
+    expect(putMixed.status).toBe(200);
+    expect(await putMixed.json()).toMatchObject({ ok: true, name: "MyPhone" });
+    // Check accepts relaxed names with spaces/uppercase (reaches 404 for nonexistent profile instead of 400).
+    expect((await call("POST", "/ui/api/check", { kind: "rules", name: "Work Rules" })).status).toBe(404);
+    expect((await call("POST", "/ui/api/check", { kind: "subscription", name: "MyPhone" })).status).toBe(200);
   });
 
   it("blocks disabling, retagging, deleting, or renaming a node when it would break a subscription", async () => {
@@ -1247,6 +1258,24 @@ describe("remote rule-set preview API & helpers", () => {
       behavior: "domain",
       mihomo: "https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/proxy.txt",
       singbox: "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/gfw.srs",
+    });
+
+    // Serializing to a .json remote descriptor writes valid JSON instead of YAML
+    const jsonOut = serializeRemoteRuleSetConfig(
+      {
+        behavior: "domain",
+        mihomo: "https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/proxy.txt",
+      },
+      "rule-sets/gfw.json",
+    );
+    expect(JSON.parse(jsonOut)).toEqual({
+      type: "remote",
+      behavior: "domain",
+      mihomo: "https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/proxy.txt",
+    });
+    expect(parseRemoteRuleSetConfig("rule-sets/gfw.json", jsonOut)).toEqual({
+      behavior: "domain",
+      mihomo: "https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/proxy.txt",
     });
     expect(parseRemoteRuleSetConfig("rule-sets/local.yaml", "type: local\ndomain: [a.com]\n")).toBeNull();
     expect(describeRemoteFormat("https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/gfw.srs")).toBe(

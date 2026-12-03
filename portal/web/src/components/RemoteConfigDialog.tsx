@@ -42,12 +42,15 @@ export function RemoteConfigDialog({ space, file, initial, onClose, onSaved }: R
       setError("sing-box URL must start with https://");
       return;
     }
-    const content = serializeRemoteRuleSetConfig({
-      behavior,
-      format: format === "__auto__" ? undefined : format,
-      mihomo: m || undefined,
-      singbox: s || undefined,
-    });
+    const content = serializeRemoteRuleSetConfig(
+      {
+        behavior,
+        format: format === "__auto__" ? undefined : format,
+        mihomo: m || undefined,
+        singbox: s || undefined,
+      },
+      file.path,
+    );
     setBusy(true);
     setError(undefined);
     try {
