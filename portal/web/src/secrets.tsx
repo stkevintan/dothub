@@ -7,9 +7,18 @@ const ago = (iso: string) => {
   return s < 60 ? `${s}s ago` : s < 3600 ? `${Math.round(s / 60)} min ago` : `${Math.round(s / 3600)} h ago`;
 };
 
-/** Latest publish run: CI renders, checks with real sing-box/mihomo, then publishes. */
-export function PublishStatus({ bump }: { bump: number }) {
+export function syncSuffix(publish?: string): string {
+  if (publish === "synced") return " (live)";
+  if (publish === "partial") return " (partial sync — some subscriptions failed to render)";
+  if (publish === "skipped") return " (saved; live KV sync skipped)";
+  if (publish?.startsWith("failed:")) return ` (live sync ${publish})`;
+  return "";
+}
+
+/** Optional CI publish bar: changes sync directly to KV on save; this lets you manually run deploy.yml. */
+export function PublishStatus({ syncStatus }: { syncStatus?: string }) {
   const [run, setRun] = useState<Run | null>();
+  const [manual, setManual] = useState(0);
   const [error, setError] = useState<string>();
   useEffect(() => {
     let stop = false;
@@ -20,27 +29,38 @@ export function PublishStatus({ bump }: { bump: number }) {
         if (stop) return;
         setRun(r.runs[0] ?? null);
         setError(undefined);
-        // Poll while a run is queued or running (and briefly after a change, until it shows up).
-        if (r.runs[0]?.status !== "completed" || Date.now() - new Date(r.runs[0].created_at).getTime() < 20_000) timer = setTimeout(poll, 5000);
+        if (r.runs[0]?.status !== "completed" || (manual > 0 && Date.now() - new Date(r.runs[0].created_at).getTime() < 20_000)) {
+          timer = setTimeout(poll, 5000);
+        }
       } catch (e) {
         if (!stop) setError((e as Error).message);
       }
     };
-    timer = setTimeout(poll, bump ? 3000 : 0);
+    timer = setTimeout(poll, manual ? 3000 : 0);
     return () => {
       stop = true;
       clearTimeout(timer);
     };
-  }, [bump]);
+  }, [manual]);
 
-  const start = () => publishApi.start().then(() => setRun((r) => (r ? { ...r, status: "queued", conclusion: null, created_at: new Date().toISOString() } : r)), (e) => setError((e as Error).message));
-  let text = "No publish yet";
+  const start = () =>
+    publishApi.start().then(
+      () => {
+        setRun((r) => (r ? { ...r, status: "queued", conclusion: null, created_at: new Date().toISOString() } : { id: 0, status: "queued", conclusion: null, event: "workflow_dispatch", created_at: new Date().toISOString(), updated_at: new Date().toISOString(), html_url: "" }));
+        setManual((m) => m + 1);
+      },
+      (e) => setError((e as Error).message),
+    );
+  let text = "Changes sync to KV on save · CI publish is optional";
   let cls = "publish";
   if (error) text = error;
-  else if (run === undefined) text = "Checking…";
-  else if (run && run.status !== "completed") [text, cls] = [`Publishing… (${run.status}, started ${ago(run.created_at)})`, "publish busy"];
-  else if (run?.conclusion === "success") [text, cls] = [`Published ${ago(run.updated_at)} ✓`, "publish ok"];
-  else if (run) [text, cls] = [`Last publish failed (${run.conclusion}) ${ago(run.updated_at)}`, "publish bad"];
+  else if (run && run.status !== "completed") [text, cls] = [`CI publishing… (${run.status}, started ${ago(run.created_at)})`, "publish busy"];
+  else if (syncStatus === "partial") [text, cls] = ["Live sync partial: some subscriptions failed to render", "publish bad"];
+  else if (syncStatus?.startsWith("failed:")) [text, cls] = [`Live sync ${syncStatus}`, "publish bad"];
+  else if (syncStatus === "skipped") [text, cls] = ["Saved; live KV sync skipped (SUBS not configured)", "publish"];
+  else if (syncStatus === "synced") [text, cls] = ["Changes synced live ✓ · CI publish is optional", "publish ok"];
+  else if (run?.conclusion === "success") [text, cls] = [`Live on save · last CI publish ${ago(run.updated_at)} ✓`, "publish ok"];
+  else if (run) [text, cls] = [`Live on save · last CI publish ${run.conclusion} ${ago(run.updated_at)}`, "publish bad"];
   return (
     <div class={cls} role="status">
       <span class="grow">{text}</span>
@@ -49,8 +69,8 @@ export function PublishStatus({ bump }: { bump: number }) {
           details
         </a>
       )}
-      <button class="small" onClick={start}>
-        Publish now
+      <button class="small" onClick={start} title="Optional: run full GitHub Actions deploy & publish">
+        Publish (CI)
       </button>
     </div>
   );
@@ -63,7 +83,7 @@ interface Target {
 }
 
 /** Bottom sheet to set one value. The value is sent once and never shown again. */
-function SetSheet({ target, close, done }: { target: Target; close: () => void; done: (msg: string) => void }) {
+function SetSheet({ target, close, done }: { target: Target; close: () => void; done: (msg: string, publish?: string) => void }) {
   const [item, setItem] = useState(target.item);
   const [field, setField] = useState(target.field ?? "");
   const [value, setValue] = useState("");
@@ -76,7 +96,7 @@ function SetSheet({ target, close, done }: { target: Target; close: () => void; 
     try {
       const r = await secretsApi.set(item.trim(), generate ? { field: field.trim() || undefined, generate: { length: 32 } } : { field: field.trim() || undefined, value });
       setValue("");
-      done(`${r.created ? "Created" : "Updated"} ${item}${field ? ` · ${field}` : ""}${generate ? " (generated)" : ""}`);
+      done(`${r.created ? "Created" : "Updated"} ${item}${field ? ` · ${field}` : ""}${generate ? " (generated)" : ""}${syncSuffix(r.publish)}`, r.publish);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -125,7 +145,7 @@ export function Secrets() {
   const [prefix, setPrefix] = useState("node-");
   // undefined = closed, "" = add, item name = edit
   const [nodeSheet, setNodeSheet] = useState<string>();
-  const [bump, setBump] = useState(0);
+  const [syncStatus, setSyncStatus] = useState<string>();
   const [needs, setNeeds] = useState<Need[]>([]);
   const [target, setTarget] = useState<Target>();
   const [note, setNote] = useState<string>();
@@ -156,9 +176,9 @@ export function Secrets() {
   const remove = async (name: string) => {
     if (!confirm(`Move "${name}" to the vault's trash?`)) return;
     try {
-      await secretsApi.remove(name);
-      setNote(`Deleted ${name}`);
-      setBump((b) => b + 1);
+      const r = await secretsApi.remove(name);
+      setNote(`Deleted ${name}${syncSuffix(r.publish)}`);
+      setSyncStatus(r.publish);
       load();
     } catch (e) {
       setError((e as Error).message);
@@ -167,7 +187,7 @@ export function Secrets() {
 
   return (
     <div class="secrets">
-      <PublishStatus bump={bump} />
+      <PublishStatus syncStatus={syncStatus} />
       {error && <div class="error" role="alert">{error}</div>}
       {note && (
         <div class="note" role="status">
@@ -250,10 +270,10 @@ export function Secrets() {
         <NodeSheet
           item={nodeSheet || undefined}
           close={() => setNodeSheet(undefined)}
-          done={(msg) => {
+          done={(msg, publish) => {
             setNodeSheet(undefined);
-            setNote(msg);
-            setBump((b) => b + 1);
+            setNote(`${msg}${syncSuffix(publish)}`);
+            setSyncStatus(publish);
             load();
           }}
         />
@@ -263,10 +283,10 @@ export function Secrets() {
         <SetSheet
           target={target}
           close={() => setTarget(undefined)}
-          done={(msg) => {
+          done={(msg, publish) => {
             setTarget(undefined);
             setNote(msg);
-            setBump((b) => b + 1);
+            setSyncStatus(publish);
             load();
           }}
         />

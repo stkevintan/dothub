@@ -5,15 +5,17 @@ renders to both **mihomo (Clash.Meta)** and **sing-box**; secrets live in a
 Bitwarden-compatible vault (e.g. [Warden](https://github.com/stkevintan/warden-worker)).
 
 ```
-config/*.yaml + base/*  ──(GitHub Actions: bw → render → verify)──▶  Workers KV  ──▶  Worker
-   (no secrets, PRs)          secrets from the bot vault                          GET /<token>/mihomo
-                                                                                  GET /<token>/singbox
+D1 config + bot vault  ──(Portal: validate → render)──▶  Workers KV  ──▶  Worker
+   (portal edits)        (optional CI: deploy / Check)                    GET /<token>/mihomo
+                                                                          GET /<token>/singbox
 ```
 
-- **Git** holds servers, groups and rules. Secrets are references like `${bw:node-hk#uuid}`.
-- **CI** logs into a dedicated *bot* vault account, fills the references, renders both formats,
-  checks them with the real `sing-box check` and `mihomo -t`, writes them to KV and deploys.
-- **The Worker** only serves KV content to holders of a token. It never sees the vault.
+- **Config portal (`cfg-portal`)** validates syntax & schema on every save and syncs rendered
+  subscriptions straight to `SUBS` Workers KV. Full CI publish (`deploy.yml`) is optional.
+- **On-demand Check** (`verify-profile.yml`, triggered from each profile's **Check** button in the
+  portal) runs the real `sing-box check` and `mihomo -t` binaries on that profile when you want
+  client-binary verification.
+- **The Worker (`sub-worker`)** only serves KV content to holders of a token. It never sees the vault.
 
 ## Config portal
 

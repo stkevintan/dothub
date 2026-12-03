@@ -209,7 +209,7 @@ function Check({ label, value, set }: { label: string; value: boolean; set: (v: 
 }
 
 /** Add (item undefined) or edit a node. Credentials are never shown; empty = keep on edit. */
-export function NodeSheet({ item, close, done }: { item?: string; close: () => void; done: (msg: string) => void }) {
+export function NodeSheet({ item, close, done }: { item?: string; close: () => void; done: (msg: string, publish?: string) => void }) {
   const [mode, setMode] = useState<"form" | "import">("form");
   const [f, setF] = useState<F>(empty);
   const [text, setText] = useState("");
@@ -261,13 +261,13 @@ export function NodeSheet({ item, close, done }: { item?: string; close: () => v
     try {
       if (mode === "import") {
         const r = await nodesApi.import(text, importName.trim() || undefined);
-        done(`Added ${r.added.map((a) => a.name).join(", ")}${r.errors.length ? ` · skipped: ${r.errors.join("; ")}` : ""}`);
+        done(`Added ${r.added.map((a) => a.name).join(", ")}${r.errors.length ? ` · skipped: ${r.errors.join("; ")}` : ""}`, r.publish);
       } else if (editing) {
         const r = await nodesApi.update(item!, toNode(f));
-        done(`Updated ${r.node.name}`);
+        done(`Updated ${r.node.name}`, r.publish);
       } else {
         const r = await nodesApi.add(toNode(f));
-        done(`Added ${r.added[0]!.name} (${r.added[0]!.type}, ${r.added[0]!.server}:${r.added[0]!.port})`);
+        done(`Added ${r.added[0]!.name} (${r.added[0]!.type}, ${r.added[0]!.server}:${r.added[0]!.port})`, r.publish);
       }
     } catch (e) {
       setError((e as Error).message);

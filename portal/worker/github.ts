@@ -12,6 +12,7 @@ export interface Run {
   status: string;
   conclusion: string | null;
   event: string;
+  display_title?: string;
   created_at: string;
   updated_at: string;
   html_url: string;
@@ -52,8 +53,11 @@ export class GitHub {
   }
 
   /** Start a workflow run (workflow_dispatch). Needs Actions: write. */
-  async dispatch(repo: string, workflow: string, ref: string): Promise<void> {
-    await this.get(`/repos/${repo}/actions/workflows/${encodeURIComponent(workflow)}/dispatches`, { method: "POST", body: { ref } });
+  async dispatch(repo: string, workflow: string, ref: string, inputs?: Record<string, string>): Promise<void> {
+    await this.get(`/repos/${repo}/actions/workflows/${encodeURIComponent(workflow)}/dispatches`, {
+      method: "POST",
+      body: inputs && Object.keys(inputs).length ? { ref, inputs } : { ref },
+    });
   }
 
   /** Most recent runs of a workflow on a branch. */
@@ -61,7 +65,16 @@ export class GitHub {
     const r = await this.get<{ workflow_runs: Run[] }>(
       `/repos/${repo}/actions/workflows/${encodeURIComponent(workflow)}/runs?branch=${encodeURIComponent(branch)}&per_page=${n}`,
     );
-    return r.workflow_runs.map(({ id, status, conclusion, event, created_at, updated_at, html_url }) => ({ id, status, conclusion, event, created_at, updated_at, html_url }));
+    return r.workflow_runs.map(({ id, status, conclusion, event, display_title, created_at, updated_at, html_url }) => ({
+      id,
+      status,
+      conclusion,
+      event,
+      ...(display_title !== undefined ? { display_title } : {}),
+      created_at,
+      updated_at,
+      html_url,
+    }));
   }
 
 }

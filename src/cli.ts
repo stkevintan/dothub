@@ -70,7 +70,12 @@ async function main() {
   const cmd = process.argv[2];
   if (cmd === "check") {
     const dir = arg("--out");
-    for (const r of names("rules")) {
+    const onlyRules = arg("--rules");
+    const ruleNames = onlyRules ? [onlyRules] : names("rules");
+    if (onlyRules && !existsSync(join(root, `rules/${onlyRules}.yaml`))) {
+      throw new Error(`rules/${onlyRules}.yaml does not exist`);
+    }
+    for (const r of ruleNames) {
       const out = render(sources(r), fakeLookup, [], undefined, renderOptions());
       for (const w of out.warnings) console.warn(`warning: rules/${r}: ${w}`);
       if (dir) {
@@ -79,9 +84,11 @@ async function main() {
         writeFileSync(join(dir, r, "singbox.json"), out.singbox);
       }
     }
-    for (const s of names("subscriptions")) {
-      const sub = parseSubscription(read(`subscriptions/${s}.yaml`));
-      if (!existsSync(join(root, `rules/${sub.rules}.yaml`))) throw new Error(`subscriptions/${s}: no rule set "${sub.rules}"`);
+    if (!onlyRules) {
+      for (const s of names("subscriptions")) {
+        const sub = parseSubscription(read(`subscriptions/${s}.yaml`));
+        if (!existsSync(join(root, `rules/${sub.rules}.yaml`))) throw new Error(`subscriptions/${s}: no rule set "${sub.rules}"`);
+      }
     }
     console.log("ok");
     return;
@@ -105,7 +112,10 @@ async function main() {
     // serving its previous config under the same link.
     const tokens: Record<string, string> = {};
     let noNodes = 0;
-    const subs = names("subscriptions");
+    const only = arg("--only");
+    const allSubs = names("subscriptions");
+    if (only && !allSubs.includes(only)) throw new Error(`subscription "${only}" does not exist`);
+    const subs = only ? [only] : allSubs;
     for (const name of subs) {
       const token = lookup(tokenItem(name), undefined);
       if (!token) {

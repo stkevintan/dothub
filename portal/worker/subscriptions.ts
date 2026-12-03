@@ -7,7 +7,8 @@ import { stringify } from "yaml";
 import { parseNodeValue } from "../../src/clash.js";
 import { SUB_NAME, parseSubscription, rulesPath, selectNodes, subPath, subscriptionSchema, tokenItem, type Subscription } from "../../src/subscriptions.js";
 import type { GitHub } from "./github.js";
-import { publish, type SecretsEnv } from "./secrets.js";
+import { syncSubscriptionsToKv } from "./kv-publish.js";
+import { type SecretsEnv } from "./secrets.js";
 import { ConflictError, type FileStore } from "./store.js";
 import { validateSpace } from "./validate.js";
 
@@ -108,6 +109,8 @@ export async function subscriptionsApi(
     return body(r.data);
   };
 
+  const syncKv = async () => (await syncSubscriptionsToKv(env, store, vault)).status;
+
   try {
     if (!m[1] && req.method === "POST") {
       if (byPath.has(path)) return json({ error: `subscription "${name}" already exists` }, 409);
@@ -115,7 +118,7 @@ export async function subscriptionsApi(
       check(path, text);
       const version = await store.put(space, path, text, 0, who);
       await vault.setValue(tokenItem(name), randomToken(32));
-      return json({ ok: true, name, version, publish: await publish(env, gh) });
+      return json({ ok: true, name, version, publish: await syncKv() });
     }
     if (m[1] && !m[2] && req.method === "PUT") {
       const text = parsed();
@@ -123,19 +126,19 @@ export async function subscriptionsApi(
       const version = await store.put(space, path, text, Number(input.baseVersion ?? byPath.get(path)?.version ?? 0), who);
       // A subscription made before tokens existed (or whose token was lost) gets one now.
       if (!(await vault.list()).some((i) => i.name === tokenItem(name))) await vault.setValue(tokenItem(name), randomToken(32));
-      return json({ ok: true, name, version, publish: await publish(env, gh) });
+      return json({ ok: true, name, version, publish: await syncKv() });
     }
     if (m[1] && m[2] && req.method === "POST") {
       if (!byPath.has(path)) return json({ error: "no such subscription" }, 404);
       await vault.setValue(tokenItem(name), randomToken(32));
-      return json({ ok: true, name, publish: await publish(env, gh) });
+      return json({ ok: true, name, publish: await syncKv() });
     }
     if (m[1] && !m[2] && req.method === "DELETE") {
       const f = byPath.get(path);
       if (!f) return json({ error: "no such subscription" }, 404);
       await store.delete(space, path, f.version, who);
       await vault.delete(tokenItem(name));
-      return json({ ok: true, publish: await publish(env, gh) });
+      return json({ ok: true, publish: await syncKv() });
     }
   } catch (e) {
     if (e instanceof ConflictError) return json({ error: e.message, version: e.current }, 409);
