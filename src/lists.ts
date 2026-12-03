@@ -423,14 +423,16 @@ function parseLocalObject(file: string, obj: Record<string, unknown>): RuleList 
   return r.data;
 }
 
+export type RuleSetSource = string | { content: string; ext: "yaml" | "json" };
+
 export function parseRuleSetPath(path: string): { name: string; ext: "yaml" | "json" } | null {
   const m = path.match(/^rule-sets\/([^/]+)\.(yaml|json)$/);
   return m ? { name: m[1]!, ext: m[2] as "yaml" | "json" } : null;
 }
 
 /** Collect `rule-sets/<name>.(yaml|json)` from a path→content iterable, rejecting duplicate names. */
-export function collectRuleSets(files: Iterable<[string, string]>): Record<string, string> {
-  const out: Record<string, string> = {};
+export function collectRuleSets(files: Iterable<[string, string]>): Record<string, { content: string; ext: "yaml" | "json" }> {
+  const out: Record<string, { content: string; ext: "yaml" | "json" }> = {};
   const seen = new Map<string, string>();
   for (const [p, content] of files) {
     const m = parseRuleSetPath(p);
@@ -438,7 +440,7 @@ export function collectRuleSets(files: Iterable<[string, string]>): Record<strin
     const prev = seen.get(m.name);
     if (prev) throw new Error(`duplicate rule set "${m.name}" (${prev} and ${p}); keep only one`);
     seen.set(m.name, p);
-    out[m.name] = content;
+    out[m.name] = { content, ext: m.ext };
   }
   return out;
 }

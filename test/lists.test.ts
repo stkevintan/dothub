@@ -418,10 +418,15 @@ final: DIRECT
     ]);
     expect(() => validateSpace("proxy", files, "rule-sets/sb.json")).not.toThrow();
 
-    // Non-JSON syntax inside a .json rule set is rejected.
+    // JSON with duplicate keys (valid JSON, rejected by yaml.parse) passes both per-file check and render.
+    const dupKeys = new Map(files);
+    dupKeys.set("rule-sets/sb.json", '{"version":3,"rules":[{"domain":["a.com"],"domain":["b.com"]}]}');
+    expect(() => validateSpace("proxy", dupKeys, "rule-sets/sb.json")).not.toThrow();
+
+    // Non-JSON syntax inside a .json rule set is rejected with the .json filename.
     const badJson = new Map(files);
     badJson.set("rule-sets/sb.json", "type: local\ndomain_suffix: [example.com]\n");
-    expect(() => validateSpace("proxy", badJson, "rule-sets/sb.json")).toThrow(/invalid JSON/);
+    expect(() => validateSpace("proxy", badJson, "rule-sets/sb.json")).toThrow(/rule-sets\/sb\.json: invalid JSON/);
 
     // Same name in both .yaml and .json is rejected.
     const dup = new Map(files);

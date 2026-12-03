@@ -23,7 +23,7 @@ const names = (dir: string) =>
         .sort()
     : [];
 
-function readRuleSets(): Record<string, string> {
+function readRuleSets() {
   const dir = join(root, "rule-sets");
   if (!existsSync(dir)) return {};
   const entries: [string, string][] = readdirSync(dir)
