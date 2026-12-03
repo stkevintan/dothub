@@ -14,6 +14,7 @@ export const subscriptionSchema = z
     nodes: z
       .object({
         names: z.array(z.string().min(1)).optional(),
+        tags: z.array(z.string().min(1)).optional(),
         include: z.string().optional(),
         exclude: z.string().optional(),
       })
@@ -36,11 +37,11 @@ export const rulesPath = (name: string) => `rules/${name}.yaml`;
 export const tokenItem = (name: string) => `sub-${name}`;
 
 /**
- * The nodes a selection keeps, in their original order. No selection = all. `names` and
- * `include` add up; `exclude` removes. Unknown names are reported, not fatal.
+ * The nodes a selection keeps, in their original order. No selection = all. `names`, `tags`
+ * and `include` add up; `exclude` removes. Unknown names are reported, not fatal.
  */
-export function selectNodes<T extends { name: string }>(all: T[], sel: Selection): { nodes: T[]; unknown: string[] } {
-  if (!sel || (!sel.names?.length && !sel.include && !sel.exclude)) return { nodes: all, unknown: [] };
+export function selectNodes<T extends { name: string; tags?: string[] }>(all: T[], sel: Selection): { nodes: T[]; unknown: string[] } {
+  if (!sel || (!sel.names?.length && !sel.tags?.length && !sel.include && !sel.exclude)) return { nodes: all, unknown: [] };
   const regex = (src: string, what: string) => {
     try {
       return new RegExp(src);
@@ -51,9 +52,11 @@ export function selectNodes<T extends { name: string }>(all: T[], sel: Selection
   const inc = sel.include ? regex(sel.include, "include") : undefined;
   const exc = sel.exclude ? regex(sel.exclude, "exclude") : undefined;
   const names = new Set(sel.names ?? []);
+  const tags = new Set(sel.tags ?? []);
   // Only exclude given: start from everything.
-  const base = !names.size && !inc;
-  const nodes = all.filter((n) => (base || names.has(n.name) || inc?.test(n.name)) && !exc?.test(n.name));
+  const base = !names.size && !tags.size && !inc;
+  const hasTag = (n: T) => !!tags.size && (n.tags ?? []).some((t) => tags.has(t));
+  const nodes = all.filter((n) => (base || names.has(n.name) || hasTag(n) || inc?.test(n.name)) && !exc?.test(n.name));
   const known = new Set(all.map((n) => n.name));
   return { nodes, unknown: [...names].filter((n) => !known.has(n)) };
 }

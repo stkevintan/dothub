@@ -13,6 +13,8 @@ import {
 import { render } from "../src/render/index.js";
 import { fakeLookup } from "../src/secrets.js";
 import { validateSpace } from "../portal/worker/validate.js";
+import { encryptText, sha256Hex } from "../src/crypto.js";
+import { memoryD1 } from "./d1.js";
 import worker, { tokenHash, type Env } from "../worker/index.js";
 
 const read = (p: string) => readFileSync(new URL("../" + p, import.meta.url), "utf8");
@@ -138,18 +140,28 @@ final: DIRECT
 describe("worker: own lists", () => {
   const TOKEN = "t0ken-0123456789abcdef";
   async function env(): Promise<Env> {
-    const kv: Record<string, string> = { [`t:${await tokenHash(TOKEN)}`]: "phone" };
+    const db = memoryD1();
     const rows: Record<string, string> = {
       "rule-sets/mine.yaml": "type: local\n" + lists.mine,
       "rule-sets/gfw.yaml": "type: remote\nbehavior: domain\nmihomo: https://x.test/gfw.mrs\nsingbox: https://x.test/gfw.srs\n",
       "lists/broken.yaml": "nope: 1",
     };
-    const DB = {
-      prepare: (sql: string) => ({
-        bind: (path: string) => ({ first: async () => (sql.includes("space = 'proxy'") && rows[path] !== undefined ? { content: rows[path] } : null) }),
-      }),
+    for (const [p, c] of Object.entries(rows)) {
+      await db.prepare("INSERT INTO files VALUES ('proxy', ?1, ?2, 1, 't', 'seed')").bind(p, c).run();
+    }
+    await db
+      .prepare("INSERT INTO proxy_subscriptions (name, rules, nodes_json, token_hash, token_enc, version, updated_at, updated_by) VALUES ('phone', 'default', NULL, ?1, ?2, 1, 't', 'seed')")
+      .bind(await sha256Hex(TOKEN), await encryptText("test-key-at-least-16-chars", TOKEN))
+      .run();
+    return {
+      DB: db,
+      ENCRYPTION_KEY: "test-key-at-least-16-chars",
+      ASSETS: {} as Fetcher,
+      ACCESS_TEAM_DOMAIN: "",
+      ACCESS_AUD: "",
+      ALLOWED_EMAILS: "",
+      SPACES: "[]",
     };
-    return { SUBS: { get: async (k: string) => kv[k] ?? null } as unknown as KVNamespace, DB: DB as unknown as D1Database };
   }
   const get = async (path: string) => worker.fetch(new Request("https://sub.test" + path), await env());
 
@@ -171,9 +183,20 @@ describe("worker: own lists", () => {
 describe("worker: list file names", () => {
   it("needs a literal .json or .list extension", async () => {
     const TOKEN = "t0ken-0123456789abcdef";
-    const env = {
-      SUBS: { get: async (k: string) => (k === `t:${await tokenHash(TOKEN)}` ? "phone" : null) } as unknown as KVNamespace,
-      DB: { prepare: () => ({ bind: () => ({ first: async () => ({ content: "domain: [a.com]" }) }) }) } as unknown as D1Database,
+    const db = memoryD1();
+    await db.prepare("INSERT INTO files VALUES ('proxy', 'rule-sets/mine.yaml', 'domain: [a.com]', 1, 't', 'seed')").run();
+    await db
+      .prepare("INSERT INTO proxy_subscriptions (name, rules, nodes_json, token_hash, token_enc, version, updated_at, updated_by) VALUES ('phone', 'default', NULL, ?1, ?2, 1, 't', 'seed')")
+      .bind(await tokenHash(TOKEN), await encryptText("test-key-at-least-16-chars", TOKEN))
+      .run();
+    const env: Env = {
+      DB: db,
+      ENCRYPTION_KEY: "test-key-at-least-16-chars",
+      ASSETS: {} as Fetcher,
+      ACCESS_TEAM_DOMAIN: "",
+      ACCESS_AUD: "",
+      ALLOWED_EMAILS: "",
+      SPACES: "[]",
     };
     for (const f of ["mine-json", "minexlist", "mine.jsonx"]) expect((await worker.fetch(new Request(`https://sub.test/${TOKEN}/lists/${f}`), env)).status, f).toBe(404);
     expect((await worker.fetch(new Request(`https://sub.test/${TOKEN}/lists/mine.json`), env)).status).toBe(200);
@@ -298,15 +321,27 @@ final: DIRECT
 
   it("worker converts single-source remote rule sets on the fly", async () => {
     const TOKEN = "t0ken-0123456789abcdef";
-    const rows: Record<string, string> = {
-      "rule-sets/ls-proxy.yaml": "type: remote\nbehavior: domain\nmihomo: https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/proxy.txt\n",
-      "rule-sets/sb-only.yaml": "type: remote\nsingbox: https://example.com/rules.json\n",
-    };
+    const db = memoryD1();
+    await db
+      .prepare("INSERT INTO files VALUES ('proxy', 'rule-sets/ls-proxy.yaml', ?1, 1, 't', 'seed')")
+      .bind("type: remote\nbehavior: domain\nmihomo: https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/proxy.txt\n")
+      .run();
+    await db
+      .prepare("INSERT INTO files VALUES ('proxy', 'rule-sets/sb-only.yaml', ?1, 1, 't', 'seed')")
+      .bind("type: remote\nsingbox: https://example.com/rules.json\n")
+      .run();
+    await db
+      .prepare("INSERT INTO proxy_subscriptions (name, rules, nodes_json, token_hash, token_enc, version, updated_at, updated_by) VALUES ('phone', 'default', NULL, ?1, ?2, 1, 't', 'seed')")
+      .bind(await tokenHash(TOKEN), await encryptText("test-key-at-least-16-chars", TOKEN))
+      .run();
     const env: Env = {
-      SUBS: { get: async (k: string) => (k === `t:${await tokenHash(TOKEN)}` ? "phone" : null) } as unknown as KVNamespace,
-      DB: {
-        prepare: () => ({ bind: (p: string) => ({ first: async () => (rows[p] ? { content: rows[p] } : null) }) }),
-      } as unknown as D1Database,
+      DB: db,
+      ENCRYPTION_KEY: "test-key-at-least-16-chars",
+      ASSETS: {} as Fetcher,
+      ACCESS_TEAM_DOMAIN: "",
+      ACCESS_AUD: "",
+      ALLOWED_EMAILS: "",
+      SPACES: "[]",
     };
     const realFetch = globalThis.fetch;
     globalThis.fetch = (async (u: string) => {

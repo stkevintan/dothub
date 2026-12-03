@@ -3,13 +3,13 @@ import { useEffect, useMemo, useState } from "preact/hooks";
 import { api, checkApi, type Run, type Space, type StoredFile } from "./api.js";
 import { Editor } from "./editor.js";
 import { buildTree, groupProxyFiles, ruleSetKind, type TreeNode } from "./explorer.js";
-import { Secrets } from "./secrets.js";
+import { Nodes } from "./nodes.js";
 import { Subscriptions } from "./subscriptions.js";
 import { type FilePresetId, HistorySheet, NewFileSheet, RenameSheet, SaveSheet } from "./sheets.js";
 
 const LAST = "cfg-portal:last";
 
-const VIEWS = ["subscriptions", "files", "secrets"] as const;
+const VIEWS = ["subscriptions", "nodes", "files"] as const;
 type View = (typeof VIEWS)[number];
 
 function ActivityIcon({ kind }: { kind: string }) {
@@ -30,13 +30,13 @@ function ActivityIcon({ kind }: { kind: string }) {
           <path d="M19.1 4.9C23 8.8 23 15.1 19.1 19" />
         </svg>
       );
-    case "secrets":
+    case "nodes":
       return (
         <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <circle cx="7.5" cy="15.5" r="4.5" />
-          <path d="M21 2l-9.6 9.6" />
-          <path d="M15.5 7.5l3 3" />
-          <path d="M18 5l3 3" />
+          <rect x="3" y="4" width="18" height="6" rx="1.5" />
+          <rect x="3" y="14" width="18" height="6" rx="1.5" />
+          <circle cx="7" cy="7" r="1" />
+          <circle cx="7" cy="17" r="1" />
         </svg>
       );
     case "dotfiles":
@@ -45,13 +45,6 @@ function ActivityIcon({ kind }: { kind: string }) {
           <rect x="3" y="4" width="18" height="16" rx="2" />
           <path d="M7 9l3 3-3 3" />
           <path d="M13 15h4" />
-        </svg>
-      );
-    case "ssh":
-      return (
-        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <rect x="4" y="11" width="16" height="10" rx="2" />
-          <path d="M8 11V7a4 4 0 0 1 8 0v4" />
         </svg>
       );
     default:
@@ -244,8 +237,7 @@ function Tree({
 }
 
 function spaceTitle(name?: string): string {
-  if (name === "proxy") return "PROXY CONFIG";
-  if (name === "ssh") return "SSH KEYS";
+  if (name === "proxy") return "PROXY RULES";
   if (name === "dotfiles") return "DOTFILES";
   return (name ?? "FILES").toUpperCase();
 }
@@ -434,10 +426,6 @@ export function App() {
   };
 
   const proxyGroups = useMemo(() => (space === "proxy" ? groupProxyFiles(stored.values()) : null), [space, stored]);
-  const sshFiles = useMemo(
-    () => (space === "ssh" ? [...stored.values()].sort((a, b) => a.path.localeCompare(b.path)) : []),
-    [space, stored],
-  );
   const files = useMemo(() => [...stored.values()].map((f) => ({ path: f.path, sha: String(f.version), size: f.content.length })), [stored]);
   const tree = useMemo(() => buildTree(files), [files]);
 
@@ -451,17 +439,6 @@ export function App() {
   return (
     <div class={`app${drawer ? " drawer-open" : ""}${showSide ? "" : " no-side"}`}>
       <nav class="actbar" aria-label="Workspace">
-        {hasProxy && (
-          <button
-            type="button"
-            class={view === "files" && space === "proxy" ? "act-btn on" : "act-btn"}
-            title="Proxy Config"
-            aria-label="Proxy Config"
-            onClick={() => selectSpace("proxy")}
-          >
-            <ActivityIcon kind="proxy" />
-          </button>
-        )}
         <button
           type="button"
           class={view === "subscriptions" ? "act-btn on" : "act-btn"}
@@ -473,13 +450,24 @@ export function App() {
         </button>
         <button
           type="button"
-          class={view === "secrets" ? "act-btn on" : "act-btn"}
-          title="Secrets"
-          aria-label="Secrets"
-          onClick={() => show("secrets")}
+          class={view === "nodes" ? "act-btn on" : "act-btn"}
+          title="Proxy Nodes"
+          aria-label="Proxy Nodes"
+          onClick={() => show("nodes")}
         >
-          <ActivityIcon kind="secrets" />
+          <ActivityIcon kind="nodes" />
         </button>
+        {hasProxy && (
+          <button
+            type="button"
+            class={view === "files" && space === "proxy" ? "act-btn on" : "act-btn"}
+            title="Proxy Rules"
+            aria-label="Proxy Rules"
+            onClick={() => selectSpace("proxy")}
+          >
+            <ActivityIcon kind="proxy" />
+          </button>
+        )}
         {otherSpaces.map((s) => (
           <button
             key={s.name}
@@ -511,7 +499,7 @@ export function App() {
           </span>
         ) : (
           <span class="title">
-            {view === "secrets" ? "Secrets" : view === "subscriptions" ? "Subscriptions" : spaceTitle(space)}
+            {view === "nodes" ? "Proxy Nodes" : view === "subscriptions" ? "Subscriptions" : spaceTitle(space)}
           </span>
         )}
         <span class="bar-spacer" />
@@ -547,17 +535,17 @@ export function App() {
 
       <nav class="side" aria-label="Explorer">
         <div class="mobile-nav" role="tablist" aria-label="Workspace">
-          {hasProxy && (
-            <button type="button" class={view === "files" && space === "proxy" ? "mnav-btn on" : "mnav-btn"} onClick={() => selectSpace("proxy")}>
-              Proxy
-            </button>
-          )}
           <button type="button" class={view === "subscriptions" ? "mnav-btn on" : "mnav-btn"} onClick={() => show("subscriptions")}>
             Subs
           </button>
-          <button type="button" class={view === "secrets" ? "mnav-btn on" : "mnav-btn"} onClick={() => show("secrets")}>
-            Secrets
+          <button type="button" class={view === "nodes" ? "mnav-btn on" : "mnav-btn"} onClick={() => show("nodes")}>
+            Nodes
           </button>
+          {hasProxy && (
+            <button type="button" class={view === "files" && space === "proxy" ? "mnav-btn on" : "mnav-btn"} onClick={() => selectSpace("proxy")}>
+              Rules
+            </button>
+          )}
           {otherSpaces.map((s) => (
             <button
               key={s.name}
@@ -690,40 +678,6 @@ export function App() {
                 </ul>
               </Section>
             </>
-          ) : space === "ssh" ? (
-            <Section
-              title="KEY GROUPS"
-              count={sshFiles.length}
-              open={true}
-              onToggle={() => {}}
-              actions={
-                <button
-                  type="button"
-                  class="sec-pill"
-                  title="New SSH key group"
-                  onClick={() => openNewFile({ dir: "keys/", preset: "ssh-keys" })}
-                >
-                  + Key
-                </button>
-              }
-            >
-              <ul class="sec-list">
-                {sshFiles.map((f) => (
-                  <FileRow
-                    key={f.path}
-                    file={f}
-                    label={f.path.replace(/^keys\//, "")}
-                    current={path}
-                    isDirty={dirtyPaths.has(f.path)}
-                    open={open}
-                    onRename={openRename}
-                    onDelete={deleteFile}
-                  />
-                ))}
-                {sshFiles.length === 0 && <li class="sec-empty">No key groups</li>}
-              </ul>
-              <p class="hint side-hint">Each keys/&lt;group&gt;.keys is published at {location.origin}/keys/&lt;group&gt;</p>
-            </Section>
           ) : (
             <Section
               title="FILES"
@@ -772,8 +726,8 @@ export function App() {
             {note} <button onClick={() => setNote(undefined)}>×</button>
           </div>
         )}
-        {view === "secrets" ? (
-          <Secrets />
+        {view === "nodes" ? (
+          <Nodes />
         ) : view === "subscriptions" ? (
           <Subscriptions />
         ) : file ? (
@@ -784,10 +738,10 @@ export function App() {
       </main>
 
       <footer class="status">
-        {view === "secrets"
-          ? "bot vault · values are write-only"
+        {view === "nodes"
+          ? "D1 encrypted (AES-256-GCM) · live on save"
           : view === "subscriptions"
-            ? "each subscription has its own link"
+            ? "rendered live from D1 on every client refresh"
           : file
             ? `${space} · v${file.version} · ${new Date(file.updated_at).toLocaleString()} · ${file.updated_by}${dirty ? " · unsaved" : ""}`
             : (space ?? "")}
@@ -799,7 +753,7 @@ export function App() {
           file={file}
           text={text}
           close={() => setSheet(undefined)}
-          saved={(version, publish) => {
+          saved={(version) => {
             setSheet(undefined);
             setStored((m) => new Map(m).set(file.path, { ...file, content: text, version, updated_at: new Date().toISOString(), updated_by: me ?? "" }));
             setDrafts((d) => {
@@ -807,17 +761,7 @@ export function App() {
               n.delete(file.path);
               return n;
             });
-            setNote(
-              `Saved v${version}${
-                publish === "synced"
-                  ? " · subscriptions updated live"
-                  : publish === "partial"
-                    ? " · some subscriptions failed to render"
-                    : publish?.startsWith("failed:")
-                      ? ` · live sync ${publish}`
-                      : ""
-              }`,
-            );
+            setNote(`Saved v${version} (live)`);
           }}
         />
       )}

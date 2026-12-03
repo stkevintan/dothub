@@ -1,32 +1,23 @@
 /**
- * Serves pre-rendered subscriptions from KV (design section 14). It never sees the vault or
- * a plain token: CI writes, per subscription,
- *   t:<sha256(token)>     -> subscription name
- *   s:<name>:mihomo       -> rendered mihomo YAML
- *   s:<name>:singbox      -> rendered sing-box JSON
+ * Single Cloudflare Worker serving both:
+ *   - /ui and /ui/*                        Cloudflare Access-protected management portal
+ *   - GET /<token>/mihomo (or /clash)      Live-rendered mihomo YAML directly from D1
+ *   - GET /<token>/singbox                 Live-rendered sing-box JSON directly from D1
+ *   - GET /<token>/lists/<name>.json|.list Local or single-source converted rule sets
+ *   - GET /gh/<owner>/<repo>/<ref>/<path>  Cached rule-file mirror (src/mirror.ts)
  *
- *   GET /<token>/mihomo    (alias: /<token>/clash)
- *   GET /<token>/singbox
- *
- * The token alone selects the subscription. GET /keys/<group> serves public SSH keys.
- * GET /gh/<owner>/<repo>/<ref>/<path> mirrors rule files (src/mirror.ts), cached for a day.
- * GET /<token>/lists/<name>.json | .list serves an own list (lists/<name>.yaml in D1, design
- * section 16) as a sing-box source rule set or mihomo classical text, to subscription holders.
- * Anything else answers 404.
- * /ui and /ui/* go to the config portal (service binding).
+ * No Bitwarden, no KV cache, no second Worker. Saving in the portal is immediately live.
  */
-import { mirrorUpstream } from "../src/mirror.js";
+import { sha256Hex } from "../src/crypto.js";
 import { isSafeUpstreamUrl, LIST_NAME, listToMihomo, listToSingbox, parseClashRuleSet, parseRuleSetFile, parseSingboxRuleSet } from "../src/lists.js";
+import { mirrorUpstream } from "../src/mirror.js";
+import { NoNodesError } from "../src/render/index.js";
+import { handle as handlePortal, type Env as PortalEnv } from "../portal/worker/index.js";
+import { ProxyStore, renderSubscriptionLive } from "../portal/worker/proxy-store.js";
 
-export interface Env {
-  SUBS: KVNamespace;
-  /** The config store (portal D1); only public keys are read from it (space "ssh"). */
-  DB?: D1Database;
-  /** Service binding to cfg-portal, which serves /ui (see portal/). */
-  PORTAL?: Fetcher;
-}
+export type Env = PortalEnv;
 
-const FORMATS: Record<string, { key: string; type: string; ext: string }> = {
+const FORMATS: Record<string, { key: "mihomo" | "singbox"; type: string; ext: string }> = {
   mihomo: { key: "mihomo", type: "text/yaml; charset=utf-8", ext: "yaml" },
   clash: { key: "mihomo", type: "text/yaml; charset=utf-8", ext: "yaml" },
   singbox: { key: "singbox", type: "application/json; charset=utf-8", ext: "json" },
@@ -34,11 +25,12 @@ const FORMATS: Record<string, { key: string; type: string; ext: string }> = {
 
 const notFound = () => new Response("not found", { status: 404 });
 
+export const tokenHash = sha256Hex;
+
 /** Rule-file mirror: only the repositories and file types in src/mirror.ts. */
 async function mirror(path: string, method: string): Promise<Response> {
   const upstream = mirrorUpstream(path);
   if (!upstream) return notFound();
-  // Cache successes for a day; a missing file only briefly, errors not at all.
   const r = await fetch(upstream, { cf: { cacheEverything: true, cacheTtlByStatus: { "200-299": 86400, "404": 60, "500-599": 0 } } } as RequestInit);
   if (r.status === 404) return notFound();
   if (!r.ok) return new Response("upstream error", { status: 502 });
@@ -47,31 +39,28 @@ async function mirror(path: string, method: string): Promise<Response> {
   });
 }
 
-export async function tokenHash(token: string): Promise<string> {
-  const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
-  return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
+async function validToken(env: Env, token: string): Promise<boolean> {
+  if (token.length < 16 || token.length > 128) return false;
+  return (await new ProxyStore(env.DB).findSubByTokenHash(await sha256Hex(token))) !== null;
 }
 
-const validToken = async (env: Env, token: string) =>
-  token.length >= 16 && token.length <= 128 && (await env.SUBS.get(`t:${await tokenHash(token)}`)) !== null;
-
 /**
- * An own list or single-source remote rule set converted on the fly for a subscription holder:
+ * Own local rule set or single-source remote rule set converted on the fly for a subscription holder:
  * <name>.json (sing-box source) or <name>.list (mihomo classical text).
  */
 async function list(token: string, file: string, method: string, env: Env): Promise<Response> {
   const m = file.match(/^(.+)\.(json|list)$/);
-  if (!m || !LIST_NAME.test(m[1]!) || !env.DB || !(await validToken(env, token))) return notFound();
-  const stmt = env.DB.prepare("SELECT content FROM files WHERE space = 'proxy' AND path = ?1");
+  if (!m || !LIST_NAME.test(m[1]!) || !(await validToken(env, token))) return notFound();
+  const space = env.SUB_SPACE || "proxy";
+  const stmt = env.DB.prepare("SELECT content FROM files WHERE space = ?1 AND path = ?2");
   const row =
-    (await stmt.bind(`rule-sets/${m[1]}.yaml`).first<{ content: string }>()) ??
-    (await stmt.bind(`lists/${m[1]}.yaml`).first<{ content: string }>());
+    (await stmt.bind(space, `rule-sets/${m[1]}.yaml`).first<{ content: string }>()) ??
+    (await stmt.bind(space, `lists/${m[1]}.yaml`).first<{ content: string }>());
   if (!row) return notFound();
   let parsed;
   try {
     parsed = parseRuleSetFile(m[1]!, row.content);
   } catch {
-    // Saving checks lists; this only happens if D1 was written another way.
     return new Response("invalid list", { status: 500 });
   }
   const contentType = m[2] === "json" ? "application/json; charset=utf-8" : "text/plain; charset=utf-8";
@@ -81,7 +70,6 @@ async function list(token: string, file: string, method: string, env: Env): Prom
       headers: { "content-type": contentType, "cache-control": "private, max-age=300", "x-robots-tag": "noindex" },
     });
   }
-  // Single-source remote rule set: convert the provided upstream into the missing client's format.
   const wantSingbox = m[2] === "json";
   const upstream = wantSingbox ? (!parsed.singbox ? parsed.mihomo : undefined) : !parsed.mihomo ? parsed.singbox : undefined;
   if (!upstream) return notFound();
@@ -111,24 +99,11 @@ async function list(token: string, file: string, method: string, env: Env): Prom
 
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
-    const { pathname } = new URL(req.url);
-    // The config portal. Exact prefix match only; cfg-portal checks the Access JWT itself.
-    if (pathname === "/ui" || pathname.startsWith("/ui/")) return env.PORTAL ? env.PORTAL.fetch(req) : notFound();
+    const url = new URL(req.url);
+    const { pathname } = url;
+    if (pathname === "/ui" || pathname.startsWith("/ui/")) return handlePortal(req, env);
 
     if (req.method !== "GET" && req.method !== "HEAD") return new Response("method not allowed", { status: 405 });
-
-    // Public SSH keys, like github.com/<user>.keys: /keys/<group>
-    const keys = pathname.match(/^\/keys\/([a-z0-9][a-z0-9-]{0,39})$/);
-    if (keys && env.DB) {
-      const row = await env.DB.prepare("SELECT content FROM files WHERE space = 'ssh' AND path = ?1").bind(`keys/${keys[1]}.keys`).first<{ content: string }>();
-      if (!row) return notFound();
-      const body = row.content
-        .split("\n")
-        .map((l) => l.trim())
-        .filter((l) => l && !l.startsWith("#"))
-        .join("\n");
-      return new Response(req.method === "HEAD" ? null : body + "\n", { headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "max-age=60" } });
-    }
     if (pathname.startsWith("/gh/")) return mirror(pathname.slice(4), req.method);
 
     const parts = pathname.split("/").filter(Boolean);
@@ -138,18 +113,24 @@ export default {
     const f = FORMATS[format];
     if (!f || token.length < 16 || token.length > 128) return notFound();
 
-    const name = await env.SUBS.get(`t:${await tokenHash(token)}`);
-    if (!name) return notFound();
-    const body = await env.SUBS.get(`s:${name}:${f.key}`);
-    if (body === null) return new Response("not rendered yet", { status: 503 });
+    const sub = await new ProxyStore(env.DB).findSubByTokenHash(await sha256Hex(token));
+    if (!sub) return notFound();
+    if (!env.ENCRYPTION_KEY) return new Response("server not configured", { status: 503 });
 
-    // Shown in a browser rather than downloaded: inline, and plain text where a page is asked for
-    // (browsers download text/yaml). Clients still take the profile name from the filename.
+    let rendered;
+    try {
+      rendered = await renderSubscriptionLive(env.DB, env.ENCRYPTION_KEY, env.SUB_SPACE || "proxy", env.SUB_BASE_URL || url.origin, sub, token);
+    } catch (e) {
+      if (e instanceof NoNodesError) return new Response("no nodes enabled for this subscription", { status: 503 });
+      return new Response(`render error: ${(e as Error).message}`, { status: 500 });
+    }
+
+    const body = f.key === "singbox" ? rendered.singbox : rendered.mihomo;
     const browser = (req.headers.get("accept") ?? "").includes("text/html");
     return new Response(req.method === "HEAD" ? null : body, {
       headers: {
         "content-type": browser ? "text/plain; charset=utf-8" : f.type,
-        "content-disposition": `inline; filename*=UTF-8''${encodeURIComponent(`${name}.${f.ext}`)}`,
+        "content-disposition": `inline; filename*=UTF-8''${encodeURIComponent(`${sub.name}.${f.ext}`)}`,
         "profile-update-interval": "12",
         "cache-control": "no-store",
         "x-robots-tag": "noindex",

@@ -208,27 +208,37 @@ function Check({ label, value, set }: { label: string; value: boolean; set: (v: 
   );
 }
 
-/** Add (item undefined) or edit a node. Credentials are never shown; empty = keep on edit. */
-export function NodeSheet({ item, close, done }: { item?: string; close: () => void; done: (msg: string, publish?: string) => void }) {
+/** Add (id undefined) or edit a node. Credentials are never shown; empty = keep on edit. */
+export function NodeSheet({ id, close, done }: { id?: string; close: () => void; done: (msg: string) => void }) {
   const [mode, setMode] = useState<"form" | "import">("form");
   const [f, setF] = useState<F>(empty);
+  const [tagsText, setTagsText] = useState("");
+  const [enabled, setEnabled] = useState(true);
   const [text, setText] = useState("");
   const [importName, setImportName] = useState("");
   const [busy, setBusy] = useState(false);
-  const [loading, setLoading] = useState(!!item);
+  const [loading, setLoading] = useState(!!id);
   const [error, setError] = useState<string>();
   const [broken, setBroken] = useState(false);
   // The stored node (credentials blanked), to know which empty fields the server will keep.
   const [original, setOriginal] = useState<Record<string, any>>();
   const set = <K extends keyof F>(k: K) => (v: F[K]) => setF((x) => ({ ...x, [k]: v }));
-  const editing = !!item;
+  const editing = !!id;
+
+  const parsedTags = useMemo(
+    () =>
+      [...new Set(tagsText.split(/[,\s]+/).map((t) => t.trim().toLowerCase()).filter(Boolean))],
+    [tagsText],
+  );
 
   useEffect(() => {
-    if (!item) return;
-    nodesApi.get(item).then(
+    if (!id) return;
+    nodesApi.get(id).then(
       (r) => {
         setOriginal(r.node as Record<string, any>);
         setF(fromNode(r.node as Record<string, unknown>));
+        setTagsText((r.tags ?? []).join(", "));
+        setEnabled(r.enabled ?? true);
         setLoading(false);
       },
       (e) => {
@@ -238,7 +248,7 @@ export function NodeSheet({ item, close, done }: { item?: string; close: () => v
         setLoading(false);
       },
     );
-  }, [item]);
+  }, [id]);
 
   // Checked here as you type, with the same code the server runs on save.
   const formIssues = useMemo(() => {
@@ -260,14 +270,14 @@ export function NodeSheet({ item, close, done }: { item?: string; close: () => v
     setError(undefined);
     try {
       if (mode === "import") {
-        const r = await nodesApi.import(text, importName.trim() || undefined);
-        done(`Added ${r.added.map((a) => a.name).join(", ")}${r.errors.length ? ` · skipped: ${r.errors.join("; ")}` : ""}`, r.publish);
+        const r = await nodesApi.import(text, importName.trim() || undefined, parsedTags);
+        done(`Added ${r.added.map((a) => a.name).join(", ")}${r.errors.length ? ` · skipped: ${r.errors.join("; ")}` : ""} (live)`);
       } else if (editing) {
-        const r = await nodesApi.update(item!, toNode(f));
-        done(`Updated ${r.node.name}`, r.publish);
+        const r = await nodesApi.update(id!, toNode(f), parsedTags, enabled);
+        done(`Updated ${r.node.name} (live)`);
       } else {
-        const r = await nodesApi.add(toNode(f));
-        done(`Added ${r.added[0]!.name} (${r.added[0]!.type}, ${r.added[0]!.server}:${r.added[0]!.port})`, r.publish);
+        const r = await nodesApi.add(toNode(f), parsedTags, enabled);
+        done(`Added ${r.added[0]!.name} (${r.added[0]!.type}, ${r.added[0]!.server}:${r.added[0]!.port}) (live)`);
       }
     } catch (e) {
       setError((e as Error).message);
@@ -301,7 +311,7 @@ export function NodeSheet({ item, close, done }: { item?: string; close: () => v
   return (
     <div class="sheet-backdrop" onClick={close}>
       <form class="sheet wide" onClick={(e) => e.stopPropagation()} onSubmit={(e) => { e.preventDefault(); submit(); }}>
-        <h2>{editing ? `Edit ${f.name || item}` : "Add node"}</h2>
+        <h2>{editing ? `Edit ${f.name || id}` : "Add node"}</h2>
         {!editing && (
           <div class="tabs">
             <button type="button" class={mode === "form" ? "tab on" : "tab"} onClick={() => setMode("form")}>Form</button>
@@ -317,20 +327,16 @@ export function NodeSheet({ item, close, done }: { item?: string; close: () => v
               <textarea class="link-input" rows={8} value={text} onInput={(e) => setText((e.target as HTMLTextAreaElement).value)} autocapitalize="off" autocorrect="off" spellcheck={false} />
             </label>
             <Text label="Name" value={importName} set={setImportName} hint="for a single link without #name" />
+            <Text label="Tags" value={tagsText} set={setTagsText} placeholder="e.g. jp, home" hint="comma separated, optional" />
           </>
         ) : (
           <div class="form-grid">
             <Select label="Protocol" value={f.type} set={(v) => setF((x) => ({ ...x, type: v as F["type"], security: v === "vmess" ? "none" : "tls" }))} options={TYPES.map((t) => [t.id, t.label])} />
-            {editing && !broken ? (
-              <label>
-                Name <span class="hint">(to rename, delete and add again)</span>
-                <input value={f.name} disabled />
-              </label>
-            ) : (
-              <Text label="Name" value={f.name} set={set("name")} placeholder="e.g. HK-1" />
-            )}
+            <Text label="Name" value={f.name} set={set("name")} placeholder="e.g. HK-1" />
             <Text label="Server" value={f.server} set={set("server")} placeholder="host or IP" />
             <Text label="Port" value={f.port} set={set("port")} type="number" placeholder={DEFAULT_PORT[f.type]} />
+            <Text label="Tags" value={tagsText} set={setTagsText} placeholder="e.g. jp, home" hint="comma separated, optional" />
+            <Check label="Enabled (included in subscriptions)" value={enabled} set={setEnabled} />
 
             {f.type === "ss" && (
               <>
@@ -431,7 +437,7 @@ export function NodeSheet({ item, close, done }: { item?: string; close: () => v
             {busy ? "Saving…" : editing ? "Save" : "Add"}
           </button>
         </div>
-        <p class="hint">Stored encrypted in the bot vault; passwords and UUIDs are never shown again. Takes effect on the next publish.</p>
+        <p class="hint">Stored encrypted (AES-256-GCM) in D1; passwords and UUIDs are never shown again. Subscriptions update immediately.</p>
       </form>
     </div>
   );

@@ -1,43 +1,121 @@
 import { useEffect, useMemo, useState } from "preact/hooks";
-import { checkApi, subsApi, type Run, type SubSelection, type SubscriptionView } from "./api.js";
-import { PublishStatus, syncSuffix } from "./secrets.js";
+import { checkApi, subsApi, type Run, type SubNodeRef, type SubSelection, type SubscriptionView } from "./api.js";
 
-/** Same rule as the server: names and include add up, exclude removes; nothing = all. */
-function preview(all: string[], sel: SubSelection): { matched: string[]; error?: string } {
+/** Same rule as the server: names, tags and include add up, exclude removes; nothing = all enabled nodes. */
+function previewSelection(all: SubNodeRef[], sel: SubSelection): { matched: string[]; error?: string } {
   try {
     const inc = sel.include ? new RegExp(sel.include) : undefined;
     const exc = sel.exclude ? new RegExp(sel.exclude) : undefined;
     const names = new Set(sel.names ?? []);
-    const everything = !names.size && !inc;
-    return { matched: all.filter((n) => (everything || names.has(n) || inc?.test(n)) && !exc?.test(n)) };
+    const tags = new Set(sel.tags ?? []);
+    const everything = !names.size && !tags.size && !inc;
+    return {
+      matched: all
+        .filter((n) => n.enabled)
+        .filter((n) => (everything || names.has(n.name) || n.tags.some((t) => tags.has(t)) || inc?.test(n.name)) && !exc?.test(n.name))
+        .map((n) => n.name),
+    };
   } catch (e) {
     return { matched: [], error: (e as Error).message };
   }
 }
 
+function PreviewSheet({ name, close }: { name: string; close: () => void }) {
+  const [format, setFormat] = useState<"mihomo" | "singbox">("mihomo");
+  const [content, setContent] = useState<string>();
+  const [error, setError] = useState<string>();
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    let stop = false;
+    setContent(undefined);
+    setError(undefined);
+    subsApi.preview(name, format).then(
+      (r) => {
+        if (!stop) setContent(r.content);
+      },
+      (e) => {
+        if (!stop) setError((e as Error).message);
+      },
+    );
+    return () => {
+      stop = true;
+    };
+  }, [name, format]);
+
+  const copy = () => {
+    if (!content) return;
+    navigator.clipboard.writeText(content).then(() => {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    });
+  };
+
+  return (
+    <div class="sheet-backdrop" onClick={close}>
+      <div class="sheet wide" onClick={(e) => e.stopPropagation()}>
+        <h2>Live preview: {name}</h2>
+        <div class="tabs">
+          <button type="button" class={format === "mihomo" ? "tab on" : "tab"} onClick={() => setFormat("mihomo")}>
+            Mihomo / Clash (YAML)
+          </button>
+          <button type="button" class={format === "singbox" ? "tab on" : "tab"} onClick={() => setFormat("singbox")}>
+            sing-box (JSON)
+          </button>
+        </div>
+        {error ? (
+          <p class="error-text">{error}</p>
+        ) : content === undefined ? (
+          <p class="hint">Rendering live from D1…</p>
+        ) : (
+          <pre class="preview-code">{content}</pre>
+        )}
+        <div class="actions">
+          {content && (
+            <button type="button" onClick={copy}>
+              {copied ? "Copied ✓" : "Copy output"}
+            </button>
+          )}
+          <button type="button" class="primary" onClick={close}>
+            Close
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function Editor({
   rules,
   nodes,
+  tags,
   existing,
   close,
   done,
 }: {
   rules: string[];
-  nodes: string[];
+  nodes: SubNodeRef[];
+  tags: string[];
   existing?: SubscriptionView;
   close: () => void;
-  done: (msg: string, publish?: string) => void;
+  done: (msg: string) => void;
 }) {
   const [name, setName] = useState(existing?.name ?? "");
   const [ruleSet, setRuleSet] = useState(existing?.rules ?? rules[0] ?? "default");
   const [picked, setPicked] = useState<Set<string>>(new Set(existing?.nodes?.names ?? []));
+  const [pickedTags, setPickedTags] = useState<Set<string>>(new Set(existing?.nodes?.tags ?? []));
   const [include, setInclude] = useState(existing?.nodes?.include ?? "");
   const [exclude, setExclude] = useState(existing?.nodes?.exclude ?? "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
 
-  const sel: SubSelection = { names: picked.size ? [...picked] : undefined, include: include || undefined, exclude: exclude || undefined };
-  const live = useMemo(() => preview(nodes, sel), [nodes, picked, include, exclude]);
+  const sel: SubSelection = {
+    names: picked.size ? [...picked] : undefined,
+    tags: pickedTags.size ? [...pickedTags] : undefined,
+    include: include || undefined,
+    exclude: exclude || undefined,
+  };
+  const live = useMemo(() => previewSelection(nodes, sel), [nodes, picked, pickedTags, include, exclude]);
   const toggle = (n: string) =>
     setPicked((p) => {
       const next = new Set(p);
@@ -45,16 +123,25 @@ function Editor({
       else next.add(n);
       return next;
     });
+  const toggleTag = (t: string) =>
+    setPickedTags((p) => {
+      const next = new Set(p);
+      if (next.has(t)) next.delete(t);
+      else next.add(t);
+      return next;
+    });
 
   const save = async () => {
     setBusy(true);
     setError(undefined);
     try {
-      const empty = !sel.names && !sel.include && !sel.exclude;
-      const r = existing
-        ? await subsApi.update(existing.name, ruleSet, empty ? undefined : sel, existing.version)
-        : await subsApi.create(name.trim().toLowerCase(), ruleSet, empty ? undefined : sel);
-      done(`${existing ? "Updated" : "Created"} ${existing?.name ?? name}${syncSuffix(r.publish)}`, r.publish);
+      const empty = !sel.names && !sel.tags && !sel.include && !sel.exclude;
+      if (existing) {
+        await subsApi.update(existing.name, ruleSet, empty ? undefined : sel, existing.version);
+      } else {
+        await subsApi.create(name.trim().toLowerCase(), ruleSet, empty ? undefined : sel);
+      }
+      done(`${existing ? "Updated" : "Created"} ${existing?.name ?? name} (live)`);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -73,7 +160,7 @@ function Editor({
           </label>
         )}
         <label>
-          Rule set
+          Routing profile
           <select value={ruleSet} onChange={(e) => setRuleSet((e.target as HTMLSelectElement).value)}>
             {rules.map((r) => (
               <option key={r} value={r}>
@@ -82,16 +169,28 @@ function Editor({
             ))}
           </select>
         </label>
+        {tags.length > 0 && (
+          <fieldset class="nodes">
+            <legend>Tags <span class="hint">(include any enabled node with these tags)</span></legend>
+            {tags.map((t) => (
+              <label key={t} class="check">
+                <input type="checkbox" checked={pickedTags.has(t)} onChange={() => toggleTag(t)} /> {t}
+              </label>
+            ))}
+          </fieldset>
+        )}
         <fieldset class="nodes">
-          <legend>Nodes <span class="hint">(none ticked and no pattern = all nodes)</span></legend>
+          <legend>Nodes <span class="hint">(none ticked and no tag/pattern = all enabled nodes)</span></legend>
           {nodes.length ? (
             nodes.map((n) => (
-              <label key={n} class="check">
-                <input type="checkbox" checked={picked.has(n)} onChange={() => toggle(n)} /> {n}
+              <label key={n.name} class="check">
+                <input type="checkbox" checked={picked.has(n.name)} onChange={() => toggle(n.name)} />{" "}
+                {n.name}
+                {!n.enabled && <span class="hint"> (disabled)</span>}
               </label>
             ))
           ) : (
-            <p class="hint">No nodes yet: add them on the Secrets page.</p>
+            <p class="hint">No nodes yet: add them on the Nodes page.</p>
           )}
         </fieldset>
         <label>
@@ -112,16 +211,16 @@ function Editor({
             {busy ? "Saving…" : existing ? "Save" : "Create"}
           </button>
         </div>
-        {!existing && <p class="hint">A token is generated for the new subscription; its links appear in the list.</p>}
+        {!existing && <p class="hint">A token is generated for the new subscription; its links work immediately.</p>}
       </form>
     </div>
   );
 }
 
 export function Subscriptions() {
-  const [data, setData] = useState<{ rules: string[]; nodes: string[]; subscriptions: SubscriptionView[] }>();
+  const [data, setData] = useState<{ rules: string[]; nodes: SubNodeRef[]; tags: string[]; subscriptions: SubscriptionView[] }>();
   const [editing, setEditing] = useState<SubscriptionView | "new">();
-  const [syncStatus, setSyncStatus] = useState<string>();
+  const [previewing, setPreviewing] = useState<string>();
   const [note, setNote] = useState<string>();
   const [error, setError] = useState<string>();
   const [checkRuns, setCheckRuns] = useState<Run[]>([]);
@@ -157,16 +256,15 @@ export function Subscriptions() {
     };
   }, [checkPoll]);
 
-  const changed = (msg: string, publish?: string) => {
+  const changed = (msg: string) => {
     setEditing(undefined);
     setNote(msg);
-    setSyncStatus(publish);
     load();
   };
   const copy = (text: string, what: string) => navigator.clipboard.writeText(text).then(() => setNote(`Copied ${what}`));
-  const act = (fn: () => Promise<{ publish?: string }>, msg: string) =>
+  const act = (fn: () => Promise<unknown>, msg: string) =>
     fn().then(
-      (r) => changed(`${msg}${syncSuffix(r.publish)}`, r.publish),
+      () => changed(`${msg} (live)`),
       (e) => setError((e as Error).message),
     );
   const runCheck = (name: string) =>
@@ -195,7 +293,6 @@ export function Subscriptions() {
 
   return (
     <div class="secrets">
-      <PublishStatus syncStatus={syncStatus} />
       {error && <div class="error" role="alert">{error}</div>}
       {note && (
         <div class="note" role="status">
@@ -204,12 +301,15 @@ export function Subscriptions() {
       )}
       <section>
         <h2>
-          Subscriptions <button class="small" onClick={() => setEditing("new")} disabled={!data}>+ New</button>
+          Subscriptions <button class="small primary" onClick={() => setEditing("new")} disabled={!data}>+ New</button>
         </h2>
+        <p class="hint">
+          Rendered live on every client refresh from D1. Use Preview to inspect the output immediately, or Check to validate with real sing-box &amp; mihomo.
+        </p>
         {!data ? (
           <p class="hint">Loading…</p>
         ) : !data.subscriptions.length ? (
-          <p class="hint">No subscriptions yet. Create one: pick a rule set and nodes, and it gets its own link.</p>
+          <p class="hint">No subscriptions yet. Create one: pick a routing profile and nodes, and it gets its own link.</p>
         ) : (
           <ul class="rows">
             {data.subscriptions.map((s) => {
@@ -233,16 +333,17 @@ export function Subscriptions() {
                       {s.error ??
                         `rules: ${s.rules} · ${s.matched.length} node(s): ${s.matched.join(", ") || "none"}${s.unknown.length ? ` · missing: ${s.unknown.join(", ")}` : ""}`}
                     </div>
-                    {s.links ? (
+                    {s.links && (
                       <div class="link-buttons">
                         <button class="small" onClick={() => copy(s.links!.mihomo, `${s.name} (mihomo/Clash)`)}>Copy Clash link</button>
                         <button class="small" onClick={() => copy(s.links!.singbox, `${s.name} (sing-box)`)}>Copy sing-box link</button>
                       </div>
-                    ) : (
-                      <div class="hint">No token: open Edit and Save to create one.</div>
                     )}
                   </div>
                   <div class="sub-actions">
+                    <button class="small" onClick={() => setPreviewing(s.name)} title="Inspect live rendered Mihomo / sing-box config">
+                      Preview
+                    </button>
                     <button class="small" disabled={chk?.busy} onClick={() => runCheck(s.name)} title="Verify with real sing-box and mihomo">
                       {chk?.busy ? "Checking…" : "Check"}
                     </button>
@@ -264,8 +365,16 @@ export function Subscriptions() {
         )}
       </section>
       {editing && data && (
-        <Editor rules={data.rules} nodes={data.nodes} existing={editing === "new" ? undefined : editing} close={() => setEditing(undefined)} done={changed} />
+        <Editor
+          rules={data.rules}
+          nodes={data.nodes}
+          tags={data.tags}
+          existing={editing === "new" ? undefined : editing}
+          close={() => setEditing(undefined)}
+          done={changed}
+        />
       )}
+      {previewing && <PreviewSheet name={previewing} close={() => setPreviewing(undefined)} />}
     </div>
   );
 }
