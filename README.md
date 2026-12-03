@@ -51,7 +51,7 @@ Workers Static Assets + `run_worker_first = true`), behind Cloudflare Access.
 | `defaults/` | Seed files (`rules/`, `rule-sets/`, `base/mihomo.yaml`, `base/singbox.json`) loaded into D1 on first deploy |
 | `src/` | Schema, AES-256-GCM crypto (`src/crypto.ts`), link/Clash parsers, rule-set converters, renderers, CLI |
 | `worker/` | Single Cloudflare Worker entrypoint: `/ui/*` (Portal), `/<token>/mihomo\|clash\|singbox`, `/<token>/lists/*`, `/gh/*` |
-| `portal/` | Portal API (`portal/worker/`) and Vue 3 + PrimeVue SPA (`portal/web/`) |
+| `portal/` | Portal API (`portal/worker/`) and React + shadcn/ui SPA (`portal/web/`) |
 | `scripts/migrate-warden-to-d1.ts` | One-time idempotent migration from Bitwarden `node-*` / `sub-token-*` + legacy D1 `subscriptions/*.yaml` into encrypted D1 tables |
 
 ## Commands
