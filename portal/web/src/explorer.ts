@@ -95,6 +95,7 @@ export function buildTree(files: { path: string }[], extraDirs: Iterable<string>
 }
 
 const STRICT_SEGMENT = /^[a-z0-9][a-z0-9-]{0,39}$/;
+const RESERVED_TEMPLATE_ROOTS = new Set(["rules", "rule-sets", "lists", "subscriptions", "config"]);
 
 /** Validate a user-entered folder name (optionally nested like `cn/apps`) for a given proxy section or generic space. */
 export function validateFolderName(raw: string, section?: "routing" | "ruleSets" | "templates"): string | undefined {
@@ -102,6 +103,9 @@ export function validateFolderName(raw: string, section?: "routing" | "ruleSets"
   if (!trimmed) return "Folder name cannot be empty.";
   const segments = trimmed.split("/");
   if (segments.length > 5) return "Folder nesting is too deep (max 5 levels).";
+  if (section === "templates" && RESERVED_TEMPLATE_ROOTS.has(segments[0]!)) {
+    return `"${segments[0]}" is a reserved folder name in TEMPLATES.`;
+  }
   for (const seg of segments) {
     if (!seg || seg === "." || seg === ".." || /[\\<>:"|?*\x00-\x1f]/.test(seg)) {
       return `Invalid folder name segment: "${seg}"`;
@@ -123,7 +127,9 @@ export function canMoveFileToDir(space: string, sourcePath: string, targetDir: s
   if (space !== "proxy") return true;
   if (sourcePath.startsWith("rules/")) return normalizedDir.startsWith("rules/");
   if (sourcePath.startsWith("rule-sets/")) return normalizedDir.startsWith("rule-sets/");
-  return !normalizedDir.startsWith("rules/") && !normalizedDir.startsWith("rule-sets/");
+  if (sourcePath.startsWith("lists/")) return normalizedDir.startsWith("lists/");
+  const targetRoot = normalizedDir.split("/")[0] ?? "";
+  return !RESERVED_TEMPLATE_ROOTS.has(targetRoot);
 }
 
 /** Lightweight label for rule-store files so the explorer shows local vs remote at a glance. */
@@ -163,7 +169,7 @@ export function buildProxyTreeNodes(files: Iterable<StoredFile>, extraDirs: Iter
     } else if (clean.startsWith("rule-sets/")) {
       const rel = clean.slice("rule-sets/".length);
       if (rel) ruleSetDirs.push(rel);
-    } else if (clean !== "rules" && clean !== "rule-sets") {
+    } else if (!RESERVED_TEMPLATE_ROOTS.has(clean.split("/")[0]!)) {
       templateDirs.push(clean);
     }
   }

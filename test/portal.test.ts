@@ -672,15 +672,23 @@ describe("portal explorer grouping", async () => {
     expect(validateFolderName("../evil", "templates")).toBeTruthy();
     expect(validateFolderName("a/b/c/d/e/f", "ruleSets")).toBeTruthy();
     expect(validateFolderName("Custom_Folder", "templates")).toBeUndefined();
+    for (const reserved of ["rules", "rule-sets", "lists", "subscriptions", "config"]) {
+      expect(validateFolderName(reserved, "templates")).toBeTruthy();
+      expect(validateFolderName(`${reserved}/sub`, "templates")).toBeTruthy();
+    }
 
     // Drag-and-drop move guards
     expect(canMoveFileToDir("proxy", "rule-sets/gfw.yaml", "rule-sets/cn/")).toBe(true);
     expect(canMoveFileToDir("proxy", "rule-sets/cn/gfw.yaml", "rule-sets/")).toBe(true);
     expect(canMoveFileToDir("proxy", "rule-sets/gfw.yaml", "rule-sets/")).toBe(false); // no-op
     expect(canMoveFileToDir("proxy", "rule-sets/gfw.yaml", "rules/work/")).toBe(false); // cross-section
+    expect(canMoveFileToDir("proxy", "lists/legacy.yaml", "")).toBe(false); // legacy list cannot drop to TEMPLATES
     expect(canMoveFileToDir("proxy", "rules/default.yaml", "rules/work/")).toBe(true);
     expect(canMoveFileToDir("proxy", "base/mihomo.yaml", "custom-tpl/")).toBe(true);
     expect(canMoveFileToDir("proxy", "base/mihomo.yaml", "rules/")).toBe(false);
+    expect(canMoveFileToDir("proxy", "base/mihomo.yaml", "subscriptions/")).toBe(false);
+    expect(canMoveFileToDir("proxy", "base/mihomo.yaml", "lists/")).toBe(false);
+    expect(canMoveFileToDir("proxy", "base/mihomo.yaml", "config/")).toBe(false);
   });
 
   it("supports nested subfolders in rule-sets/ paths and rejects traversal", async () => {

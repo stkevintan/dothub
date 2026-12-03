@@ -49,6 +49,7 @@ import {
 } from "./explorer.js";
 
 const VIRTUAL_FOLDERS_KEY = "portal.virtualFolders.v1";
+const NO_DIRS: string[] = [];
 
 function readVirtualFolders(): Record<string, string[]> {
   try {
@@ -143,13 +144,8 @@ export function App() {
     const ctx = creatingFolder;
     setCreatingFolder(undefined);
     if (!ctx) return;
-    const err = validateFolderName(rawName, ctx.proxySection);
-    if (err) {
-      setError(err);
-      toast.error(err);
-      return;
-    }
     const clean = rawName.trim().replace(/^\/+|\/+$/g, "");
+    if (!clean) return;
     const fullDir = `${ctx.parentDir}${clean}`;
     const rel =
       ctx.proxySection === "routing"
@@ -157,10 +153,10 @@ export function App() {
         : ctx.proxySection === "ruleSets"
           ? fullDir.replace(/^rule-sets\//, "")
           : fullDir;
-    if ((ctx.proxySection === "routing" || ctx.proxySection === "ruleSets") && rel.split("/").length > 5) {
-      const msg = "Folder nesting is too deep (max 5 levels).";
-      setError(msg);
-      toast.error(msg);
+    const err = validateFolderName(rel, ctx.proxySection);
+    if (err) {
+      setError(err);
+      toast.error(err);
       return;
     }
     updateSpaceVirtualFolders(section, (prev) => [...prev, fullDir]);
@@ -252,14 +248,24 @@ export function App() {
     });
   }
 
-  const spaceVirtualFolders = virtualFolders[section] ?? [];
+  const spaceVirtualFolders = virtualFolders[section] ?? NO_DIRS;
   const treeNodes = useMemo<ExplorerTreeNode[]>(() => {
     if (section === "proxy") return buildProxyTreeNodes(files, spaceVirtualFolders);
     return buildGenericTreeNodes(byPath, spaceVirtualFolders);
   }, [section, files, byPath, spaceVirtualFolders]);
 
   useEffect(() => {
-    setExpandedKeys((prev) => ({ ...collectExpandKeys(treeNodes), ...prev }));
+    setExpandedKeys((prev) => {
+      const defaults = collectExpandKeys(treeNodes);
+      let changed = false;
+      for (const k of Object.keys(defaults)) {
+        if (!(k in prev)) {
+          changed = true;
+          break;
+        }
+      }
+      return changed ? { ...defaults, ...prev } : prev;
+    });
   }, [treeNodes]);
 
   function pollChecks(delay = 0) {
