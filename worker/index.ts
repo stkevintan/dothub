@@ -54,13 +54,14 @@ async function list(token: string, file: string, method: string, env: Env): Prom
   if (!m || !LIST_NAME.test(m[1]!) || !(await validToken(env, token))) return notFound();
   const space = env.SUB_SPACE || "proxy";
   const stmt = env.DB.prepare("SELECT content FROM files WHERE space = ?1 AND path = ?2");
-  const row =
-    (await stmt.bind(space, `rule-sets/${m[1]}.yaml`).first<{ content: string }>()) ??
-    (await stmt.bind(space, `lists/${m[1]}.yaml`).first<{ content: string }>());
+  const yamlRow = await stmt.bind(space, `rule-sets/${m[1]}.yaml`).first<{ content: string }>();
+  const jsonRow = yamlRow ? null : await stmt.bind(space, `rule-sets/${m[1]}.json`).first<{ content: string }>();
+  const legacyRow = yamlRow || jsonRow ? null : await stmt.bind(space, `lists/${m[1]}.yaml`).first<{ content: string }>();
+  const row = yamlRow ?? jsonRow ?? legacyRow;
   if (!row) return notFound();
   let parsed;
   try {
-    parsed = parseRuleSetFile(m[1]!, row.content);
+    parsed = parseRuleSetFile(m[1]!, row.content, legacyRow ? "lists" : "rule-sets", jsonRow ? "json" : "yaml");
   } catch {
     return new Response("invalid list", { status: 500 });
   }

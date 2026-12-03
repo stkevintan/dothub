@@ -404,4 +404,52 @@ final: DIRECT
     const rendered = render({ nodesYaml: one, rulesYaml: inlineRules, ...base }, fakeLookup);
     expect(parse(rendered.mihomo)["rule-providers"].custom.format).toBe("yaml");
   });
+
+  it("supports rule-sets/<name>.json for local sing-box source rule sets and rejects duplicates", async () => {
+    const sbContent = JSON.stringify({
+      version: 3,
+      rules: [{ domain_suffix: ["example.com"], domain: ["api.example.com"] }],
+    });
+    const files = new Map([
+      ["rules/r.yaml", `groups:\n  - { name: Proxy, type: select, include: ".*" }\nrules:\n  - { rule_set: [sb], target: Proxy }\nfinal: DIRECT\n`],
+      ["base/mihomo.yaml", base.mihomoBaseYaml],
+      ["base/singbox.json", base.singboxBaseJson],
+      ["rule-sets/sb.json", sbContent],
+    ]);
+    expect(() => validateSpace("proxy", files, "rule-sets/sb.json")).not.toThrow();
+
+    // Non-JSON syntax inside a .json rule set is rejected.
+    const badJson = new Map(files);
+    badJson.set("rule-sets/sb.json", "type: local\ndomain_suffix: [example.com]\n");
+    expect(() => validateSpace("proxy", badJson, "rule-sets/sb.json")).toThrow(/invalid JSON/);
+
+    // Same name in both .yaml and .json is rejected.
+    const dup = new Map(files);
+    dup.set("rule-sets/sb.yaml", "type: local\ndomain_suffix: [example.com]\n");
+    expect(() => validateSpace("proxy", dup, "rule-sets/sb.yaml")).toThrow(/duplicate rule set "sb"/);
+
+    // Worker serves both .json and .list from rule-sets/sb.json.
+    const TOKEN = "t0ken-sb-json-0123456789";
+    const db = memoryD1();
+    await db
+      .prepare("INSERT INTO proxy_subscriptions (name, rules, nodes_json, token_hash, token_enc, version, updated_at, updated_by) VALUES ('test', 'r', NULL, ?1, ?2, 1, 't', 'seed')")
+      .bind(await tokenHash(TOKEN), await encryptText("test-key-at-least-16-chars", TOKEN))
+      .run();
+    await db.prepare("INSERT INTO files VALUES ('proxy', 'rule-sets/sb.json', ?1, 1, 't', 'seed')").bind(sbContent).run();
+    const env: Env = {
+      DB: db,
+      ENCRYPTION_KEY: "test-key-at-least-16-chars",
+      ASSETS: {} as Fetcher,
+      ACCESS_TEAM_DOMAIN: "",
+      ACCESS_AUD: "",
+      ALLOWED_EMAILS: "",
+      SPACES: "[]",
+    };
+    const jsonRes = await worker.fetch(new Request(`https://sub.test/${TOKEN}/lists/sb.json`), env);
+    expect(jsonRes.status).toBe(200);
+    expect(await jsonRes.json()).toEqual({ version: 3, rules: [{ domain: ["api.example.com"], domain_suffix: ["example.com"] }] });
+    const listRes = await worker.fetch(new Request(`https://sub.test/${TOKEN}/lists/sb.list`), env);
+    expect(listRes.status).toBe(200);
+    expect(await listRes.text()).toBe("DOMAIN,api.example.com\nDOMAIN-SUFFIX,example.com\n");
+  });
 });

@@ -4,6 +4,7 @@
  */
 import { parse } from "yaml";
 import { mergeSecrets, parsePasted, redact } from "../../src/clash.js";
+import { collectRuleSets } from "../../src/lists.js";
 import { render, type TaggedNode } from "../../src/render/index.js";
 import { nodeSchema, type Node as ProxyNode } from "../../src/schema.js";
 import { normalizeTags, ProxyStore, type NodeRecord } from "./proxy-store.js";
@@ -64,10 +65,9 @@ async function checkSubscriptionsImpact(
   const singboxBaseJson = files.get("base/singbox.json");
   if (!mihomoBaseYaml || !singboxBaseJson) return null;
 
-  const ruleSets: Record<string, string> = {};
+  const ruleSets = collectRuleSets(files);
   const lists: Record<string, string> = {};
   for (const [p, c] of files) {
-    if (p.startsWith("rule-sets/") && p.endsWith(".yaml")) ruleSets[p.slice(10, -5)] = c;
     if (p.startsWith("lists/") && p.endsWith(".yaml")) lists[p.slice(6, -5)] = c;
   }
 

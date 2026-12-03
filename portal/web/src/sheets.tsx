@@ -131,7 +131,7 @@ interface FilePreset {
 }
 
 const RULE_LOCAL_TEMPLATE = `# Local rule list: referenced by name in rules/*.yaml (e.g. rule_set: [my-list]).
-# Supports structured YAML below, or paste Clash (payload: / DOMAIN-SUFFIX,...) or sing-box JSON directly.
+# Supports structured YAML below, or paste Clash (payload: / DOMAIN-SUFFIX,...) directly.
 type: local
 domain_suffix:
   - example.com
@@ -140,6 +140,18 @@ domain_suffix:
 # domain_regex: ["^ads\\\\."]
 # ip_cidr: [203.0.113.0/24]
 # process_name: [curl]
+`;
+
+const RULE_LOCAL_JSON_TEMPLATE = `{
+  "version": 3,
+  "rules": [
+    {
+      "domain_suffix": [
+        "example.com"
+      ]
+    }
+  ]
+}
 `;
 
 const RULE_REMOTE_TEMPLATE = `# Remote rule set: provide mihomo, singbox, or both.
@@ -173,7 +185,7 @@ final: Proxy
 function presetsFor(space: string): FilePreset[] {
   if (space === "proxy") {
     return [
-      { id: "rule-local", label: "rule-local", title: "New local rule list", desc: "YAML list, or paste Clash / sing-box rules directly → rule-sets/<name>.yaml", dir: "rule-sets/", ext: ".yaml", placeholder: "my-work", template: RULE_LOCAL_TEMPLATE },
+      { id: "rule-local", label: "rule-local", title: "New local rule list", desc: "YAML / Clash rules (.yaml) or sing-box source (.json) → rule-sets/<name>.{yaml,json}", dir: "rule-sets/", ext: ".yaml", placeholder: "my-work", template: RULE_LOCAL_TEMPLATE },
       { id: "rule-remote", label: "rule-remote", title: "New remote rule set", desc: "Upstream Clash and/or sing-box URL (auto-converted when single-source) → rule-sets/<name>.yaml", dir: "rule-sets/", ext: ".yaml", placeholder: "proxy", template: RULE_REMOTE_TEMPLATE },
       { id: "routing", label: "routing", title: "New routing profile", desc: "Proxy groups, rules and final action → rules/<name>.yaml", dir: "rules/", ext: ".yaml", placeholder: "global", template: ROUTING_TEMPLATE },
       { id: "custom", label: "custom", title: "New template or config file", desc: "Base client template or custom file (e.g. base/custom.yaml)", placeholder: "base/custom.yaml", template: "" },
@@ -213,20 +225,36 @@ export function NewFileSheet({
   const [presetId, setPresetId] = useState<FilePresetId>(() => defaultPresetFor(space, initialDir, lockedPreset));
   const preset = presets.find((p) => p.id === presetId) ?? presets[0]!;
   const [name, setName] = useState(() => (preset.id === "custom" && initialDir ? initialDir : ""));
+  const [localExt, setLocalExt] = useState<".yaml" | ".json">(".yaml");
   const [copyFrom, setCopyFrom] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
 
   const routingFiles = [...existing.keys()].filter((p) => p.startsWith("rules/") && p.endsWith(".yaml")).sort();
 
+  const effectiveExt = preset.id === "rule-local" ? localExt : preset.ext;
   const fullPath = (() => {
     const raw = name.trim().replace(/^\/+/, "");
     if (!raw || raw.endsWith("/")) return "";
     if (!preset.dir) return raw;
-    const stripped = preset.ext && raw.endsWith(preset.ext) ? raw.slice(0, -preset.ext.length) : raw;
-    const base = stripped.startsWith(preset.dir) ? stripped.slice(preset.dir.length) : stripped;
-    return base ? `${preset.dir}${base}${preset.ext ?? ""}` : "";
+    const base0 = raw.startsWith(preset.dir) ? raw.slice(preset.dir.length) : raw;
+    const stripped =
+      preset.id === "rule-local"
+        ? base0.replace(/\.(yaml|json)$/, "")
+        : effectiveExt && base0.endsWith(effectiveExt)
+          ? base0.slice(0, -effectiveExt.length)
+          : base0;
+    return stripped ? `${preset.dir}${stripped}${effectiveExt ?? ""}` : "";
   })();
+
+  const onNameInput = (val: string) => {
+    setName(val);
+    if (preset.id === "rule-local") {
+      const trimmed = val.trim();
+      if (trimmed.endsWith(".json")) setLocalExt(".json");
+      else if (trimmed.endsWith(".yaml")) setLocalExt(".yaml");
+    }
+  };
 
   const pickPreset = (id: FilePresetId) => {
     setPresetId(id);
@@ -239,7 +267,16 @@ export function NewFileSheet({
     e.preventDefault();
     if (!fullPath) return setError("Enter a file name");
     if (existing.has(fullPath)) return setError(`${fullPath} already exists`);
-    const content = preset.id === "routing" && copyFrom && existing.has(copyFrom) ? existing.get(copyFrom)!.content : preset.template;
+    if (preset.dir === "rule-sets/") {
+      const alt = fullPath.endsWith(".json") ? fullPath.replace(/\.json$/, ".yaml") : fullPath.replace(/\.yaml$/, ".json");
+      if (existing.has(alt)) return setError(`Rule set already exists as ${alt}`);
+    }
+    const content =
+      preset.id === "routing" && copyFrom && existing.has(copyFrom)
+        ? existing.get(copyFrom)!.content
+        : preset.id === "rule-local" && localExt === ".json"
+          ? RULE_LOCAL_JSON_TEMPLATE
+          : preset.template;
     setBusy(true);
     setError(undefined);
     try {
@@ -280,9 +317,18 @@ export function NewFileSheet({
             autoFocus
             value={name}
             placeholder={preset.placeholder}
-            onInput={(e) => setName((e.target as HTMLInputElement).value)}
+            onInput={(e) => onNameInput((e.target as HTMLInputElement).value)}
           />
         </label>
+        {preset.id === "rule-local" && (
+          <label>
+            Format
+            <select value={localExt} onChange={(e) => setLocalExt((e.target as HTMLSelectElement).value as ".yaml" | ".json")}>
+              <option value=".yaml">YAML / Clash (.yaml)</option>
+              <option value=".json">sing-box source (.json)</option>
+            </select>
+          </label>
+        )}
         {preset.id === "routing" && routingFiles.length > 0 && (
           <label>
             Start from

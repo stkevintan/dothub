@@ -15,6 +15,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, sep } from "node:path";
 import { decryptJson, decryptText } from "../src/crypto.js";
+import { collectRuleSets } from "../src/lists.js";
 import { render, type TaggedNode } from "../src/render/index.js";
 import type { Node } from "../src/schema.js";
 import type { Selection } from "../src/subscriptions.js";
@@ -114,10 +115,9 @@ async function main() {
     if (!rulesYaml || !mihomoBaseYaml || !singboxBaseJson) {
       throw new Error(`missing base templates or rules/${sub.rules}.yaml in D1`);
     }
-    const ruleSets: Record<string, string> = {};
+    const ruleSets = collectRuleSets(files);
     const lists: Record<string, string> = {};
     for (const [p, content] of files) {
-      if (p.startsWith("rule-sets/") && p.endsWith(".yaml")) ruleSets[p.slice(10, -5)] = content;
       if (p.startsWith("lists/") && p.endsWith(".yaml")) lists[p.slice(6, -5)] = content;
     }
     const nodeRows = query<{ tags: string; config_enc: string }>(`SELECT tags, config_enc FROM proxy_nodes WHERE enabled = 1 ORDER BY name`);
