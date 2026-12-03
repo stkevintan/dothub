@@ -1,12 +1,18 @@
 import {
   CheckCircle2,
+  Code2,
+  Download,
+  ExternalLink,
+  Eye,
   FileCode2,
   FolderPlus,
   History,
   Link2,
+  Loader2,
   Moon,
   Pencil,
   Plus,
+  RefreshCw,
   RotateCcw,
   Save,
   Server,
@@ -17,7 +23,8 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast, Toaster } from "sonner";
-import { api, checkApi, type Run, type Space, type StoredFile } from "./api.js";
+import { api, checkApi, remotePreviewApi, type RemotePreviewResult, type Run, type Space, type StoredFile } from "./api.js";
+import { extractRemoteSources, formatBytes, pickDefaultRemoteTarget, type RemoteSource, type RemoteTarget } from "./remote-preview.js";
 import { schemaForPath } from "./schemas.js";
 import { CodeEditor } from "./components/CodeEditor.js";
 import { DotfilesView } from "./components/DotfilesView.js";
@@ -222,6 +229,13 @@ export function App() {
   const pollRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const mountedRef = useRef(true);
 
+  const [previewMode, setPreviewMode] = useState(false);
+  const [previewTarget, setPreviewTarget] = useState<RemoteTarget | undefined>(undefined);
+  const [remoteCache, setRemoteCache] = useState<
+    Record<string, { loading: boolean; data?: RemotePreviewResult; error?: string; epoch: number }>
+  >({});
+  const remoteReqSeqRef = useRef<Record<string, number>>({});
+
   useEffect(() => {
     document.documentElement.classList.toggle("dark", dark);
     localStorage.setItem("portal-theme", dark ? "dark" : "light");
@@ -236,6 +250,97 @@ export function App() {
     () => files.some((f) => drafts[f.path] !== undefined && drafts[f.path] !== f.content),
     [files, drafts],
   );
+
+  const remoteSources = useMemo(
+    () => (section === "proxy" && current ? extractRemoteSources(current.path, draft) : null),
+    [section, current, draft],
+  );
+  const isRemoteFile = remoteSources !== null;
+  const activeRemoteSource = useMemo<RemoteSource | undefined>(() => {
+    if (!remoteSources || remoteSources.length === 0) return undefined;
+    if (previewTarget) {
+      const exact = remoteSources.find((s) => s.target === previewTarget);
+      if (exact) return exact;
+    }
+    const def = pickDefaultRemoteTarget(remoteSources);
+    return remoteSources.find((s) => s.target === def) ?? remoteSources[0];
+  }, [remoteSources, previewTarget]);
+  const activeRemoteEntry = activeRemoteSource ? remoteCache[activeRemoteSource.url] : undefined;
+
+  useEffect(() => {
+    setPreviewMode(false);
+    setPreviewTarget(undefined);
+  }, [section, selected]);
+
+  useEffect(() => {
+    if (!isRemoteFile && previewMode) setPreviewMode(false);
+  }, [isRemoteFile, previewMode]);
+
+  async function loadRemoteSource(source: RemoteSource, force: boolean) {
+    if (source.unsupportedReason) return;
+    const seq = (remoteReqSeqRef.current[source.url] ?? 0) + 1;
+    remoteReqSeqRef.current[source.url] = seq;
+    setRemoteCache((prev) => ({
+      ...prev,
+      [source.url]: {
+        ...(prev[source.url] ?? { epoch: 0 }),
+        loading: true,
+        error: undefined,
+      },
+    }));
+    try {
+      const data = await remotePreviewApi.fetch(source.url, force);
+      if (!mountedRef.current || remoteReqSeqRef.current[source.url] !== seq) return;
+      setRemoteCache((prev) => ({
+        ...prev,
+        [source.url]: {
+          loading: false,
+          data,
+          error: undefined,
+          epoch: (prev[source.url]?.epoch ?? 0) + 1,
+        },
+      }));
+      if (force) toast.success(`Refreshed ${source.target} remote file`);
+    } catch (e) {
+      if (!mountedRef.current || remoteReqSeqRef.current[source.url] !== seq) return;
+      const msg = (e as Error).message;
+      setRemoteCache((prev) => ({
+        ...prev,
+        [source.url]: {
+          ...(prev[source.url] ?? { epoch: 0 }),
+          loading: false,
+          error: msg,
+        },
+      }));
+      toast.error(msg);
+    }
+  }
+
+  function handleLoadRemoteClick() {
+    if (!activeRemoteSource || activeRemoteSource.unsupportedReason) return;
+    const force = !!activeRemoteEntry?.data;
+    setPreviewMode(true);
+    void loadRemoteSource(activeRemoteSource, force);
+  }
+
+  function handleTogglePreview() {
+    if (previewMode) {
+      setPreviewMode(false);
+      return;
+    }
+    setPreviewMode(true);
+    if (activeRemoteSource && !activeRemoteSource.unsupportedReason && !activeRemoteEntry?.data && !activeRemoteEntry?.loading) {
+      void loadRemoteSource(activeRemoteSource, false);
+    }
+  }
+
+  function handleSelectRemoteTarget(src: RemoteSource) {
+    setPreviewTarget(src.target);
+    const entry = remoteCache[src.url];
+    if (!src.unsupportedReason && !entry?.data && !entry?.loading) {
+      void loadRemoteSource(src, false);
+    }
+  }
 
   function setCurrentDraft(value: string) {
     if (!current) return;
@@ -850,6 +955,43 @@ export function App() {
                           ))}
                       </div>
                       <div className="flex items-center gap-1.5">
+                        {isRemoteFile && (
+                          <>
+                            <Button
+                              variant="outline"
+                              size="xs"
+                              disabled={!activeRemoteSource || !!activeRemoteSource.unsupportedReason || !!activeRemoteEntry?.loading}
+                              title={
+                                !activeRemoteSource
+                                  ? "Add a mihomo or singbox URL first"
+                                  : activeRemoteSource.unsupportedReason
+                                    ? activeRemoteSource.unsupportedReason
+                                    : activeRemoteEntry?.data
+                                      ? "Force refresh remote file"
+                                      : "Load remote file"
+                              }
+                              onClick={handleLoadRemoteClick}
+                            >
+                              {activeRemoteEntry?.loading ? (
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                              ) : activeRemoteEntry?.data ? (
+                                <RefreshCw className="h-3 w-3" />
+                              ) : (
+                                <Download className="h-3 w-3" />
+                              )}
+                              {activeRemoteEntry?.loading ? "Loading…" : activeRemoteEntry?.data ? "Refresh" : "Load"}
+                            </Button>
+                            <Button
+                              variant={previewMode ? "secondary" : "outline"}
+                              size="xs"
+                              title={previewMode ? "Switch to edit mode" : "Preview downloaded remote file"}
+                              onClick={handleTogglePreview}
+                            >
+                              {previewMode ? <Code2 className="h-3 w-3" /> : <Eye className="h-3 w-3" />}
+                              {previewMode ? "Edit" : "Preview"}
+                            </Button>
+                          </>
+                        )}
                         {currentRuleName && (
                           <Button
                             variant="outline"
@@ -878,17 +1020,137 @@ export function App() {
                       </div>
                     </div>
 
-                    <div className="flex min-h-0 flex-1">
-                      <CodeEditor
-                        content={draft}
-                        path={current.path}
-                        docKey={`${section}:${current.path}:${docEpoch}`}
-                        onChange={setCurrentDraft}
-                        onSave={() => {
-                          if (dirty) setSaving(true);
-                        }}
-                      />
-                    </div>
+                    {previewMode && isRemoteFile ? (
+                      <div className="flex min-h-0 flex-1 flex-col">
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/10 px-4 py-1.5 text-xs">
+                          <div className="flex min-w-0 items-center gap-2">
+                            {remoteSources && remoteSources.length > 1 && (
+                              <div className="inline-flex items-center rounded-md border bg-background p-0.5">
+                                {remoteSources.map((src) => {
+                                  const active = activeRemoteSource?.target === src.target;
+                                  return (
+                                    <button
+                                      key={src.target}
+                                      type="button"
+                                      onClick={() => handleSelectRemoteTarget(src)}
+                                      className={cn(
+                                        "rounded px-2 py-0.5 font-mono text-[11px] transition-colors cursor-pointer",
+                                        active
+                                          ? "bg-secondary font-medium text-secondary-foreground"
+                                          : "text-muted-foreground hover:text-foreground",
+                                      )}
+                                    >
+                                      {src.target}
+                                      {src.unsupportedReason ? " (binary)" : ""}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            )}
+                            {activeRemoteSource &&
+                              (/^https?:\/\//i.test(activeRemoteSource.url) ? (
+                                <a
+                                  href={activeRemoteSource.url}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex min-w-0 items-center gap-1 truncate font-mono text-[11px] text-muted-foreground hover:text-foreground hover:underline"
+                                  title={activeRemoteSource.url}
+                                >
+                                  <span className="truncate">{activeRemoteSource.url}</span>
+                                  <ExternalLink className="h-3 w-3 shrink-0" />
+                                </a>
+                              ) : (
+                                <span
+                                  className="min-w-0 truncate font-mono text-[11px] text-muted-foreground"
+                                  title={activeRemoteSource.url}
+                                >
+                                  {activeRemoteSource.url}
+                                </span>
+                              ))}
+                          </div>
+                          {activeRemoteEntry?.data && (
+                            <div className="flex shrink-0 items-center gap-2 text-[11px] text-muted-foreground">
+                              <span>{formatBytes(activeRemoteEntry.data.bytes)}</span>
+                              <span>·</span>
+                              <span>
+                                {activeRemoteEntry.data.content
+                                  ? activeRemoteEntry.data.content.replace(/\r?\n$/, "").split("\n").length
+                                  : 0}{" "}
+                                lines
+                              </span>
+                              {activeRemoteEntry.data.truncated && (
+                                <Badge variant="warning">Truncated at 1 MB</Badge>
+                              )}
+                              <span>·</span>
+                              <span>{new Date(activeRemoteEntry.data.fetchedAt).toLocaleTimeString()}</span>
+                            </div>
+                          )}
+                        </div>
+
+                        {!activeRemoteSource ? (
+                          <div className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center text-xs text-muted-foreground">
+                            <p>No remote URL (`mihomo` or `singbox`) found in this file.</p>
+                            <Button variant="outline" size="xs" onClick={() => setPreviewMode(false)}>
+                              <Code2 className="h-3 w-3" />
+                              Back to Edit
+                            </Button>
+                          </div>
+                        ) : activeRemoteSource.unsupportedReason ? (
+                          <div className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center text-xs text-muted-foreground">
+                            <p className="font-medium text-foreground">{activeRemoteSource.unsupportedReason}</p>
+                            <p className="max-w-md break-all font-mono text-[11px]">{activeRemoteSource.url}</p>
+                            <Button variant="outline" size="xs" onClick={() => setPreviewMode(false)}>
+                              <Code2 className="h-3 w-3" />
+                              Back to Edit
+                            </Button>
+                          </div>
+                        ) : activeRemoteEntry?.loading && !activeRemoteEntry.data ? (
+                          <div className="flex flex-1 items-center justify-center gap-2 text-xs text-muted-foreground">
+                            <Loader2 className="h-4 w-4 animate-spin" />
+                            <span>Loading remote file…</span>
+                          </div>
+                        ) : activeRemoteEntry?.error && !activeRemoteEntry.data ? (
+                          <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center text-xs">
+                            <p className="max-w-lg text-destructive">{activeRemoteEntry.error}</p>
+                            <Button variant="outline" size="xs" onClick={() => void loadRemoteSource(activeRemoteSource, true)}>
+                              <RefreshCw className="h-3 w-3" />
+                              Retry
+                            </Button>
+                          </div>
+                        ) : activeRemoteEntry?.data ? (
+                          <div className="flex min-h-0 flex-1">
+                            <CodeEditor
+                              content={activeRemoteEntry.data.content}
+                              path={activeRemoteSource.url}
+                              docKey={`remote-preview:${activeRemoteSource.url}:${activeRemoteEntry.epoch}`}
+                              language={activeRemoteSource.language}
+                              readOnly
+                              disableSchema
+                            />
+                          </div>
+                        ) : (
+                          <div className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center text-xs text-muted-foreground">
+                            <p>Remote file has not been loaded yet.</p>
+                            <Button variant="outline" size="xs" onClick={() => void loadRemoteSource(activeRemoteSource, false)}>
+                              <Download className="h-3 w-3" />
+                              Load remote file
+                            </Button>
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="flex min-h-0 flex-1">
+                        <CodeEditor
+                          content={draft}
+                          path={current.path}
+                          docKey={`${section}:${current.path}:${docEpoch}`}
+                          onChange={setCurrentDraft}
+                          onSave={() => {
+                            if (dirty) setSaving(true);
+                          }}
+                        />
+                      </div>
+                    )}
                   </>
                 ) : (
                   <div className="flex flex-1 items-center justify-center text-xs text-muted-foreground">

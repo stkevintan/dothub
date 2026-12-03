@@ -153,6 +153,21 @@ export const subsApi = {
     get<{ name: string; format: string; content: string }>(`/subscriptions/${encodeURIComponent(name)}/preview`, { format }),
 };
 
+export interface RemotePreviewResult {
+  url: string;
+  status: number;
+  contentType: string;
+  content: string;
+  bytes: number;
+  truncated: boolean;
+  fetchedAt: string;
+}
+
+export const remotePreviewApi = {
+  fetch: (url: string, force = false) =>
+    send<RemotePreviewResult>("POST", "/remote-preview", { url, force }),
+};
+
 export interface DotfilesTokenView {
   name: string;
   system: string;
