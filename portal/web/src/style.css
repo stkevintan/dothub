@@ -433,3 +433,61 @@ label.check { flex-direction: row !important; align-items: center; gap: 6px !imp
   background: var(--side); font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   font-size: 12px; line-height: 1.5; max-height: 62dvh; overflow: auto; white-space: pre;
 }
+
+/* Dotfiles dedicated tab */
+.df-wrap { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.df-bar {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 8px 12px; border-bottom: 1px solid var(--line); background: var(--side);
+}
+.df-systems { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.df-pill {
+  padding: 4px 11px; border: 1px solid var(--line); border-radius: 999px; background: var(--bg);
+  color: var(--muted); font-size: 12.5px; cursor: pointer;
+}
+.df-pill:hover { color: var(--fg); border-color: var(--muted); }
+.df-pill.on { border-color: var(--accent); color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--bg)); font-weight: 600; }
+.df-pill.add { border-style: dashed; }
+.df-add-sys { display: inline-flex; align-items: center; gap: 4px; }
+.df-add-sys input { width: 110px; padding: 3px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); font-size: 12.5px; }
+.df-mode { display: flex; gap: 6px; }
+.df-body { flex: 1; min-height: 0; display: grid; grid-template-columns: 260px 1fr; }
+@media (max-width: 767px) { .df-body { grid-template-columns: 1fr; grid-template-rows: auto 1fr; } }
+.df-side { border-right: 1px solid var(--line); background: var(--side); overflow: auto; display: flex; flex-direction: column; }
+@media (max-width: 767px) { .df-side { border-right: 0; border-bottom: 1px solid var(--line); max-height: 36dvh; } }
+.df-side-hd {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  padding: 8px 10px; font-size: 11px; font-weight: 700; letter-spacing: 0.04em; color: var(--muted);
+  background: var(--sec-hd); border-bottom: 1px solid var(--line);
+}
+.df-inherited-hd { margin-top: 8px; border-top: 1px solid var(--line); }
+.df-inherited .file { opacity: 0.8; }
+.df-new-form { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border-bottom: 1px solid var(--line); background: var(--bg); }
+.df-new-form select, .df-new-form input {
+  padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); font-size: 12.5px;
+}
+.df-new-acts { display: flex; gap: 6px; }
+.df-editor { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.df-ed-bar {
+  display: flex; align-items: center; gap: 8px; padding: 6px 12px;
+  border-bottom: 1px solid var(--line); background: var(--bg);
+}
+.df-ed-pane { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.df-ed-pane > * { flex: 1; min-height: 0; }
+.df-empty { padding: 32px 24px; color: var(--muted); }
+.df-sync { padding: 16px; max-width: 860px; overflow: auto; display: flex; flex-direction: column; gap: 14px; }
+.df-tok-form { display: flex; flex-wrap: wrap; gap: 8px; }
+.df-tok-form input { flex: 1; min-width: 200px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--fg); }
+.df-tok-form select { padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--fg); }
+.df-tok-list { display: flex; flex-direction: column; gap: 10px; }
+.df-tok-card { border: 1px solid var(--line); border-radius: 10px; padding: 12px; background: var(--side); display: flex; flex-direction: column; gap: 8px; }
+.df-tok-hd { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.df-cmd-row { display: flex; align-items: center; gap: 8px; }
+.df-cmd-row code {
+  flex: 1; min-width: 0; padding: 7px 10px; border: 1px solid var(--line); border-radius: 6px;
+  background: var(--bg); font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 12px;
+  overflow-x: auto; white-space: nowrap;
+}
+.df-alt { font-size: 12px; color: var(--muted); }
+.df-alt summary { cursor: pointer; margin-bottom: 6px; }
+

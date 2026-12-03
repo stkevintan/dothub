@@ -14,6 +14,7 @@ Portal UI (/ui/*, Cloudflare Access)
   Single Worker (sub-worker)
    ├─ GET /<token>/mihomo | /clash | /singbox
    ├─ GET /<token>/lists/<name>.json | .list
+   ├─ GET /d/<token>/<system>/manifest.json | bundle.tar | install.sh | install.ps1
    └─ GET /gh/<owner>/<repo>/<ref>/<path>
 ```
 
@@ -38,7 +39,8 @@ Workers Static Assets + `run_worker_first = true`), behind Cloudflare Access.
   passwords/UUIDs.
 - **Proxy Rules**: VS Code-style file tree for `rules/`, `rule-sets/` (`rule-local` / `rule-remote`),
   and `base/` templates, with full version history.
-- **Dotfiles**: manage dotfiles in D1 and export via `machine/cfg` (chezmoi).
+- **Dotfiles**: dedicated per-system tab (`common/` + `macos/` / `linux/` / `windows/` / custom
+  systems), with encrypted per-machine sync tokens and one-line silent background sync installers.
 
 ## Files
 
@@ -82,11 +84,19 @@ bw list items | npx tsx scripts/migrate-warden-to-d1.ts          # dry run
 bw list items | npx tsx scripts/migrate-warden-to-d1.ts --apply  # idempotent INSERT OR IGNORE into D1
 ```
 
-## Dotfiles
+## Dotfiles (per-system silent sync)
 
-Edited in the portal (**Dotfiles** tab), stored in D1 with history and nightly backups (`backup.yml`).
+Edited in the portal (**Dotfiles** tab), stored in D1 with full history and nightly backups (`backup.yml`).
 
-1. Zero Trust → Access → Service credentials → **Service Tokens** → create one for the machine.
-2. On the portal's Access application add a policy: Action **Service Auth**, Include
-   **Service Token** = that token (machines can only download `/ui/api/export/dotfiles.tar`).
-3. On the machine: install chezmoi, copy `machine/cfg` into `PATH`, run `cfg init`, then `cfg diff` / `cfg sync`.
+- **Layered by system**: put shared files under `common/` (e.g. `.gitconfig`, `.tmux.conf`) and OS-specific
+  files or overrides under `macos/`, `linux/`, `windows/`, or any custom system name (e.g. `wsl`).
+  When a machine syncs `<system>`, `common/` and `<system>/` are merged (`<system>/` wins on conflict).
+- **One-line silent background sync**: open **Dotfiles → Sync Machines**, create a token for each machine
+  (scoped to its system), and run the generated one-line installer once:
+  - **macOS / Linux**: `curl -fsSL https://<domain>/d/<token>/<system>/install.sh | sh`
+    (installs `~/.local/bin/dotfiles-sync`, backs up any existing unmanaged files to `~/.dotfiles-backup/`,
+    and enables silent 5-minute polling via macOS `launchd` LaunchAgent or Linux `systemd --user` timer / `cron`).
+  - **Windows**: `irm https://<domain>/d/<token>/windows/install.ps1 | iex`
+    (installs `%LOCALAPPDATA%\dotfiles-sync\sync.ps1` and registers a hidden 5-minute Scheduled Task).
+- **Zero-bandwidth idle polling**: `manifest.json` and `bundle.tar` support `ETag` / `If-None-Match` (`304 Not Modified`),
+  so unchanged polls do no disk writes. Deleting a file in the portal automatically removes it from synced machines on the next poll.

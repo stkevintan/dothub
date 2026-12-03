@@ -1,6 +1,7 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useMemo, useState } from "preact/hooks";
 import { api, checkApi, type Run, type Space, type StoredFile } from "./api.js";
+import { Dotfiles } from "./dotfiles.js";
 import { Editor } from "./editor.js";
 import { buildTree, groupProxyFiles, ruleSetKind, type TreeNode } from "./explorer.js";
 import { Nodes } from "./nodes.js";
@@ -9,7 +10,7 @@ import { type FilePresetId, HistorySheet, NewFileSheet, RenameSheet, SaveSheet }
 
 const LAST = "cfg-portal:last";
 
-const VIEWS = ["subscriptions", "nodes", "files"] as const;
+const VIEWS = ["subscriptions", "nodes", "files", "dotfiles"] as const;
 type View = (typeof VIEWS)[number];
 
 function ActivityIcon({ kind }: { kind: string }) {
@@ -430,7 +431,8 @@ export function App() {
   const tree = useMemo(() => buildTree(files), [files]);
 
   const hasProxy = spaces.some((s) => s.name === "proxy");
-  const otherSpaces = spaces.filter((s) => s.name !== "proxy");
+  const hasDotfiles = spaces.some((s) => s.name === "dotfiles");
+  const otherSpaces = spaces.filter((s) => s.name !== "proxy" && s.name !== "dotfiles");
   const showSide = view === "files";
   const initials = me ? me[0]!.toUpperCase() : "?";
 
@@ -468,6 +470,17 @@ export function App() {
             <ActivityIcon kind="proxy" />
           </button>
         )}
+        {hasDotfiles && (
+          <button
+            type="button"
+            class={view === "dotfiles" ? "act-btn on" : "act-btn"}
+            title="Dotfiles"
+            aria-label="Dotfiles"
+            onClick={() => show("dotfiles")}
+          >
+            <ActivityIcon kind="dotfiles" />
+          </button>
+        )}
         {otherSpaces.map((s) => (
           <button
             key={s.name}
@@ -499,7 +512,7 @@ export function App() {
           </span>
         ) : (
           <span class="title">
-            {view === "nodes" ? "Proxy Nodes" : view === "subscriptions" ? "Subscriptions" : spaceTitle(space)}
+            {view === "nodes" ? "Proxy Nodes" : view === "subscriptions" ? "Subscriptions" : view === "dotfiles" ? "Dotfiles" : spaceTitle(space)}
           </span>
         )}
         <span class="bar-spacer" />
@@ -544,6 +557,11 @@ export function App() {
           {hasProxy && (
             <button type="button" class={view === "files" && space === "proxy" ? "mnav-btn on" : "mnav-btn"} onClick={() => selectSpace("proxy")}>
               Rules
+            </button>
+          )}
+          {hasDotfiles && (
+            <button type="button" class={view === "dotfiles" ? "mnav-btn on" : "mnav-btn"} onClick={() => show("dotfiles")}>
+              Dotfiles
             </button>
           )}
           {otherSpaces.map((s) => (
@@ -730,6 +748,8 @@ export function App() {
           <Nodes />
         ) : view === "subscriptions" ? (
           <Subscriptions />
+        ) : view === "dotfiles" ? (
+          <Dotfiles me={me} />
         ) : file ? (
           <Editor path={file.path} content={text} docKey={docKey} onChange={edit} />
         ) : (
@@ -742,9 +762,11 @@ export function App() {
           ? "D1 encrypted (AES-256-GCM) · live on save"
           : view === "subscriptions"
             ? "rendered live from D1 on every client refresh"
-          : file
-            ? `${space} · v${file.version} · ${new Date(file.updated_at).toLocaleString()} · ${file.updated_by}${dirty ? " · unsaved" : ""}`
-            : (space ?? "")}
+            : view === "dotfiles"
+              ? "per-system layered dotfiles (common + system) · silent background sync"
+              : file
+                ? `${space} · v${file.version} · ${new Date(file.updated_at).toLocaleString()} · ${file.updated_by}${dirty ? " · unsaved" : ""}`
+                : (space ?? "")}
       </footer>
 
       {sheet === "save" && file && space && (
