@@ -52,9 +52,10 @@ function collectExpandKeys(nodes: ExplorerTreeNode[]): Record<string, boolean> {
 
 export interface DotfilesViewProps {
   onStatus?: (msg: string) => void;
+  onDirtyChange?: (dirty: boolean) => void;
 }
 
-export function DotfilesView({ onStatus }: DotfilesViewProps) {
+export function DotfilesView({ onStatus, onDirtyChange }: DotfilesViewProps) {
   const [files, setFiles] = useState<StoredFile[]>([]);
   const [systems, setSystems] = useState<string[]>([...DEFAULT_SYSTEMS]);
   const [tokens, setTokens] = useState<DotfilesTokenView[]>([]);
@@ -88,6 +89,20 @@ export function DotfilesView({ onStatus }: DotfilesViewProps) {
   const current = selected ? byPath.get(selected) : undefined;
   const draft = current ? (drafts[current.path] ?? current.content) : "";
   const dirty = !!current && drafts[current.path] !== undefined && drafts[current.path] !== current.content;
+  const anyDirty = useMemo(
+    () => files.some((f) => drafts[f.path] !== undefined && drafts[f.path] !== f.content),
+    [files, drafts],
+  );
+
+  useEffect(() => {
+    onDirtyChange?.(anyDirty);
+  }, [anyDirty, onDirtyChange]);
+
+  useEffect(() => {
+    return () => {
+      onDirtyChange?.(false);
+    };
+  }, [onDirtyChange]);
 
   function setCurrentDraft(value: string) {
     if (!current) return;
@@ -408,8 +423,12 @@ export function DotfilesView({ onStatus }: DotfilesViewProps) {
                     />
                   );
                 }
+                const isFileDirty = drafts[path] !== undefined && drafts[path] !== node.data.file.content;
                 return (
                   <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                    {isFileDirty && (
+                      <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500" title="Unsaved changes" />
+                    )}
                     <span className="min-w-0 flex-1 truncate font-mono text-xs" title={path}>
                       {node.label}
                     </span>

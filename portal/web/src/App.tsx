@@ -70,6 +70,7 @@ export function App() {
   const [files, setFiles] = useState<StoredFile[]>([]);
   const [selected, setSelected] = useState<string>();
   const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [dotfilesDirty, setDotfilesDirty] = useState(false);
   const [docEpoch, setDocEpoch] = useState(0);
   const [error, setError] = useState<string>();
   const [expandedKeys, setExpandedKeys] = useState<Record<string, boolean>>({
@@ -216,7 +217,9 @@ export function App() {
 
   function switchSection(next: Section) {
     if (next === section) return;
-    if (anyDirty && !confirm("Discard unsaved changes?")) return;
+    const hasUnsaved = section === "dotfiles" ? dotfilesDirty : isFileSpace && anyDirty;
+    if (hasUnsaved && !confirm("Discard unsaved changes?")) return;
+    if (section === "dotfiles") setDotfilesDirty(false);
     setRenamingPath(undefined);
     setError(undefined);
     setSection(next);
@@ -369,7 +372,7 @@ export function App() {
           ) : section === "subs" ? (
             <SubscriptionsView />
           ) : section === "dotfiles" ? (
-            <DotfilesView />
+            <DotfilesView onDirtyChange={setDotfilesDirty} />
           ) : (
             <div className="flex min-h-0 min-w-0 flex-1">
               <aside className="flex min-h-0 w-72 shrink-0 flex-col overflow-hidden border-r bg-sidebar text-sidebar-foreground">
@@ -469,8 +472,12 @@ export function App() {
                       );
                     }
 
+                    const isFileDirty = drafts[path] !== undefined && drafts[path] !== node.data.file.content;
                     return (
                       <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                        {isFileDirty && (
+                          <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500" title="Unsaved changes" />
+                        )}
                         <span className="min-w-0 flex-1 truncate font-mono text-xs" title={path}>
                           {node.label}
                         </span>
