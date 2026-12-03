@@ -1,15 +1,17 @@
-import { defaultHighlightStyle, syntaxHighlighting } from "@codemirror/language";
-import { unifiedMergeView } from "@codemirror/merge";
-import { Compartment, EditorState, type Extension } from "@codemirror/state";
-import { oneDark } from "@codemirror/theme-one-dark";
-import { EditorView, lineNumbers } from "@codemirror/view";
 import { useEffect, useRef } from "react";
-import { languageFor } from "../languages.js";
+import { languageIdFor, modelUriFor } from "../languages.js";
+import { ensureMonaco } from "../monaco.js";
 
 export interface DiffViewerProps {
   path: string;
   original: string;
   modified: string;
+}
+
+let diffSeq = 0;
+
+function currentTheme(): "vs-dark" | "vs" {
+  return document.documentElement.classList.contains("dark") ? "vs-dark" : "vs";
 }
 
 export function DiffViewer({ path, original, modified }: DiffViewerProps) {
@@ -18,41 +20,39 @@ export function DiffViewer({ path, original, modified }: DiffViewerProps) {
   useEffect(() => {
     const host = hostRef.current;
     if (!host) return;
-    let stale = false;
-    let view: EditorView | undefined;
-    const isDark = () => document.documentElement.classList.contains("dark");
-    const theme = new Compartment();
+    const monaco = ensureMonaco();
+    const seq = ++diffSeq;
+    const lang = languageIdFor(path);
+
+    const origModel = monaco.editor.createModel(original, lang, monaco.Uri.parse(modelUriFor(path, `diff-orig-${seq}`)));
+    const modModel = monaco.editor.createModel(modified, lang, monaco.Uri.parse(modelUriFor(path, `diff-mod-${seq}`)));
+
+    const diffEditor = monaco.editor.createDiffEditor(host, {
+      theme: currentTheme(),
+      readOnly: true,
+      renderSideBySide: false,
+      automaticLayout: true,
+      minimap: { enabled: false },
+      fontSize: 12.5,
+      wordWrap: "on",
+      scrollBeyondLastLine: false,
+      enableSplitViewResizing: false,
+    });
+    diffEditor.setModel({ original: origModel, modified: modModel });
+
     const obs = new MutationObserver(() => {
-      view?.dispatch({ effects: theme.reconfigure(isDark() ? oneDark : []) });
+      monaco.editor.setTheme(currentTheme());
     });
     obs.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
 
-    languageFor(path).then((language: Extension) => {
-      if (stale || !hostRef.current) return;
-      view = new EditorView({
-        parent: hostRef.current,
-        state: EditorState.create({
-          doc: modified,
-          extensions: [
-            lineNumbers(),
-            EditorView.lineWrapping,
-            EditorState.readOnly.of(true),
-            EditorView.editable.of(false),
-            syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
-            language,
-            theme.of(isDark() ? oneDark : []),
-            unifiedMergeView({ original, mergeControls: false, highlightChanges: true }),
-          ],
-        }),
-      });
-    });
-
     return () => {
-      stale = true;
       obs.disconnect();
-      view?.destroy();
+      diffEditor.setModel(null);
+      diffEditor.dispose();
+      origModel.dispose();
+      modModel.dispose();
     };
   }, [path, original, modified]);
 
-  return <div ref={hostRef} className="cm-diff-host max-h-[54vh] overflow-auto rounded-md border" />;
+  return <div ref={hostRef} className="h-[54vh] w-full overflow-hidden rounded-md border" />;
 }

@@ -871,3 +871,70 @@ describe("node-form payload builder", () => {
     expect(vless.grpcService).toBe("svc");
   });
 });
+
+describe("portal Monaco language & schema mapping", () => {
+  it("normalizes chezmoi dot_ prefixes and .tmpl suffixes for language and schema matching", async () => {
+    const { normalizeSchemaPath, languageIdFor, modelUriFor } = await import("../portal/web/src/languages.js");
+
+    expect(normalizeSchemaPath("common/dot_claude/settings.json.tmpl")).toBe("common/.claude/settings.json");
+    expect(normalizeSchemaPath("macos/dot_config/zed/settings.json")).toBe("macos/.config/zed/settings.json");
+    expect(normalizeSchemaPath("common/dot_zshrc")).toBe("common/.zshrc");
+    expect(normalizeSchemaPath("/rules/default.yaml")).toBe("rules/default.yaml");
+
+    expect(languageIdFor("rules/default.yaml")).toBe("yaml");
+    expect(languageIdFor("base/singbox.json")).toBe("json");
+    expect(languageIdFor("common/dot_claude/settings.json.tmpl")).toBe("json");
+    expect(languageIdFor("common/dot_config/starship.toml.tmpl")).toBe("toml");
+    expect(languageIdFor("common/dot_zshrc")).toBe("shell");
+    expect(languageIdFor("common/dot_config/nvim/init.lua")).toBe("lua");
+    expect(languageIdFor("windows/Microsoft.PowerShell_profile.ps1")).toBe("powershell");
+    expect(languageIdFor("notes.unknown")).toBe("plaintext");
+
+    expect(modelUriFor("common/dot_claude/settings.json.tmpl", "edit-1")).toBe(
+      "inmemory://portal/edit-1/common/.claude/settings.json",
+    );
+  });
+
+  it("matches proxy and dotfile paths to the intended built-in schemas without overlap", async () => {
+    const { JSON_SCHEMAS, YAML_SCHEMAS, schemaForPath } = await import("../portal/web/src/schemas.js");
+
+    // Proxy YAML & JSON
+    expect(schemaForPath("rules/default.yaml")?.uri).toBe("https://sub-worker.local/schemas/rules-profile.json");
+    expect(schemaForPath("rules/work/cn.yaml")?.uri).toBe("https://sub-worker.local/schemas/rules-profile.json");
+    expect(schemaForPath("rule-sets/gfw.yaml")?.uri).toBe("https://sub-worker.local/schemas/rule-set-yaml.json");
+    expect(schemaForPath("rule-sets/mihomo.yaml")?.uri).toBe("https://sub-worker.local/schemas/rule-set-yaml.json");
+    expect(schemaForPath("rule-sets/singbox.json")?.uri).toBe("https://sub-worker.local/schemas/rule-set-json.json");
+    expect(schemaForPath("lists/my-direct.yaml")?.uri).toBe("https://sub-worker.local/schemas/legacy-list.json");
+    expect(schemaForPath("nodes.yaml")?.uri).toBe("https://sub-worker.local/schemas/nodes.json");
+    expect(schemaForPath("base/mihomo.yaml")?.uri).toBe("https://sub-worker.local/schemas/mihomo-config.json");
+    expect(schemaForPath("base/singbox.json")?.uri).toBe("https://sub-worker.local/schemas/singbox-config.json");
+
+    // Dotfiles JSON & YAML (including chezmoi paths)
+    expect(schemaForPath("common/dot_claude/settings.json.tmpl")?.uri).toBe(
+      "https://sub-worker.local/schemas/claude-settings.json",
+    );
+    expect(schemaForPath("macos/dot_config/Code/User/settings.json")?.uri).toBe(
+      "https://sub-worker.local/schemas/vscode-settings.json",
+    );
+    expect(schemaForPath("common/dot_config/zed/settings.json")?.uri).toBe(
+      "https://sub-worker.local/schemas/zed-settings.json",
+    );
+    expect(schemaForPath("common/tsconfig.json")?.uri).toBe("https://sub-worker.local/schemas/tsconfig.json");
+    expect(schemaForPath("common/package.json")?.uri).toBe("https://sub-worker.local/schemas/package.json");
+    expect(schemaForPath("common/dot_prettierrc.yaml")?.uri).toBe("https://sub-worker.local/schemas/prettier-yaml.json");
+    expect(schemaForPath("common/docker-compose.yml")?.uri).toBe("https://sub-worker.local/schemas/docker-compose.json");
+    expect(schemaForPath("common/.github/workflows/ci.yml")?.uri).toBe(
+      "https://sub-worker.local/schemas/github-workflow.json",
+    );
+    expect(schemaForPath("common/dot_zshrc")).toBeUndefined();
+
+    // Every registered schema has a unique URI and at least one fileMatch pattern.
+    const all = [...YAML_SCHEMAS, ...JSON_SCHEMAS];
+    const uris = new Set(all.map((s) => s.uri));
+    expect(uris.size).toBe(all.length);
+    for (const entry of all) {
+      expect(entry.fileMatch.length).toBeGreaterThan(0);
+      expect(typeof entry.schema).toBe("object");
+    }
+  });
+});
