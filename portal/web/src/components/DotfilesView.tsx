@@ -408,7 +408,29 @@ export function DotfilesView({ onStatus, onDirtyChange }: DotfilesViewProps) {
                   return <span className="truncate">{node.label}</span>;
                 }
                 if (node.data.kind === "folder") {
-                  return <span className="truncate text-xs">{node.label}</span>;
+                  const dir = node.data.dir;
+                  const canAdd = node.key.startsWith(`${layer}:`);
+                  return (
+                    <div className="flex min-w-0 flex-1 items-center justify-between gap-1">
+                      <span className="truncate text-xs">{node.label}</span>
+                      {canAdd && (
+                        <Button
+                          variant="ghost"
+                          size="icon-xs"
+                          className="h-5 w-5 opacity-0 transition-opacity group-hover:opacity-100"
+                          title={`New file in ${layer}/${dir}`}
+                          aria-label={`New file in ${layer}/${dir}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setNewPath(dir);
+                            setNewFileOpen(true);
+                          }}
+                        >
+                          <Plus className="h-3 w-3" />
+                        </Button>
+                      )}
+                    </div>
+                  );
                 }
                 const path = node.data.file.path;
                 const prefix = node.data.prefix;

@@ -10,7 +10,7 @@
 import { parse } from "yaml";
 import { z } from "zod";
 
-export const LIST_NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
+export const LIST_NAME = /^[a-z0-9][a-z0-9-]{0,63}(\/[a-z0-9][a-z0-9-]{0,63}){0,5}$/;
 
 const DOMAIN = /^(?=.{1,253}$)([a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?\.)*[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?$/i;
 const KEYWORD = /^[a-z0-9_.-]{1,253}$/i;
@@ -426,8 +426,12 @@ function parseLocalObject(file: string, obj: Record<string, unknown>): RuleList 
 export type RuleSetSource = string | { content: string; ext: "yaml" | "json" };
 
 export function parseRuleSetPath(path: string): { name: string; ext: "yaml" | "json" } | null {
-  const m = path.match(/^rule-sets\/([^/]+)\.(yaml|json)$/);
-  return m ? { name: m[1]!, ext: m[2] as "yaml" | "json" } : null;
+  const m = path.match(/^rule-sets\/(.+)\.(yaml|json)$/);
+  if (!m) return null;
+  const name = m[1]!;
+  if (name.startsWith("/") || name.endsWith("/") || name.includes("//")) return null;
+  if (name.split("/").some((s) => s === "." || s === "..")) return null;
+  return { name, ext: m[2] as "yaml" | "json" };
 }
 
 /** Collect `rule-sets/<name>.(yaml|json)` from a path→content iterable, rejecting duplicate names. */
@@ -448,7 +452,7 @@ export function collectRuleSets(files: Iterable<[string, string]>): Record<strin
 /** Parse and check a rule-store file (`rule-sets/<name>.yaml`, `rule-sets/<name>.json`, or legacy `lists/<name>.yaml`). */
 export function parseRuleSetFile(name: string, content: string, dir = "rule-sets", ext: "yaml" | "json" = "yaml"): StoredRuleSet {
   const file = `${dir}/${name}.${ext}`;
-  if (!LIST_NAME.test(name)) throw new Error(`${file}: list names are lowercase letters, digits and "-"`);
+  if (!LIST_NAME.test(name)) throw new Error(`${file}: list names are lowercase letters, digits, "-" and optional "/" folders`);
   if (!content.trim()) {
     throw formatIssues(file, [{ code: "custom", path: [], message: "a list needs at least one entry (domain, domain_suffix, domain_keyword, domain_regex, ip_cidr or process_name)" }]);
   }

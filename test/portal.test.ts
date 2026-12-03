@@ -584,18 +584,44 @@ describe("portal explorer grouping", async () => {
     expect(ruleSetKind("rules/default.yaml", "")).toBeUndefined();
   });
 
-  it("builds PrimeVue TreeNode hierarchies for proxy, generic, and relative trees", () => {
+  it("builds nested folder hierarchies under every proxy section, generic, and relative trees", () => {
     const proxyNodes = buildProxyTreeNodes([
       file("rules/default.yaml"),
+      file("rules/work/office.yaml"),
       file("rule-sets/sb.json", '{"version":3,"rules":[{"domain_suffix":["a.com"]}]}'),
       file("rule-sets/gfw.yaml", "type: remote\nbehavior: domain\n"),
+      file("rule-sets/cn/direct.yaml", "type: local\ndomain_suffix:\n  - cn\n"),
+      file("base/mihomo.yaml", "port: 7890\n"),
       file("base/singbox.json", "{}"),
     ]);
     expect(proxyNodes.map((n) => n.key)).toEqual(["sec:routing", "sec:ruleSets", "sec:templates"]);
-    expect(proxyNodes[0]!.children!.map((c) => c.key)).toEqual(["rules/default.yaml"]);
-    expect(proxyNodes[1]!.children!.map((c) => [c.key, c.label, (c.data as { tag?: string }).tag])).toEqual([
+
+    // ROUTING: folders first (work/office.yaml), then root files (default.yaml)
+    expect(proxyNodes[0]!.children!.map((c) => c.label)).toEqual(["work", "default.yaml"]);
+    expect(proxyNodes[0]!.children![0]!.data).toEqual({ kind: "folder", dir: "rules/work/" });
+    expect(proxyNodes[0]!.children![0]!.children!.map((c) => [c.key, c.label])).toEqual([
+      ["rules/work/office.yaml", "office.yaml"],
+    ]);
+
+    // RULE SETS: folders first (cn/direct.yaml), then root files
+    expect(proxyNodes[1]!.children!.map((c) => c.label)).toEqual(["cn", "gfw.yaml", "sb.json"]);
+    expect(proxyNodes[1]!.children![0]!.data).toEqual({ kind: "folder", dir: "rule-sets/cn/" });
+    expect(
+      proxyNodes[1]!.children![0]!.children!.map((c) => [c.key, c.label, (c.data as { tag?: string }).tag]),
+    ).toEqual([["rule-sets/cn/direct.yaml", "direct.yaml", "local"]]);
+    expect(
+      proxyNodes[1]!.children!.slice(1).map((c) => [c.key, c.label, (c.data as { tag?: string }).tag]),
+    ).toEqual([
       ["rule-sets/gfw.yaml", "gfw.yaml", "remote"],
       ["rule-sets/sb.json", "sb.json", "local"],
+    ]);
+
+    // TEMPLATES: base/ becomes a folder containing mihomo.yaml and singbox.json
+    expect(proxyNodes[2]!.children!.map((c) => c.label)).toEqual(["base"]);
+    expect(proxyNodes[2]!.children![0]!.data).toEqual({ kind: "folder", dir: "base/" });
+    expect(proxyNodes[2]!.children![0]!.children!.map((c) => [c.key, c.label])).toEqual([
+      ["base/mihomo.yaml", "mihomo.yaml"],
+      ["base/singbox.json", "singbox.json"],
     ]);
 
     const genericNodes = buildGenericTreeNodes(new Map([
@@ -611,6 +637,66 @@ describe("portal explorer grouping", async () => {
     ], "inherited:");
     expect(relNodes.map((n) => n.label)).toEqual([".config", ".zshrc"]);
     expect(relNodes[0]!.children![0]!.key).toBe("common/.config/starship.toml");
+  });
+
+  it("supports nested subfolders in rule-sets/ paths and rejects traversal", async () => {
+    const { parseRuleSetPath, collectRuleSets, parseRuleSetFile } = await import("../src/lists.js");
+    const { subscriptionSchema } = await import("../src/subscriptions.js");
+    const { rulesFileSchema } = await import("../src/schema.js");
+
+    expect(parseRuleSetPath("rule-sets/cn/direct.yaml")).toEqual({ name: "cn/direct", ext: "yaml" });
+    expect(parseRuleSetPath("rule-sets/cn/sub/apps.json")).toEqual({ name: "cn/sub/apps", ext: "json" });
+    expect(parseRuleSetPath("rule-sets/../evil.yaml")).toBeNull();
+    expect(parseRuleSetPath("rule-sets/cn//direct.yaml")).toBeNull();
+    const collected = collectRuleSets([["rule-sets/cn/direct.yaml", "type: local\ndomain_suffix:\n  - example.cn\n"]]);
+    expect(Object.keys(collected)).toEqual(["cn/direct"]);
+    const parsed = parseRuleSetFile("cn/direct", collected["cn/direct"]!.content);
+    expect(parsed.kind).toBe("local");
+
+    // Subscriptions accept nested routing profiles and reject traversal
+    expect(subscriptionSchema.safeParse({ rules: "work/office" }).success).toBe(true);
+    expect(subscriptionSchema.safeParse({ rules: "../evil" }).success).toBe(false);
+    expect(subscriptionSchema.safeParse({ rules: "work//office" }).success).toBe(false);
+
+    // Inline list rule_sets accept nested rule-sets/<folder>/<name>
+    expect(
+      rulesFileSchema.safeParse({
+        final: "DIRECT",
+        groups: [{ name: "Proxy", type: "select", members: ["DIRECT"] }],
+        rule_sets: { cn: { list: "cn/direct" } },
+        rules: [{ rule_set: ["cn"], target: "DIRECT" }],
+      }).success,
+    ).toBe(true);
+  });
+
+  it("renders nested rules/<folder>/<name> referencing nested rule-sets/<folder>/<name> via CLI", async () => {
+    const { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const { execFileSync } = await import("node:child_process");
+
+    const tmp = mkdtempSync(join(tmpdir(), "sub-worker-nested-"));
+    try {
+      mkdirSync(join(tmp, "rules/work"), { recursive: true });
+      mkdirSync(join(tmp, "rule-sets/cn"), { recursive: true });
+      mkdirSync(join(tmp, "base"), { recursive: true });
+      writeFileSync(join(tmp, "base/mihomo.yaml"), "port: 7890\n");
+      writeFileSync(join(tmp, "base/singbox.json"), '{"outbounds":[]}\n');
+      writeFileSync(join(tmp, "rule-sets/cn/direct.yaml"), "type: local\ndomain_suffix:\n  - example.cn\n");
+      writeFileSync(
+        join(tmp, "rules/work/office.yaml"),
+        "final: DIRECT\ngroups:\n  - name: Proxy\n    type: select\n    members: [DIRECT]\nrules:\n  - { rule_set: [cn/direct], target: DIRECT }\n",
+      );
+      const outDir = join(tmp, "out");
+      execFileSync(process.execPath, ["--import", "tsx", "src/cli.ts", "check", "--rules", "work/office", "--out", outDir], {
+        env: { ...process.env, CONFIG_ROOT: tmp },
+        stdio: "pipe",
+      });
+      expect(readFileSync(join(outDir, "work/office/mihomo.yaml"), "utf8")).toContain("RULE-SET,cn/direct,DIRECT");
+      expect(readFileSync(join(outDir, "work/office/singbox.json"), "utf8")).toContain('"cn/direct"');
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });
 

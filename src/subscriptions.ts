@@ -6,7 +6,7 @@ import { parse } from "yaml";
 import { z } from "zod";
 
 export const SUB_NAME = /^[a-z0-9][a-z0-9-]{0,39}$/;
-export const RULES_NAME = /^[a-z0-9][a-z0-9-]{0,39}$/;
+export const RULES_NAME = /^[a-z0-9][a-z0-9-]{0,39}(\/[a-z0-9][a-z0-9-]{0,39}){0,5}$/;
 
 export const subscriptionSchema = z
   .object({

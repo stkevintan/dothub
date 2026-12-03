@@ -15,20 +15,26 @@ import { fakeLookup } from "./secrets.js";
 
 const root = process.env.CONFIG_ROOT || join(process.cwd(), "defaults");
 const read = (p: string) => readFileSync(join(root, p), "utf8");
+
+function walkFiles(baseDir: string, prefix = ""): string[] {
+  if (!existsSync(baseDir)) return [];
+  const out: string[] = [];
+  for (const entry of readdirSync(baseDir, { withFileTypes: true })) {
+    const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+    if (entry.isDirectory()) out.push(...walkFiles(join(baseDir, entry.name), rel));
+    else if (entry.isFile()) out.push(rel);
+  }
+  return out.sort();
+}
+
 const names = (dir: string) =>
-  existsSync(join(root, dir))
-    ? readdirSync(join(root, dir))
-        .filter((f) => f.endsWith(".yaml"))
-        .map((f) => f.slice(0, -5))
-        .sort()
-    : [];
+  walkFiles(join(root, dir))
+    .filter((f) => f.endsWith(".yaml"))
+    .map((f) => f.slice(0, -5));
 
 function readRuleSets() {
-  const dir = join(root, "rule-sets");
-  if (!existsSync(dir)) return {};
-  const entries: [string, string][] = readdirSync(dir)
+  const entries: [string, string][] = walkFiles(join(root, "rule-sets"))
     .filter((f) => f.endsWith(".yaml") || f.endsWith(".json"))
-    .sort()
     .map((f) => [`rule-sets/${f}`, read(`rule-sets/${f}`)]);
   return collectRuleSets(entries);
 }

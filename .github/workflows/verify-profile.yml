@@ -49,9 +49,16 @@ jobs:
         env:
           ENCRYPTION_KEY: ${{ secrets.ENCRYPTION_KEY }}
         run: |
-          if ! [[ "$PROFILE_NAME" =~ ^[A-Za-z0-9._-]+$ ]]; then
-            echo "::error::invalid profile name: $PROFILE_NAME"
-            exit 1
+          if [ "$PROFILE_KIND" = "rules" ]; then
+            if ! [[ "$PROFILE_NAME" =~ ^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}(/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}){0,5}$ ]]; then
+              echo "::error::invalid profile name: $PROFILE_NAME"
+              exit 1
+            fi
+          else
+            if ! [[ "$PROFILE_NAME" =~ ^[A-Za-z0-9._-]{1,64}$ ]]; then
+              echo "::error::invalid profile name: $PROFILE_NAME"
+              exit 1
+            fi
           fi
           umask 077
           mkdir -p out

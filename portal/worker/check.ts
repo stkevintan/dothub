@@ -6,7 +6,8 @@ import type { GitHub } from "./github.js";
 import type { ProxyStore } from "./proxy-store.js";
 import type { FileStore } from "./store.js";
 
-const NAME = /^[A-Za-z0-9._-]{1,64}$/;
+const SUB_NAME = /^[A-Za-z0-9._-]{1,64}$/;
+const RULES_NAME = /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}(\/[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}){0,5}$/;
 
 const json = (data: unknown, status = 200) =>
   new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
@@ -35,7 +36,8 @@ export async function checkApi(
     const body = (await req.json().catch(() => null)) as { kind?: unknown; name?: unknown } | null;
     const kind = body?.kind === "subscription" || body?.kind === "rules" ? body.kind : undefined;
     const name = typeof body?.name === "string" ? body.name.trim() : "";
-    if (!kind || !NAME.test(name)) return json({ error: "kind (subscription|rules) and valid name are required" }, 400);
+    const validName = kind === "subscription" ? SUB_NAME.test(name) : kind === "rules" ? RULES_NAME.test(name) : false;
+    if (!kind || !validName) return json({ error: "kind (subscription|rules) and valid name are required" }, 400);
     if (kind === "subscription") {
       if (!(await proxy.getSub(name))) return json({ error: `no such subscription: ${name}` }, 404);
     } else {

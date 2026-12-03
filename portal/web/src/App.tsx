@@ -83,6 +83,13 @@ export function App() {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [newFileOpen, setNewFileOpen] = useState(false);
   const [newFilePreset, setNewFilePreset] = useState<FilePresetId | undefined>(undefined);
+  const [newFileDir, setNewFileDir] = useState("");
+
+  function openNewFile(preset?: FilePresetId, dir = "") {
+    setNewFilePreset(preset);
+    setNewFileDir(dir);
+    setNewFileOpen(true);
+  }
 
   const [renamingPath, setRenamingPath] = useState<string>();
   const [renameBusy, setRenameBusy] = useState(false);
@@ -385,10 +392,7 @@ export function App() {
                     size="icon-xs"
                     title="New file"
                     aria-label="New file"
-                    onClick={() => {
-                      setNewFilePreset(section === "proxy" ? undefined : "custom");
-                      setNewFileOpen(true);
-                    }}
+                    onClick={() => openNewFile(section === "proxy" ? undefined : "custom", "")}
                   >
                     <Plus className="h-3.5 w-3.5" />
                   </Button>
@@ -415,8 +419,7 @@ export function App() {
                               className="h-5 px-1 text-[10px]"
                               onClick={(e) => {
                                 e.stopPropagation();
-                                setNewFilePreset("routing");
-                                setNewFileOpen(true);
+                                openNewFile("routing", "rules/");
                               }}
                             >
                               + Route
@@ -429,10 +432,7 @@ export function App() {
                                 size="xs"
                                 className="h-5 px-1 text-[10px]"
                                 title="New local rule set"
-                                onClick={() => {
-                                  setNewFilePreset("rule-local");
-                                  setNewFileOpen(true);
-                                }}
+                                onClick={() => openNewFile("rule-local", "rule-sets/")}
                               >
                                 +L
                               </Button>
@@ -441,21 +441,59 @@ export function App() {
                                 size="xs"
                                 className="h-5 px-1 text-[10px]"
                                 title="New remote rule set"
-                                onClick={() => {
-                                  setNewFilePreset("rule-remote");
-                                  setNewFileOpen(true);
-                                }}
+                                onClick={() => openNewFile("rule-remote", "rule-sets/")}
                               >
                                 +R
                               </Button>
                             </div>
+                          )}
+                          {section === "proxy" && node.data.section === "templates" && (
+                            <Button
+                              variant="ghost"
+                              size="icon-xs"
+                              className="h-5 w-5"
+                              title="New template or folder"
+                              aria-label="New template or folder"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openNewFile("custom", "");
+                              }}
+                            >
+                              <Plus className="h-3 w-3" />
+                            </Button>
                           )}
                         </div>
                       );
                     }
 
                     if (node.data.kind === "folder") {
-                      return <span className="truncate text-xs">{node.label}</span>;
+                      const dir = node.data.dir;
+                      const preset: FilePresetId | undefined =
+                        section !== "proxy"
+                          ? "custom"
+                          : dir.startsWith("rules/")
+                            ? "routing"
+                            : dir.startsWith("rule-sets/")
+                              ? undefined
+                              : "custom";
+                      return (
+                        <div className="flex min-w-0 flex-1 items-center justify-between gap-1">
+                          <span className="truncate text-xs">{node.label}</span>
+                          <Button
+                            variant="ghost"
+                            size="icon-xs"
+                            className="h-5 w-5 opacity-0 transition-opacity group-hover:opacity-100"
+                            title={`New file in ${dir}`}
+                            aria-label={`New file in ${dir}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openNewFile(preset, dir);
+                            }}
+                          >
+                            <Plus className="h-3 w-3" />
+                          </Button>
+                        </div>
+                      );
                     }
 
                     const path = node.data.file.path;
@@ -623,6 +661,7 @@ export function App() {
         {newFileOpen && (
           <NewFileDialog
             space={section}
+            initialDir={newFileDir}
             lockedPreset={newFilePreset}
             existing={byPath}
             onClose={() => setNewFileOpen(false)}

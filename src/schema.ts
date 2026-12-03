@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { LIST_NAME } from "./lists.js";
 
 /** Built-in targets every client understands. */
 export const BUILTINS = ["DIRECT", "REJECT"] as const;
@@ -154,8 +155,10 @@ const urlRuleSetSchema = z
   })
   .strict();
 
-/** One of your own lists (lists/<name>.yaml, design section 16), served by the subscription Worker. */
-const listRuleSetSchema = z.object({ list: z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/, "list names are lowercase letters, digits and -") }).strict();
+/** One of your own lists (rule-sets/<name>.yaml or lists/<name>.yaml, design section 16), served by the subscription Worker. */
+const listRuleSetSchema = z
+  .object({ list: z.string().regex(LIST_NAME, 'list names are lowercase letters, digits, "-" and optional "/" folders') })
+  .strict();
 
 export const ruleSetSchema = z.union([urlRuleSetSchema, listRuleSetSchema]);
 
