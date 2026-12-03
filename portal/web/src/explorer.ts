@@ -61,7 +61,13 @@ export function buildTree(files: { path: string }[]): TreeNode[] {
 /** Lightweight label for rule-store files so the explorer shows local vs remote at a glance. */
 export function ruleSetKind(path: string, content: string): "local" | "remote" | undefined {
   if (path.startsWith("lists/") && path.endsWith(".yaml")) return "local";
-  if (!path.startsWith("rule-sets/") || !path.endsWith(".yaml")) return undefined;
+  if (!path.startsWith("rule-sets/")) return undefined;
+  if (path.endsWith(".json")) {
+    if (/"type"\s*:\s*"remote"/.test(content)) return "remote";
+    if (/"type"\s*:\s*"local"/.test(content) || /"rules"\s*:/.test(content)) return "local";
+    return /"(mihomo|singbox)"\s*:/.test(content) ? "remote" : "local";
+  }
+  if (!path.endsWith(".yaml")) return undefined;
   if (/^\s*type:\s*remote\b/m.test(content)) return "remote";
   if (/^\s*type:\s*local\b/m.test(content)) return "local";
   if (/^\s*payload:/m.test(content)) return "local";

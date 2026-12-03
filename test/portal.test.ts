@@ -532,6 +532,7 @@ describe("portal explorer grouping", async () => {
     expect(ruleSetKind("rule-sets/d.yaml", "domain_suffix:\n  - a.com\n")).toBe("local");
     expect(ruleSetKind("rule-sets/e.yaml", "behavior: domain\npayload:\n  - '+.a.com'\n")).toBe("local");
     expect(ruleSetKind("rule-sets/f.yaml", '{"version":3,"rules":[{"domain":["a.com"]}]}')).toBe("local");
+    expect(ruleSetKind("rule-sets/sb.json", '{"version":3,"rules":[{"domain_suffix":["a.com"]}]}')).toBe("local");
     expect(ruleSetKind("rules/default.yaml", "")).toBeUndefined();
   });
 });

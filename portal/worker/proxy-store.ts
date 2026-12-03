@@ -3,6 +3,7 @@
  * Credentials (`config_enc`, `token_enc`) are encrypted at rest with AES-256-GCM (`ENCRYPTION_KEY`).
  */
 import { decryptJson, decryptText, encryptJson, encryptText, randomToken, sha256Hex } from "../../src/crypto.js";
+import { collectRuleSets } from "../../src/lists.js";
 import { render, type Rendered, type TaggedNode } from "../../src/render/index.js";
 import type { Node } from "../../src/schema.js";
 import type { Selection } from "../../src/subscriptions.js";
@@ -333,7 +334,7 @@ export async function renderSubscriptionLive(
   if (rulesYaml === undefined) {
     throw new Error(`rule set "${sub.rules}" does not exist`);
   }
-  const ruleSets = Object.fromEntries(inDir(files, "rule-sets/").map((n) => [n, files.get(`rule-sets/${n}.yaml`)!]));
+  const ruleSets = collectRuleSets(files);
   const lists = Object.fromEntries(inDir(files, "lists/").map((n) => [n, files.get(`lists/${n}.yaml`)!]));
   const nodes = await proxy.decryptEnabledNodes(secret);
   const base = baseUrl.replace(/\/+$/, "");

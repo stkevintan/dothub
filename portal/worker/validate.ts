@@ -4,7 +4,7 @@
 import { parse } from "yaml";
 import { NoNodesError, render } from "../../src/render/index.js";
 import { fakeLookup } from "../../src/secrets.js";
-import { parseRuleSetFile } from "../../src/lists.js";
+import { collectRuleSets, parseRuleSetFile, parseRuleSetPath } from "../../src/lists.js";
 
 export type Validator = "proxy" | "syntax";
 
@@ -49,16 +49,16 @@ export function validateSpace(
     return c;
   };
   if (changed.startsWith("rule-sets/")) {
-    const m = changed.match(/^rule-sets\/(.+)\.yaml$/);
-    if (!m) throw new Error(`${changed}: rule sets are files rule-sets/<name>.yaml`);
-    if (content !== undefined) parseRuleSetFile(m[1]!, content, "rule-sets");
+    const m = parseRuleSetPath(changed);
+    if (!m) throw new Error(`${changed}: rule sets are files rule-sets/<name>.yaml or rule-sets/<name>.json`);
+    if (content !== undefined) parseRuleSetFile(m.name, content, "rule-sets", m.ext);
   }
   if (changed.startsWith("lists/")) {
     const m = changed.match(/^lists\/(.+)\.yaml$/);
     if (!m) throw new Error(`${changed}: lists are files lists/<name>.yaml`);
     if (content !== undefined) parseRuleSetFile(m[1]!, content, "lists");
   }
-  const ruleSets = Object.fromEntries(inDir(files, "rule-sets/").map((n) => [n, files.get(`rule-sets/${n}.yaml`)!]));
+  const ruleSets = collectRuleSets(files);
   const lists = Object.fromEntries(inDir(files, "lists/").map((n) => [n, files.get(`lists/${n}.yaml`)!]));
   const rules = inDir(files, "rules/");
   if (!rules.length) throw new Error("at least one rule set (rules/<name>.yaml) is required");

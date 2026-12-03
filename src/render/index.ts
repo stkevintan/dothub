@@ -6,7 +6,7 @@ import { selectNodes, type Selection } from "../subscriptions.js";
 import { renderMihomo } from "./mihomo.js";
 import { renderSingbox } from "./singbox.js";
 import { mirrored } from "../mirror.js";
-import { inferMihomoFormat, isDomainOnly, parseList, parseRuleSetFile, type RuleList } from "../lists.js";
+import { inferMihomoFormat, isDomainOnly, parseList, parseRuleSetFile, type RuleList, type RuleSetSource } from "../lists.js";
 
 export type TaggedNode = Node & { tags?: string[] };
 
@@ -17,8 +17,8 @@ export interface Sources {
   rulesYaml: string;
   mihomoBaseYaml: string;
   singboxBaseJson: string;
-  /** Shared rule sets: name → content of rule-sets/<name>.yaml (local or remote). */
-  ruleSets?: Record<string, string>;
+  /** Shared rule sets: name → content (or { content, ext }) of rule-sets/<name>.{yaml,json}. */
+  ruleSets?: Record<string, RuleSetSource>;
   /** Legacy own lists: name → content of lists/<name>.yaml. */
   lists?: Record<string, string>;
 }
@@ -97,8 +97,9 @@ function load(src: Sources, listBase: string): Config {
   for (const [name, content] of Object.entries(src.lists ?? {})) {
     ruleSets[name] = localRuleSet(name, parseList(name, content, "lists"));
   }
-  for (const [name, content] of Object.entries(src.ruleSets ?? {})) {
-    const parsed = parseRuleSetFile(name, content, "rule-sets");
+  for (const [name, entry] of Object.entries(src.ruleSets ?? {})) {
+    const { content, ext } = typeof entry === "string" ? { content: entry, ext: "yaml" as const } : entry;
+    const parsed = parseRuleSetFile(name, content, "rule-sets", ext);
     if (parsed.kind === "local") {
       ruleSets[name] = localRuleSet(name, parsed);
     } else {
@@ -122,10 +123,11 @@ function load(src: Sources, listBase: string): Config {
       ruleSets[name] = { ...rs, mihomoFormat: rs.format };
       continue;
     }
-    const storeContent = src.ruleSets?.[rs.list];
+    const storeEntry = src.ruleSets?.[rs.list];
     const legacyContent = src.lists?.[rs.list];
-    if (storeContent !== undefined) {
-      const parsed = parseRuleSetFile(rs.list, storeContent, "rule-sets");
+    if (storeEntry !== undefined) {
+      const { content, ext } = typeof storeEntry === "string" ? { content: storeEntry, ext: "yaml" as const } : storeEntry;
+      const parsed = parseRuleSetFile(rs.list, content, "rule-sets", ext);
       if (parsed.kind !== "local") {
         errors.push(`rule_sets.${name}: "${rs.list}" is a remote rule set, not a local list`);
         continue;

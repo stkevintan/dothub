@@ -9,6 +9,7 @@
  */
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { collectRuleSets } from "./lists.js";
 import { render, type Sources } from "./render/index.js";
 import { fakeLookup } from "./secrets.js";
 
@@ -22,13 +23,23 @@ const names = (dir: string) =>
         .sort()
     : [];
 
+function readRuleSets() {
+  const dir = join(root, "rule-sets");
+  if (!existsSync(dir)) return {};
+  const entries: [string, string][] = readdirSync(dir)
+    .filter((f) => f.endsWith(".yaml") || f.endsWith(".json"))
+    .sort()
+    .map((f) => [`rule-sets/${f}`, read(`rule-sets/${f}`)]);
+  return collectRuleSets(entries);
+}
+
 function sources(rules: string): Sources {
   return {
     nodesYaml: existsSync(join(root, "config/nodes.yaml")) ? read("config/nodes.yaml") : "",
     rulesYaml: read(`rules/${rules}.yaml`),
     mihomoBaseYaml: read("base/mihomo.yaml"),
     singboxBaseJson: read("base/singbox.json"),
-    ruleSets: Object.fromEntries(names("rule-sets").map((n) => [n, read(`rule-sets/${n}.yaml`)])),
+    ruleSets: readRuleSets(),
     lists: Object.fromEntries(names("lists").map((n) => [n, read(`lists/${n}.yaml`)])),
   };
 }

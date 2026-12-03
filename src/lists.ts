@@ -423,32 +423,62 @@ function parseLocalObject(file: string, obj: Record<string, unknown>): RuleList 
   return r.data;
 }
 
-/** Parse and check a rule-store file (`rule-sets/<name>.yaml`, or legacy `lists/<name>.yaml`). */
-export function parseRuleSetFile(name: string, yaml: string, dir = "rule-sets"): StoredRuleSet {
-  const file = `${dir}/${name}.yaml`;
+export type RuleSetSource = string | { content: string; ext: "yaml" | "json" };
+
+export function parseRuleSetPath(path: string): { name: string; ext: "yaml" | "json" } | null {
+  const m = path.match(/^rule-sets\/([^/]+)\.(yaml|json)$/);
+  return m ? { name: m[1]!, ext: m[2] as "yaml" | "json" } : null;
+}
+
+/** Collect `rule-sets/<name>.(yaml|json)` from a path→content iterable, rejecting duplicate names. */
+export function collectRuleSets(files: Iterable<[string, string]>): Record<string, { content: string; ext: "yaml" | "json" }> {
+  const out: Record<string, { content: string; ext: "yaml" | "json" }> = {};
+  const seen = new Map<string, string>();
+  for (const [p, content] of files) {
+    const m = parseRuleSetPath(p);
+    if (!m) continue;
+    const prev = seen.get(m.name);
+    if (prev) throw new Error(`duplicate rule set "${m.name}" (${prev} and ${p}); keep only one`);
+    seen.set(m.name, p);
+    out[m.name] = { content, ext: m.ext };
+  }
+  return out;
+}
+
+/** Parse and check a rule-store file (`rule-sets/<name>.yaml`, `rule-sets/<name>.json`, or legacy `lists/<name>.yaml`). */
+export function parseRuleSetFile(name: string, content: string, dir = "rule-sets", ext: "yaml" | "json" = "yaml"): StoredRuleSet {
+  const file = `${dir}/${name}.${ext}`;
   if (!LIST_NAME.test(name)) throw new Error(`${file}: list names are lowercase letters, digits and "-"`);
-  if (!yaml.trim()) {
+  if (!content.trim()) {
     throw formatIssues(file, [{ code: "custom", path: [], message: "a list needs at least one entry (domain, domain_suffix, domain_keyword, domain_regex, ip_cidr or process_name)" }]);
   }
   let data: unknown;
   let yamlErr: Error | undefined;
-  try {
-    data = parse(yaml);
-  } catch (e) {
-    yamlErr = e as Error;
-  }
-  // Plain-text Clash rules pasted directly (e.g. `DOMAIN-SUFFIX,example.com\n+.foo.org`).
-  if (yamlErr || typeof data === "string") {
+  if (ext === "json") {
     try {
-      const parsed = parseClashRuleSet(yaml, undefined, { strict: true, context: file });
-      return { kind: "local", ...parsed };
-    } catch {
-      if (yamlErr) throw new Error(`${file}: ${yamlErr.message.split("\n")[0]}`);
-      throw new Error(`${file}: expected a YAML mapping, Clash payload/lines, or sing-box rule-set JSON`);
+      data = JSON.parse(content);
+    } catch (e) {
+      throw new Error(`${file}: invalid JSON: ${(e as Error).message}`);
+    }
+  } else {
+    try {
+      data = parse(content);
+    } catch (e) {
+      yamlErr = e as Error;
+    }
+    // Plain-text Clash rules pasted directly (e.g. `DOMAIN-SUFFIX,example.com\n+.foo.org`).
+    if (yamlErr || typeof data === "string") {
+      try {
+        const parsed = parseClashRuleSet(content, undefined, { strict: true, context: file });
+        return { kind: "local", ...parsed };
+      } catch {
+        if (yamlErr) throw new Error(`${file}: ${yamlErr.message.split("\n")[0]}`);
+        throw new Error(`${file}: expected a YAML mapping, Clash payload/lines, or sing-box rule-set JSON`);
+      }
     }
   }
   if (!data || typeof data !== "object" || Array.isArray(data)) {
-    throw new Error(`${file}: expected a YAML mapping, Clash payload/lines, or sing-box rule-set JSON`);
+    throw new Error(`${file}: expected a ${ext === "json" ? "JSON object" : "YAML mapping, Clash payload/lines, or sing-box rule-set JSON"}`);
   }
   const obj = data as Record<string, unknown>;
   if (obj.type !== undefined && obj.type !== "local" && obj.type !== "remote") {
