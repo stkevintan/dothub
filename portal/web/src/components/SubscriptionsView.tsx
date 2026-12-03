@@ -222,7 +222,7 @@ export function SubscriptionsView() {
   }
 
   return (
-    <div className="flex-1 overflow-auto p-5">
+    <div className="flex-1 overflow-auto p-3 sm:p-5">
       <div className="mx-auto flex w-full max-w-5xl flex-col gap-4">
         {error && (
           <div className="flex items-center justify-between rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
@@ -252,9 +252,9 @@ export function SubscriptionsView() {
             return (
               <div
                 key={s.name}
-                className={`flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-card px-4 py-3 ${s.error ? "border-destructive" : ""}`}
+                className={`flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-card px-3 py-2.5 sm:px-4 sm:py-3 ${s.error ? "border-destructive" : ""}`}
               >
-                <div className="min-w-[240px] flex-1">
+                <div className="min-w-0 flex-1">
                   <div className="mb-1 flex flex-wrap items-center gap-1.5">
                     <strong className="text-sm">{s.name}</strong>
                     <Badge variant="info">rules/{s.rules}.yaml</Badge>

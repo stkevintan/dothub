@@ -20,6 +20,24 @@ function currentTheme(): "vs-dark" | "vs" {
   return document.documentElement.classList.contains("dark") ? "vs-dark" : "vs";
 }
 
+function compactOptions(compact: boolean): Monaco.editor.IEditorOptions {
+  return compact
+    ? {
+        fontSize: 12.5,
+        lineNumbersMinChars: 3,
+        lineDecorationsWidth: 4,
+        glyphMargin: false,
+        folding: false,
+      }
+    : {
+        fontSize: 13,
+        lineNumbersMinChars: 5,
+        lineDecorationsWidth: 10,
+        glyphMargin: true,
+        folding: true,
+      };
+}
+
 export function CodeEditor({ path, content, docKey, onChange, onSave, readOnly = false, language, disableSchema = false }: CodeEditorProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<Monaco.editor.IStandaloneCodeEditor | null>(null);
@@ -37,6 +55,7 @@ export function CodeEditor({ path, content, docKey, onChange, onSave, readOnly =
     const host = hostRef.current;
     if (!host) return;
     const monaco = ensureMonaco();
+    const mq = window.matchMedia?.("(max-width: 767px)");
 
     const editor = monaco.editor.create(host, {
       model: null,
@@ -45,7 +64,6 @@ export function CodeEditor({ path, content, docKey, onChange, onSave, readOnly =
       automaticLayout: true,
       minimap: { enabled: false },
       wordWrap: "on",
-      fontSize: 13,
       tabSize: 2,
       insertSpaces: true,
       scrollBeyondLastLine: false,
@@ -54,6 +72,7 @@ export function CodeEditor({ path, content, docKey, onChange, onSave, readOnly =
       quickSuggestions: { other: true, comments: false, strings: true },
       suggestOnTriggerCharacters: true,
       padding: { top: 8, bottom: 8 },
+      ...compactOptions(mq?.matches ?? false),
     });
     editorRef.current = editor;
 
@@ -61,12 +80,18 @@ export function CodeEditor({ path, content, docKey, onChange, onSave, readOnly =
       if (!readOnlyRef.current) onSaveRef.current?.();
     });
 
+    const onMediaChange = (e: MediaQueryListEvent) => {
+      editor.updateOptions(compactOptions(e.matches));
+    };
+    mq?.addEventListener("change", onMediaChange);
+
     const obs = new MutationObserver(() => {
       monaco.editor.setTheme(currentTheme());
     });
     obs.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
 
     return () => {
+      mq?.removeEventListener("change", onMediaChange);
       obs.disconnect();
       editor.setModel(null);
       editor.dispose();

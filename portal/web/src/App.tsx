@@ -9,6 +9,7 @@ import {
   Link2,
   Loader2,
   Moon,
+  PanelLeft,
   Pencil,
   Plus,
   RefreshCw,
@@ -19,6 +20,7 @@ import {
   Sun,
   Terminal,
   Trash2,
+  X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast, Toaster } from "sonner";
@@ -120,6 +122,7 @@ export function App() {
 
   const [saving, setSaving] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [explorerOpen, setExplorerOpen] = useState(false);
   const [newFileOpen, setNewFileOpen] = useState(false);
   const [newFilePreset, setNewFilePreset] = useState<FilePresetId | undefined>(undefined);
   const [newFileDir, setNewFileDir] = useState("");
@@ -472,6 +475,7 @@ export function App() {
     const hasUnsaved = section === "dotfiles" ? dotfilesDirty : isFileSpace && anyDirty;
     if (hasUnsaved && !confirm("Discard unsaved changes?")) return;
     if (section === "dotfiles") setDotfilesDirty(false);
+    setExplorerOpen(false);
     setRenamingPath(undefined);
     setRenamingFolder(undefined);
     setCreatingFolder(undefined);
@@ -480,6 +484,7 @@ export function App() {
   }
 
   function openFile(path: string) {
+    setExplorerOpen(false);
     if (path === selected) return;
     const f = byPath.get(path);
     if (!f) return;
@@ -642,25 +647,37 @@ export function App() {
 
   const extraSpaces = spaces.filter((s) => s.name !== "proxy" && s.name !== "dotfiles");
 
-  const navItems: { id: Section; label: string; icon: typeof Shield }[] = [
-    { id: "proxy", label: "Proxy Rules", icon: Shield },
-    { id: "nodes", label: "Proxy Nodes", icon: Server },
-    { id: "subs", label: "Subscriptions", icon: Link2 },
-    { id: "dotfiles", label: "Dotfiles", icon: Terminal },
-    ...extraSpaces.map((s) => ({ id: s.name, label: s.name, icon: FileCode2 })),
+  const navItems: { id: Section; label: string; shortLabel: string; icon: typeof Shield }[] = [
+    { id: "proxy", label: "Proxy Rules", shortLabel: "Rules", icon: Shield },
+    { id: "nodes", label: "Proxy Nodes", shortLabel: "Nodes", icon: Server },
+    { id: "subs", label: "Subscriptions", shortLabel: "Subs", icon: Link2 },
+    { id: "dotfiles", label: "Dotfiles", shortLabel: "Dotfiles", icon: Terminal },
+    ...extraSpaces.map((s) => ({ id: s.name, label: s.name, shortLabel: s.name, icon: FileCode2 })),
   ];
 
   return (
     <TooltipProvider delayDuration={300}>
-      <div className="flex h-screen flex-col overflow-hidden bg-background text-foreground">
-        <header className="flex h-11 shrink-0 items-center justify-between border-b bg-card px-3">
-          <div className="flex items-center gap-2">
-            <span className="text-sm font-semibold tracking-tight">Config Portal</span>
+      <div className="flex h-dvh flex-col overflow-hidden bg-background text-foreground">
+        <header className="flex min-h-11 shrink-0 items-center justify-between border-b bg-card px-2.5 pt-[env(safe-area-inset-top)] sm:px-3">
+          <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
+            {isFileSpace && (
+              <Button
+                variant="ghost"
+                size="icon"
+                className="h-8 w-8 md:hidden"
+                onClick={() => setExplorerOpen((o) => !o)}
+                title="Toggle file explorer"
+                aria-label="Toggle file explorer"
+              >
+                <PanelLeft className="h-4 w-4" />
+              </Button>
+            )}
+            <span className="truncate text-sm font-semibold tracking-tight">Config Portal</span>
             <Badge variant="secondary" className="font-mono text-[10px]">
               {section}
             </Badge>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 items-center gap-2">
             {me && <span className="hidden text-xs text-muted-foreground sm:inline">{me}</span>}
             <Button
               variant="ghost"
@@ -675,7 +692,7 @@ export function App() {
         </header>
 
         <div className="flex min-h-0 flex-1">
-          <nav className="flex w-12 shrink-0 flex-col items-center gap-1 border-r bg-sidebar py-2" aria-label="Main navigation">
+          <nav className="hidden w-12 shrink-0 flex-col items-center gap-1 border-r bg-sidebar py-2 md:flex" aria-label="Main navigation">
             {navItems.map((item) => {
               const Icon = item.icon;
               const active = section === item.id;
@@ -709,8 +726,21 @@ export function App() {
           ) : section === "dotfiles" ? (
             <DotfilesView onDirtyChange={setDotfilesDirty} />
           ) : (
-            <div className="flex min-h-0 min-w-0 flex-1">
-              <aside className="flex min-h-0 w-72 shrink-0 flex-col overflow-hidden border-r bg-sidebar text-sidebar-foreground">
+            <div className="relative flex min-h-0 min-w-0 flex-1">
+              {explorerOpen && (
+                <div
+                  className="fixed inset-0 z-30 bg-black/40 md:hidden"
+                  aria-hidden="true"
+                  onClick={() => setExplorerOpen(false)}
+                />
+              )}
+              <aside
+                className={cn(
+                  "flex min-h-0 w-[min(85vw,20rem)] shrink-0 flex-col overflow-hidden border-r bg-sidebar text-sidebar-foreground md:w-72",
+                  "fixed inset-y-0 left-0 z-40 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] transition-transform duration-200 ease-out md:static md:z-auto md:translate-x-0 md:pt-0 md:pb-0",
+                  explorerOpen ? "translate-x-0 shadow-xl" : "-translate-x-full",
+                )}
+              >
                 <div className="flex items-center justify-between border-b px-3 py-2">
                   <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
                     {section === "proxy" ? "Proxy Explorer" : `${section} Explorer`}
@@ -735,6 +765,16 @@ export function App() {
                       onClick={() => openNewFile(section === "proxy" ? undefined : "custom", "")}
                     >
                       <Plus className="h-3.5 w-3.5" />
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="icon-xs"
+                      className="md:hidden"
+                      title="Close explorer"
+                      aria-label="Close explorer"
+                      onClick={() => setExplorerOpen(false)}
+                    >
+                      <X className="h-3.5 w-3.5" />
                     </Button>
                   </div>
                 </div>
@@ -1050,8 +1090,8 @@ export function App() {
 
                 {current ? (
                   <>
-                    <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/20 px-4 py-2">
-                      <div className="flex min-w-0 items-center gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/20 px-3 py-2 md:px-4">
+                      <div className="flex min-w-0 flex-wrap items-center gap-1.5 sm:gap-2">
                         <span className="truncate font-mono text-xs font-medium">{current.path}</span>
                         <Badge variant="outline">v{current.version}</Badge>
                         {isRemoteFile ? (
@@ -1152,7 +1192,7 @@ export function App() {
 
                     {isRemoteFile ? (
                       <div className="flex min-h-0 flex-1 flex-col">
-                        <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/10 px-4 py-1.5 text-xs">
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/10 px-3 py-1.5 text-xs md:px-4">
                           <div className="flex min-w-0 items-center gap-2">
                             {remoteSources && remoteSources.length > 1 && (
                               <div className="inline-flex items-center rounded-md border bg-background p-0.5">
@@ -1226,11 +1266,11 @@ export function App() {
                             </Button>
                           </div>
                         ) : activeRemoteSource.unsupportedReason ? (
-                          <div className="flex flex-1 items-center justify-center p-6">
-                            <div className="w-full max-w-xl rounded-lg border bg-card p-5 text-xs shadow-xs">
+                          <div className="flex flex-1 items-center justify-center overflow-y-auto p-3 sm:p-6">
+                            <div className="w-full max-w-xl rounded-lg border bg-card p-4 text-xs shadow-xs sm:p-5">
                               <div className="flex items-start justify-between gap-3">
-                                <div>
-                                  <div className="font-mono text-sm font-medium text-foreground">
+                                <div className="min-w-0">
+                                  <div className="truncate font-mono text-sm font-medium text-foreground">
                                     {current.path.replace(/^rule-sets\//, "").replace(/\.(?:yaml|json)$/, "")}
                                   </div>
                                   <p className="mt-0.5 text-muted-foreground">{activeRemoteSource.unsupportedReason}</p>
@@ -1240,7 +1280,7 @@ export function App() {
                                 </Badge>
                               </div>
 
-                              <dl className="mt-4 grid grid-cols-[110px_1fr] gap-x-3 gap-y-2 border-t pt-4">
+                              <dl className="mt-4 grid grid-cols-1 gap-x-3 gap-y-1.5 border-t pt-4 sm:grid-cols-[110px_1fr] sm:gap-y-2">
                                 <dt className="text-muted-foreground">Format</dt>
                                 <dd className="font-mono text-foreground">
                                   {describeRemoteFormat(activeRemoteSource.url, remoteConfig?.format)}
@@ -1358,14 +1398,44 @@ export function App() {
                     )}
                   </>
                 ) : (
-                  <div className="flex flex-1 items-center justify-center text-xs text-muted-foreground">
-                    Select a file from the explorer or click + to create one.
+                  <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center text-xs text-muted-foreground">
+                    <span>Select a file from the explorer or click + to create one.</span>
+                    <Button variant="outline" size="xs" className="md:hidden" onClick={() => setExplorerOpen(true)}>
+                      <PanelLeft className="h-3.5 w-3.5" />
+                      Open Explorer
+                    </Button>
                   </div>
                 )}
               </main>
             </div>
           )}
         </div>
+
+        <nav
+          className="flex shrink-0 items-center justify-around border-t bg-card px-1 pt-1 pb-[calc(0.25rem+env(safe-area-inset-bottom))] md:hidden"
+          aria-label="Mobile navigation"
+        >
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const active = section === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => switchSection(item.id)}
+                aria-label={item.label}
+                aria-current={active ? "page" : undefined}
+                className={cn(
+                  "flex min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-md py-1 text-[10px] transition-colors cursor-pointer",
+                  active ? "text-foreground font-semibold" : "text-muted-foreground",
+                )}
+              >
+                <Icon className="h-4 w-4 shrink-0" />
+                <span className="max-w-full truncate px-1">{item.shortLabel}</span>
+              </button>
+            );
+          })}
+        </nav>
 
         {saving && current && (
           <SaveDialog
@@ -1426,6 +1496,7 @@ export function App() {
             onClose={() => setNewFileOpen(false)}
             onCreated={async (path) => {
               setNewFileOpen(false);
+              setExplorerOpen(false);
               await loadSpaceFiles(section, path);
               toast.success(`Created ${path}`);
             }}
@@ -1462,7 +1533,7 @@ export function App() {
           </AlertDialogContent>
         </AlertDialog>
 
-        <Toaster richColors position="bottom-right" theme={dark ? "dark" : "light"} />
+        <Toaster richColors position="bottom-right" mobileOffset={{ bottom: 64 }} theme={dark ? "dark" : "light"} />
       </div>
     </TooltipProvider>
   );
