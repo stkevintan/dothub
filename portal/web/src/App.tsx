@@ -238,6 +238,17 @@ export function App() {
   const [deletingFolder, setDeletingFolder] = useState<{ dir: string; fileCount: number }>();
 
   const [checkRuns, setCheckRuns] = useState<Run[]>([]);
+  const [isMobileViewport, setIsMobileViewport] = useState(() =>
+    typeof window !== "undefined" ? window.matchMedia("(max-width: 767px)").matches : false,
+  );
+
+  useEffect(() => {
+    const mq = window.matchMedia("(max-width: 767px)");
+    const onChange = (e: MediaQueryListEvent) => setIsMobileViewport(e.matches);
+    setIsMobileViewport(mq.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
   const [checkRequestedAt, setCheckRequestedAt] = useState<Record<string, number>>({});
   const checkRequestedAtRef = useRef<Record<string, number>>({});
   const pollRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -1533,7 +1544,13 @@ export function App() {
           </AlertDialogContent>
         </AlertDialog>
 
-        <Toaster richColors position="bottom-right" mobileOffset={{ bottom: 64 }} theme={dark ? "dark" : "light"} />
+        <Toaster
+          richColors
+          position="bottom-right"
+          offset={{ bottom: isMobileViewport ? 64 : 24 }}
+          mobileOffset={{ bottom: 64 }}
+          theme={dark ? "dark" : "light"}
+        />
       </div>
     </TooltipProvider>
   );
