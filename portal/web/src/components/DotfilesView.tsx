@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { api, dotfilesApi, type DotfilesTokenView, type StoredFile } from "../api.js";
 import { buildRelativeTreeNodes, type ExplorerTreeNode } from "../explorer.js";
+import { schemaForPath } from "../schemas.js";
 import { CodeEditor } from "./CodeEditor.js";
 import { HistoryDialog } from "./HistoryDialog.js";
 import { InlineRenameInput } from "./InlineRenameInput.js";
@@ -505,6 +506,14 @@ export function DotfilesView({ onStatus, onDirtyChange }: DotfilesViewProps) {
                   <div className="flex min-w-0 items-center gap-2">
                     <span className="truncate font-mono text-xs font-medium">{current.path}</span>
                     <Badge variant="outline">v{current.version}</Badge>
+                    {(() => {
+                      const schema = schemaForPath(current.path);
+                      return schema ? (
+                        <Badge variant="secondary" title={`Schema validation & completion: ${schema.title}`}>
+                          {schema.title}
+                        </Badge>
+                      ) : null;
+                    })()}
                     {dirty && <Badge variant="warning">unsaved</Badge>}
                   </div>
                   <div className="flex items-center gap-1.5">

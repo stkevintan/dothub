@@ -18,6 +18,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast, Toaster } from "sonner";
 import { api, checkApi, type Run, type Space, type StoredFile } from "./api.js";
+import { schemaForPath } from "./schemas.js";
 import { CodeEditor } from "./components/CodeEditor.js";
 import { DotfilesView } from "./components/DotfilesView.js";
 import { HistoryDialog } from "./components/HistoryDialog.js";
@@ -830,6 +831,14 @@ export function App() {
                       <div className="flex min-w-0 items-center gap-2">
                         <span className="truncate font-mono text-xs font-medium">{current.path}</span>
                         <Badge variant="outline">v{current.version}</Badge>
+                        {(() => {
+                          const schema = schemaForPath(current.path);
+                          return schema ? (
+                            <Badge variant="secondary" title={`Schema validation & completion: ${schema.title}`}>
+                              {schema.title}
+                            </Badge>
+                          ) : null;
+                        })()}
                         {dirty && <Badge variant="warning">unsaved</Badge>}
                         {currentRuleCheck &&
                           (currentRuleCheck.url ? (
