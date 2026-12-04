@@ -105,6 +105,7 @@ CREATE TABLE proxy_subscriptions (
   updated_by TEXT NOT NULL
 , routing_yaml TEXT);
 INSERT INTO "proxy_subscriptions" ("name","rules","nodes_json","token_hash","token_enc","version","updated_at","updated_by","routing_yaml") VALUES('test','default','{"names":["divcat","xizao","wasmer"]}','c05cfebdeadd5802128a61a5012a7ebef11ed86f2654bef2dfb73ae9b4738b65','v1:gsLCwG8p/ySXmb6A:fbXyM58S0lZA5ly22JbGbqfO9Lnj4shr5jyYd0/+8Py7gZ+Gth2TML0dZcYRJBgg',1,'2026-12-03T06:26:15.700Z','migrate-warden',NULL);
+INSERT INTO "proxy_subscriptions" ("name","rules","nodes_json","token_hash","token_enc","version","updated_at","updated_by","routing_yaml") VALUES('flyfly','inline','{"names":["xizao"]}','604a0f56583bb18b8bd504a7565c6bfb2b6f45c1f2b3824322b6f0051a432552','v1:t6FWE4I/2b9t3qdt:S4Yf4bhVHLcfc5ZWYfghdOwh45iCK16Le/w/eNEFjpqkgYGVU2jWHtqIZMcqeaq6ctTWElF6qHybMOI=',1,'2026-12-04T09:12:07.010Z','stkevintan@hotmail.com',replace('groups:\n  - name: Proxy\n    type: select\n    include: .*\nrules:\n  - rule_set:\n      - loyalsoldier/private\n    target: DIRECT\n  - rule_set:\n      - loyalsoldier/reject\n    target: REJECT\n  - rule_set:\n      - loyalsoldier/tld-not-cn\n    target: Proxy\n  - rule_set:\n      - loyalsoldier/gfw\n    target: Proxy\n  - rule_set:\n      - loyalsoldier/telegramcidr\n    target: Proxy\nfinal: DIRECT\n','\n',char(10)));
 CREATE TABLE dotfiles_tokens (
   name       TEXT PRIMARY KEY,
   system     TEXT NOT NULL,
