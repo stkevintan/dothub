@@ -3,12 +3,22 @@
  * Subscriptions are rendered on the fly when clients fetch /<token>/mihomo or /<token>/singbox;
  * no KV cache or CI publish step is needed.
  */
+import { parse } from "yaml";
 import { SUB_NAME, rulesPath, selectNodes, subscriptionSchema, type Subscription } from "../../src/subscriptions.js";
 import { ProxyStore, renderSubscriptionLive } from "./proxy-store.js";
 import { ConflictError, type FileStore } from "./store.js";
 
 const json = (data: unknown, status = 200) =>
   new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
+
+export interface RuleProfileSummary {
+  name: string;
+  groups: { name: string; type: string }[];
+  ruleSets: { name: string; kind: "local" | "remote" | "inline" | "missing" }[];
+  ruleCount: number;
+  final?: string;
+  error?: string;
+}
 
 export interface SubscriptionView {
   name: string;
@@ -19,6 +29,79 @@ export interface SubscriptionView {
   unknown: string[];
   links?: { mihomo: string; singbox: string };
   error?: string;
+}
+
+function detectRuleSetKind(path: string, content: string): "local" | "remote" {
+  if (path.startsWith("lists/")) return "local";
+  if (path.endsWith(".json")) {
+    if (/"type"\s*:\s*"remote"/.test(content)) return "remote";
+    if (/"type"\s*:\s*"local"/.test(content) || /"rules"\s*:/.test(content)) return "local";
+    return /"(mihomo|singbox)"\s*:/.test(content) ? "remote" : "local";
+  }
+  if (/^\s*type:\s*remote\b/m.test(content)) return "remote";
+  if (/^\s*type:\s*local\b/m.test(content)) return "local";
+  if (/^\s*payload:/m.test(content)) return "local";
+  return /^\s*(mihomo|singbox):/m.test(content) ? "remote" : "local";
+}
+
+function buildRuleProfileSummary(
+  name: string,
+  content: string,
+  storeRuleSets: Map<string, "local" | "remote">,
+): RuleProfileSummary {
+  try {
+    const raw = parse(content);
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      return { name, groups: [], ruleSets: [], ruleCount: 0, error: "Routing file must be a YAML mapping" };
+    }
+    const doc = raw as Record<string, unknown>;
+    if (doc.groups !== undefined && !Array.isArray(doc.groups)) {
+      return { name, groups: [], ruleSets: [], ruleCount: 0, error: "groups must be a list" };
+    }
+    if (doc.rules !== undefined && !Array.isArray(doc.rules)) {
+      return { name, groups: [], ruleSets: [], ruleCount: 0, error: "rules must be a list" };
+    }
+    const rawGroups = Array.isArray(doc.groups) ? doc.groups : [];
+    const groups = rawGroups
+      .filter((g): g is Record<string, unknown> => !!g && typeof g === "object" && typeof (g as Record<string, unknown>).name === "string")
+      .map((g) => ({ name: String(g.name), type: typeof g.type === "string" ? g.type : "select" }));
+    const inlineSets =
+      doc.rule_sets && typeof doc.rule_sets === "object" && !Array.isArray(doc.rule_sets)
+        ? (doc.rule_sets as Record<string, unknown>)
+        : {};
+    const rawRules = Array.isArray(doc.rules) ? doc.rules : [];
+    const seen = new Set<string>();
+    const ruleSets: RuleProfileSummary["ruleSets"] = [];
+    for (const r of rawRules) {
+      if (!r || typeof r !== "object") continue;
+      const rs = (r as Record<string, unknown>).rule_set;
+      if (!Array.isArray(rs)) continue;
+      for (const item of rs) {
+        if (typeof item !== "string" || !item || seen.has(item)) continue;
+        seen.add(item);
+        const inlineDef = inlineSets[item];
+        if (inlineDef && typeof inlineDef === "object") {
+          const listRef = (inlineDef as Record<string, unknown>).list;
+          if (typeof listRef === "string") {
+            ruleSets.push({ name: item, kind: storeRuleSets.get(listRef) ?? "missing" });
+          } else {
+            ruleSets.push({ name: item, kind: "inline" });
+          }
+        } else {
+          ruleSets.push({ name: item, kind: storeRuleSets.get(item) ?? "missing" });
+        }
+      }
+    }
+    return {
+      name,
+      groups,
+      ruleSets,
+      ruleCount: rawRules.length,
+      final: typeof doc.final === "string" ? doc.final : undefined,
+    };
+  } catch (e) {
+    return { name, groups: [], ruleSets: [], ruleCount: 0, error: (e as Error).message.split("\n")[0] };
+  }
 }
 
 export async function subscriptionsApi(
@@ -64,8 +147,28 @@ export async function subscriptionsApi(
         subs.push({ name: s.name, version: s.version, rules: s.rules, nodes: s.nodes, matched: [], unknown: [], error: (e as Error).message });
       }
     }
+    const storeRuleSets = new Map<string, "local" | "remote">();
+    for (const f of files) {
+      if (f.path.startsWith("lists/") && f.path.endsWith(".yaml")) {
+        const rsName = f.path.slice(6, -5);
+        if (!storeRuleSets.has(rsName)) storeRuleSets.set(rsName, "local");
+      }
+    }
+    for (const f of files) {
+      if (f.path.startsWith("rule-sets/") && (f.path.endsWith(".yaml") || f.path.endsWith(".json"))) {
+        const rsName = f.path.slice("rule-sets/".length, f.path.endsWith(".yaml") ? -5 : -5);
+        storeRuleSets.set(rsName, detectRuleSetKind(f.path, f.content));
+      }
+    }
+    const ruleSummaries: RuleProfileSummary[] = rules.map((rName) => {
+      const f = byPath.get(rulesPath(rName));
+      return f
+        ? buildRuleProfileSummary(rName, f.content, storeRuleSets)
+        : { name: rName, groups: [], ruleSets: [], ruleCount: 0, error: "file missing" };
+    });
     return json({
       rules,
+      ruleSummaries,
       nodes: allNodes.map(({ name, tags, enabled }) => ({ name, tags, enabled })),
       tags: allTags,
       subscriptions: subs,

@@ -1288,3 +1288,139 @@ describe("remote rule-set preview API & helpers", () => {
     expect(isMirroredUpstreamUrl("https://example.com/custom.list")).toBe(false);
   });
 });
+
+describe("visual routing editor & subscription rule summaries", () => {
+  it("round-trips routing profiles losslessly and guards unsupported fields", async () => {
+    const { parseRoutingDoc, serializeRoutingDoc, listAvailableRuleSets } = await import(
+      "../portal/web/src/routing-editor.js"
+    );
+
+    const yaml = [
+      "final: Proxy",
+      "groups:",
+      "  - name: Proxy",
+      "    type: select",
+      "    members: [Auto, DIRECT]",
+      "    include: '.*'",
+      "  - name: Auto",
+      "    type: url-test",
+      "    include: 'HK|JP'",
+      "    exclude: 'test'",
+      "    url: https://www.gstatic.com/generate_204",
+      "    interval: 300",
+      "rule_sets:",
+      "  legacy-inline:",
+      "    list: my-list",
+      "rules:",
+      "  - { rule_set: [loyalsoldier/proxy, legacy-inline], target: Proxy }",
+      "  - { domain_suffix: [example.com], target: DIRECT }",
+      "  - { ip_cidr: [10.0.0.0/8], target: DIRECT }",
+      "",
+    ].join("\n");
+
+    const parsed = parseRoutingDoc(yaml);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    expect(parsed.doc.final).toBe("Proxy");
+    expect(parsed.doc.groups).toHaveLength(2);
+    expect(parsed.doc.groups[1]?.exclude).toBe("test");
+    expect(parsed.doc.groups[1]?.interval).toBe(300);
+    expect(parsed.doc.inlineRuleSets).toEqual({ "legacy-inline": { list: "my-list" } });
+    expect(parsed.doc.rules).toHaveLength(3);
+
+    const out = serializeRoutingDoc(parsed.doc);
+    const reparsed = parseRoutingDoc(out);
+    expect(reparsed).toEqual(parsed);
+
+    // Unknown top-level key refuses visual editing so raw YAML is never dropped
+    const unsupported = parseRoutingDoc("final: DIRECT\ncustom_ext: 1\n");
+    expect(unsupported.ok).toBe(false);
+
+    // listAvailableRuleSets prefers rule-sets/ over legacy lists/
+    const avail = listAvailableRuleSets([
+      { path: "lists/my-direct.yaml", content: "domain_suffix: [a.cn]\n" },
+      { path: "rule-sets/my-direct.yaml", content: "type: local\ndomain_suffix: [b.cn]\n" },
+      { path: "rule-sets/loyalsoldier/proxy.yaml", content: "type: remote\nbehavior: domain\nmihomo: https://example.com/p.txt\n" },
+    ]);
+    expect(avail).toEqual([
+      { name: "loyalsoldier/proxy", kind: "remote", path: "rule-sets/loyalsoldier/proxy.yaml" },
+      { name: "my-direct", kind: "local", path: "rule-sets/my-direct.yaml" },
+    ]);
+  });
+
+  it("returns ruleSummaries (groups, rule-set kinds, missing refs) from GET /ui/api/subscriptions", async () => {
+    const { FileStore } = await import("../portal/worker/store.js");
+    const db = memoryD1();
+    const store = new FileStore(db);
+    await store.put("proxy", "rule-sets/local-one.yaml", "type: local\ndomain_suffix:\n  - a.com\n", 0, "seed");
+    await store.put(
+      "proxy",
+      "rule-sets/remote-one.yaml",
+      "type: remote\nbehavior: domain\nmihomo: https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/proxy.txt\n",
+      0,
+      "seed",
+    );
+    await store.put(
+      "proxy",
+      "rules/default.yaml",
+      [
+        "final: Proxy",
+        "groups:",
+        "  - name: Proxy",
+        "    type: select",
+        "    members: [DIRECT]",
+        "rules:",
+        "  - { rule_set: [local-one, remote-one, missing-one], target: Proxy }",
+        "",
+      ].join("\n"),
+      0,
+      "seed",
+    );
+    await store.put("proxy", "rules/broken.yaml", "groups: not-an-array\n", 0, "seed");
+
+    const env: Env = {
+      ASSETS: { fetch: async () => new Response("ok") } as unknown as Fetcher,
+      DB: db,
+      ENCRYPTION_KEY: Buffer.alloc(32, 7).toString("base64"),
+      ACCESS_TEAM_DOMAIN: TEAM,
+      ACCESS_AUD: AUD,
+      ALLOWED_EMAILS: "me@example.com",
+      SPACES: JSON.stringify([{ name: "proxy", paths: [""], validate: "proxy" }]),
+    };
+    const jwt = await sign(claims());
+    const res = await handle(
+      new Request("https://sub.example.com/ui/api/subscriptions", {
+        headers: { "cf-access-jwt-assertion": jwt, "x-portal": "1" },
+      }),
+      env,
+      { fetchCerts, fetch: globalThis.fetch, now: NOW },
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      rules: string[];
+      ruleSummaries: Array<{
+        name: string;
+        groups: Array<{ name: string; type: string }>;
+        ruleSets: Array<{ name: string; kind: string }>;
+        ruleCount: number;
+        final?: string;
+        error?: string;
+      }>;
+    };
+    expect(body.rules).toEqual(["broken", "default"]);
+    const def = body.ruleSummaries.find((s) => s.name === "default");
+    expect(def).toEqual({
+      name: "default",
+      groups: [{ name: "Proxy", type: "select" }],
+      ruleSets: [
+        { name: "local-one", kind: "local" },
+        { name: "remote-one", kind: "remote" },
+        { name: "missing-one", kind: "missing" },
+      ],
+      ruleCount: 1,
+      final: "Proxy",
+    });
+    const broken = body.ruleSummaries.find((s) => s.name === "broken");
+    expect(broken?.error).toBeTruthy();
+  });
+});
