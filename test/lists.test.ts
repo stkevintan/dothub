@@ -275,6 +275,7 @@ groups:
   - { name: Proxy, type: select, include: ".*" }
 rules:
   - { rule_set: [ls-proxy], target: Proxy }
+  - { rule_set: [ls-jsdelivr], target: Proxy }
   - { rule_set: [ls-override], target: Proxy }
   - { rule_set: [other-clash], target: Proxy }
   - { rule_set: [sb-only], target: Proxy }
@@ -282,6 +283,7 @@ final: DIRECT
 `;
     const ruleSets = {
       "ls-proxy": "type: remote\nbehavior: domain\nmihomo: https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/proxy.txt\n",
+      "ls-jsdelivr": "type: remote\nbehavior: domain\nmihomo: https://cdn.jsdelivr.net/gh/Loyalsoldier/clash-rules@release/reject.txt\n",
       "ls-override":
         "type: remote\nbehavior: domain\nmihomo: https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/proxy.txt\nsingbox: https://x.test/my-proxy.srs\n",
       "other-clash": "type: remote\nbehavior: domain\nmihomo: https://x.test/other.yaml\n",
@@ -299,6 +301,12 @@ final: DIRECT
       url: "https://sub.test/gh/Loyalsoldier/clash-rules/release/proxy.txt",
     });
     expect(m["ls-proxy"].proxy).toBeUndefined();
+    expect(m["ls-jsdelivr"]).toMatchObject({
+      behavior: "domain",
+      format: "yaml",
+      url: "https://sub.test/gh/Loyalsoldier/clash-rules/release/reject.txt",
+    });
+    expect(m["ls-jsdelivr"].proxy).toBeUndefined();
     expect(m["sb-only"]).toMatchObject({
       behavior: "classical",
       format: "text",
@@ -313,6 +321,32 @@ final: DIRECT
       url: "https://sub.test/srs/loyalsoldier/proxy.srs",
       download_detour: "DIRECT",
     });
+    expect(byTag["ls-jsdelivr"]).toMatchObject({
+      format: "binary",
+      url: "https://sub.test/srs/loyalsoldier/reject.srs",
+      download_detour: "DIRECT",
+    });
+    // jsDelivr-only version aliases (@latest, partial semver) must not be rewritten to raw.githubusercontent.com.
+    const jsdAliasOut = render(
+      {
+        nodesYaml: one,
+        rulesYaml: `groups:\n  - { name: Proxy, type: select, include: ".*" }\nrules:\n  - { rule_set: [cn], target: DIRECT }\nfinal: Proxy\n`,
+        ...base,
+        ruleSets: {
+          cn: "type: remote\nbehavior: domain\nmihomo: https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@latest/geo/geosite/cn.mrs\nsingbox: https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@3.2/geo/geosite/cn.srs\n",
+        },
+      },
+      fakeLookup,
+      [],
+      undefined,
+      { ruleMirror: "https://sub.test/gh", listBase: "https://sub.test/TOK/lists" },
+    );
+    expect(parse(jsdAliasOut.mihomo)["rule-providers"].cn.url).toBe(
+      "https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@latest/geo/geosite/cn.mrs",
+    );
+    expect(JSON.parse(jsdAliasOut.singbox).route.rule_set[0].url).toBe(
+      "https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@3.2/geo/geosite/cn.srs",
+    );
     expect(byTag["ls-override"]).toMatchObject({
       format: "binary",
       url: "https://x.test/my-proxy.srs",

@@ -12,6 +12,18 @@ export const MIRROR_REPOS = ["MetaCubeX/meta-rules-dat", "SagerNet/sing-geosite"
 export const MIRROR_EXTENSIONS = [".srs", ".mrs", ".json", ".yaml", ".yml", ".txt", ".list"];
 
 const RAW = /^https:\/\/raw\.githubusercontent\.com\/([^/]+\/[^/]+)\/(.+)$/;
+const JSDELIVR = /^https:\/\/(?:cdn|fastly|gcore)\.jsdelivr\.net\/gh\/([^/]+\/[^/@]+)@([^/]+)\/(.+)$/;
+// jsDelivr-only version aliases (@latest, partial semver @3 / @v3.2, ranges @^1.0) are not valid raw.githubusercontent.com git refs.
+const JSDELIVR_ALIAS = /^(?:latest|v?\d{1,3}(?:\.\d{1,3})?|[\^~<>].*)$/;
+
+/** Extract "<owner>/<repo>/<ref>/<path>" from a supported GitHub raw or jsDelivr URL, or undefined. */
+function githubFilePath(url: string): string | undefined {
+  const raw = url.match(RAW);
+  if (raw) return `${raw[1]}/${raw[2]}`;
+  const jsd = url.match(JSDELIVR);
+  if (jsd && !JSDELIVR_ALIAS.test(jsd[2]!)) return `${jsd[1]}/${jsd[2]}/${jsd[3]}`;
+  return undefined;
+}
 
 /** The upstream URL for a mirror path "owner/repo/ref/path", or undefined if it is not served. */
 export function mirrorUpstream(path: string): string | undefined {
@@ -25,9 +37,8 @@ export function mirrorUpstream(path: string): string | undefined {
 
 /** The mirrored URL for a rule-file URL, or undefined when the mirror does not serve it. */
 export function mirrored(url: string, mirror: string): string | undefined {
-  const m = url.match(RAW);
-  if (!m) return undefined;
-  const path = `${m[1]}/${m[2]}`;
+  const path = githubFilePath(url);
+  if (!path) return undefined;
   return mirrorUpstream(path) ? `${mirror.replace(/\/+$/, "")}/${path}` : undefined;
 }
 
@@ -51,11 +62,13 @@ export const PRECOMPILED_LOYALSOLDIER_SRS = new Set([
   "tld-not-cn",
 ]);
 
-const LOYALSOLDIER_RAW = /^https:\/\/raw\.githubusercontent\.com\/Loyalsoldier\/clash-rules\/release\/([a-z0-9-]+)\.txt$/;
+const LOYALSOLDIER_PATH = /^Loyalsoldier\/clash-rules\/release\/([a-z0-9-]+)\.txt$/;
 
 /** Pre-compiled `.srs` asset path (e.g. "/srs/loyalsoldier/reject.srs") for a known Clash rule URL, or undefined. */
 export function precompiledSrsPath(mihomoUrl: string): string | undefined {
-  const m = mihomoUrl.match(LOYALSOLDIER_RAW);
+  const path = githubFilePath(mihomoUrl);
+  if (!path) return undefined;
+  const m = path.match(LOYALSOLDIER_PATH);
   if (!m || !PRECOMPILED_LOYALSOLDIER_SRS.has(m[1]!)) return undefined;
   return `/srs/loyalsoldier/${m[1]}.srs`;
 }
