@@ -45,8 +45,8 @@ jobs:
       - name: Compile Loyalsoldier rule sets to .srs
         run: npx tsx scripts/build-srs.ts --out "$RUNNER_TEMP/srs/loyalsoldier" --singbox .cache/bin/sing-box
 
-      - name: Push updated .srs to orphan branch loyalsoldier-srs
-        id: publish
+      - name: Check whether compiled .srs files changed
+        id: check
         run: |
           OUT="$RUNNER_TEMP/srs/loyalsoldier"
           PREV="$RUNNER_TEMP/prev-srs"
@@ -61,9 +61,20 @@ jobs:
           echo "changed=$CHANGED" >> "$GITHUB_OUTPUT"
           if [ "$CHANGED" = "false" ]; then
             echo "No changes in compiled .srs files."
-            exit 0
           fi
 
+      - name: Deploy Worker with updated .srs static assets
+        if: steps.check.outputs.changed == 'true' || github.event_name == 'workflow_dispatch'
+        run: |
+          npm run -s build:portal
+          mkdir -p portal/dist/srs/loyalsoldier
+          cp "$RUNNER_TEMP/srs/loyalsoldier"/*.srs portal/dist/srs/loyalsoldier/
+          npx wrangler deploy
+
+      - name: Push updated .srs to orphan branch loyalsoldier-srs
+        if: steps.check.outputs.changed == 'true'
+        run: |
+          OUT="$RUNNER_TEMP/srs/loyalsoldier"
           STAGE="$RUNNER_TEMP/srs-branch"
           mkdir -p "$STAGE"
           cp "$OUT"/*.srs "$STAGE"/
@@ -75,11 +86,3 @@ jobs:
           git commit -m "chore(srs): update pre-compiled Loyalsoldier .srs rule sets ($(date -u +%Y-%m-%d))"
           git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
           git push --force origin loyalsoldier-srs
-
-      - name: Deploy Worker with updated .srs static assets
-        if: steps.publish.outputs.changed == 'true' || github.event_name == 'workflow_dispatch'
-        run: |
-          npm run -s build:portal
-          mkdir -p portal/dist/srs/loyalsoldier
-          cp "$RUNNER_TEMP/srs/loyalsoldier"/*.srs portal/dist/srs/loyalsoldier/
-          npx wrangler deploy
