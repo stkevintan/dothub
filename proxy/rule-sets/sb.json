@@ -1,8 +1,0 @@
-# Local rule list: referenced by name in rules/*.yaml (e.g. rule_set: [my-list]).
-# Keep domains and IP ranges in separate lists for the best sing-box DNS.
-type: local
-domain_suffix:
-  - example.com
-# domain: [api.example.com]
-# domain_keyword: [example]
-# ip_cidr: [203.0.113.0/24]
