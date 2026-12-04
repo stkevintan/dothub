@@ -326,6 +326,27 @@ final: DIRECT
       url: "https://sub.test/srs/loyalsoldier/reject.srs",
       download_detour: "DIRECT",
     });
+    // jsDelivr-only version aliases (@latest, partial semver) must not be rewritten to raw.githubusercontent.com.
+    const jsdAliasOut = render(
+      {
+        nodesYaml: one,
+        rulesYaml: `groups:\n  - { name: Proxy, type: select, include: ".*" }\nrules:\n  - { rule_set: [cn], target: DIRECT }\nfinal: Proxy\n`,
+        ...base,
+        ruleSets: {
+          cn: "type: remote\nbehavior: domain\nmihomo: https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@latest/geo/geosite/cn.mrs\nsingbox: https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@3.2/geo/geosite/cn.srs\n",
+        },
+      },
+      fakeLookup,
+      [],
+      undefined,
+      { ruleMirror: "https://sub.test/gh", listBase: "https://sub.test/TOK/lists" },
+    );
+    expect(parse(jsdAliasOut.mihomo)["rule-providers"].cn.url).toBe(
+      "https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@latest/geo/geosite/cn.mrs",
+    );
+    expect(JSON.parse(jsdAliasOut.singbox).route.rule_set[0].url).toBe(
+      "https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@3.2/geo/geosite/cn.srs",
+    );
     expect(byTag["ls-override"]).toMatchObject({
       format: "binary",
       url: "https://x.test/my-proxy.srs",
