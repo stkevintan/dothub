@@ -39,6 +39,10 @@ jobs:
           PORTAL_GITHUB_TOKEN: ${{ secrets.PORTAL_GITHUB_TOKEN }}
         run: |
           npm run -s build:portal
+          if git fetch --depth=1 origin loyalsoldier-srs 2>/dev/null; then
+            mkdir -p portal/dist/srs/loyalsoldier
+            git archive FETCH_HEAD | tar -x -C portal/dist/srs/loyalsoldier
+          fi
           npx wrangler deploy
           if [ -n "$ENCRYPTION_KEY" ]; then
             printf '%s' "$ENCRYPTION_KEY" | npx wrangler secret put ENCRYPTION_KEY

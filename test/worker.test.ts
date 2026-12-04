@@ -165,3 +165,41 @@ describe("rule-file mirror", () => {
     }
   });
 });
+
+describe("pre-compiled /srs/ static assets", () => {
+  it("serves GET and HEAD from ASSETS and rejects invalid paths", async () => {
+    const seen: string[] = [];
+    const baseEnv = await makeEnv();
+    const envWithAssets = {
+      ...baseEnv,
+      ASSETS: {
+        async fetch(req: Request) {
+          seen.push(`${req.method} ${new URL(req.url).pathname}`);
+          if (new URL(req.url).pathname === "/srs/loyalsoldier/reject.srs") {
+            return new Response(req.method === "HEAD" ? null : new Uint8Array([0x53, 0x52, 0x53, 0x03]), { status: 200 });
+          }
+          return new Response("not found", { status: 404 });
+        },
+      },
+    };
+    const r = await worker.fetch(new Request("https://sub.test/srs/loyalsoldier/reject.srs"), envWithAssets as never);
+    expect(r.status).toBe(200);
+    expect(r.headers.get("content-type")).toBe("application/octet-stream");
+    expect(r.headers.get("cache-control")).toBe("public, max-age=3600");
+    expect(new Uint8Array(await r.arrayBuffer())).toEqual(new Uint8Array([0x53, 0x52, 0x53, 0x03]));
+
+    const h = await worker.fetch(new Request("https://sub.test/srs/loyalsoldier/reject.srs", { method: "HEAD" }), envWithAssets as never);
+    expect(h.status).toBe(200);
+    expect(await h.text()).toBe("");
+
+    expect((await worker.fetch(new Request("https://sub.test/srs/loyalsoldier/missing.srs"), envWithAssets as never)).status).toBe(404);
+    for (const bad of ["/srs/loyalsoldier/reject.json", "/srs/../index.html", "/srs/loyalsoldier/../../x.srs", "/srs/"]) {
+      expect((await worker.fetch(new Request(`https://sub.test${bad}`), envWithAssets as never)).status, bad).toBe(404);
+    }
+    expect(seen).toEqual([
+      "GET /srs/loyalsoldier/reject.srs",
+      "HEAD /srs/loyalsoldier/reject.srs",
+      "GET /srs/loyalsoldier/missing.srs",
+    ]);
+  });
+});

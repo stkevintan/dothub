@@ -275,11 +275,16 @@ groups:
   - { name: Proxy, type: select, include: ".*" }
 rules:
   - { rule_set: [ls-proxy], target: Proxy }
+  - { rule_set: [ls-override], target: Proxy }
+  - { rule_set: [other-clash], target: Proxy }
   - { rule_set: [sb-only], target: Proxy }
 final: DIRECT
 `;
     const ruleSets = {
       "ls-proxy": "type: remote\nbehavior: domain\nmihomo: https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/proxy.txt\n",
+      "ls-override":
+        "type: remote\nbehavior: domain\nmihomo: https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/proxy.txt\nsingbox: https://x.test/my-proxy.srs\n",
+      "other-clash": "type: remote\nbehavior: domain\nmihomo: https://x.test/other.yaml\n",
       "sb-only": "type: remote\nsingbox: https://x.test/custom.json\n",
     };
     const out = render({ nodesYaml: one, rulesYaml: cleanRules, ...base, ruleSets }, fakeLookup, [], undefined, {
@@ -304,8 +309,18 @@ final: DIRECT
     const s = JSON.parse(out.singbox);
     const byTag = Object.fromEntries(s.route.rule_set.map((r: any) => [r.tag, r]));
     expect(byTag["ls-proxy"]).toMatchObject({
+      format: "binary",
+      url: "https://sub.test/srs/loyalsoldier/proxy.srs",
+      download_detour: "DIRECT",
+    });
+    expect(byTag["ls-override"]).toMatchObject({
+      format: "binary",
+      url: "https://x.test/my-proxy.srs",
+      download_detour: "Proxy",
+    });
+    expect(byTag["other-clash"]).toMatchObject({
       format: "source",
-      url: "https://sub.test/TOK/lists/ls-proxy.json",
+      url: "https://sub.test/TOK/lists/other-clash.json",
       download_detour: "DIRECT",
     });
     expect(byTag["sb-only"]).toMatchObject({
