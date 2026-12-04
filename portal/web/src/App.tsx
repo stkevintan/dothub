@@ -1,5 +1,6 @@
 import {
   CheckCircle2,
+  Code2,
   Copy,
   Download,
   ExternalLink,
@@ -17,6 +18,7 @@ import {
   Save,
   Server,
   Shield,
+  SlidersHorizontal,
   Sun,
   Terminal,
   Trash2,
@@ -36,6 +38,7 @@ import {
   type RemoteTarget,
 } from "./remote-preview.js";
 import { schemaForPath } from "./schemas.js";
+import { applyRoutingDoc, listAvailableRuleSets, parseRoutingDoc } from "./routing-editor.js";
 import { CodeEditor } from "./components/CodeEditor.js";
 import { DotfilesView } from "./components/DotfilesView.js";
 import { HistoryDialog } from "./components/HistoryDialog.js";
@@ -43,6 +46,7 @@ import { InlineRenameInput } from "./components/InlineRenameInput.js";
 import { NewFileDialog, type FilePresetId } from "./components/NewFileDialog.js";
 import { NodesView } from "./components/NodesView.js";
 import { RemoteConfigDialog } from "./components/RemoteConfigDialog.js";
+import { RoutingEditor } from "./components/RoutingEditor.js";
 import { SaveDialog } from "./components/SaveDialog.js";
 import { SubscriptionsView } from "./components/SubscriptionsView.js";
 import {
@@ -255,6 +259,8 @@ export function App() {
   const mountedRef = useRef(true);
 
   const [remoteConfigOpen, setRemoteConfigOpen] = useState(false);
+  const [routingViewMode, setRoutingViewMode] = useState<"visual" | "yaml">("visual");
+  const pendingSelectRef = useRef<string | undefined>(undefined);
   const [previewTarget, setPreviewTarget] = useState<RemoteTarget | undefined>(undefined);
   const [remoteCache, setRemoteCache] = useState<
     Record<string, { loading: boolean; data?: RemotePreviewResult; error?: string; epoch: number }>
@@ -477,7 +483,9 @@ export function App() {
 
   useEffect(() => {
     if (isFileSpace) {
-      loadSpaceFiles(section, undefined, { resetDrafts: true });
+      const target = pendingSelectRef.current;
+      pendingSelectRef.current = undefined;
+      loadSpaceFiles(section, target, { resetDrafts: true });
     }
   }, [section]);
 
@@ -627,6 +635,22 @@ export function App() {
       ? current.path.slice("rules/".length, -".yaml".length)
       : undefined;
 
+  const availableRuleSets = useMemo(
+    () => (section === "proxy" ? listAvailableRuleSets(files) : []),
+    [section, files],
+  );
+  const parsedRouting = useMemo(
+    () => (currentRuleName ? parseRoutingDoc(draft) : undefined),
+    [currentRuleName, draft],
+  );
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+  useEffect(() => {
+    if (!currentRuleName) return;
+    setRoutingViewMode(parseRoutingDoc(draftRef.current).ok ? "visual" : "yaml");
+  }, [current?.path, docEpoch, currentRuleName]);
+  const showVisualRouting = !!currentRuleName && routingViewMode === "visual" && !!parsedRouting?.ok;
+
   const currentRuleCheck = useMemo(() => {
     if (!currentRuleName) return undefined;
     const title = `Check rules: ${currentRuleName}`;
@@ -733,7 +757,13 @@ export function App() {
           {section === "nodes" ? (
             <NodesView />
           ) : section === "subs" ? (
-            <SubscriptionsView />
+            <SubscriptionsView
+              onOpenRule={(ruleName) => {
+                pendingSelectRef.current = `rules/${ruleName}.yaml`;
+                setRoutingViewMode("visual");
+                switchSection("proxy");
+              }}
+            />
           ) : section === "dotfiles" ? (
             <DotfilesView onDirtyChange={setDotfilesDirty} />
           ) : (
@@ -1172,15 +1202,57 @@ export function App() {
                           </>
                         )}
                         {currentRuleName && (
-                          <Button
-                            variant="outline"
-                            size="xs"
-                            disabled={currentRuleCheck?.busy}
-                            onClick={() => startRuleCheck(currentRuleName)}
-                          >
-                            <CheckCircle2 className="h-3 w-3" />
-                            {currentRuleCheck?.busy ? "Checking…" : "Check"}
-                          </Button>
+                          <>
+                            <div
+                              className="inline-flex items-center rounded-md border bg-muted/40 p-0.5"
+                              role="group"
+                              aria-label="Routing editor mode"
+                            >
+                              <button
+                                type="button"
+                                disabled={!parsedRouting?.ok}
+                                title={
+                                  parsedRouting && !parsedRouting.ok
+                                    ? `Visual mode unavailable: ${parsedRouting.error}`
+                                    : "Edit routing visually"
+                                }
+                                onClick={() => setRoutingViewMode("visual")}
+                                className={cn(
+                                  "inline-flex items-center gap-1 rounded-sm px-2 py-0.5 text-[11px] font-medium transition-colors",
+                                  showVisualRouting
+                                    ? "bg-background text-foreground shadow-xs"
+                                    : "text-muted-foreground hover:text-foreground",
+                                  !parsedRouting?.ok && "cursor-not-allowed opacity-40",
+                                )}
+                              >
+                                <SlidersHorizontal className="h-3 w-3" />
+                                Visual
+                              </button>
+                              <button
+                                type="button"
+                                title="Edit raw YAML"
+                                onClick={() => setRoutingViewMode("yaml")}
+                                className={cn(
+                                  "inline-flex items-center gap-1 rounded-sm px-2 py-0.5 text-[11px] font-medium transition-colors",
+                                  !showVisualRouting
+                                    ? "bg-background text-foreground shadow-xs"
+                                    : "text-muted-foreground hover:text-foreground",
+                                )}
+                              >
+                                <Code2 className="h-3 w-3" />
+                                YAML
+                              </button>
+                            </div>
+                            <Button
+                              variant="outline"
+                              size="xs"
+                              disabled={currentRuleCheck?.busy}
+                              onClick={() => startRuleCheck(currentRuleName)}
+                            >
+                              <CheckCircle2 className="h-3 w-3" />
+                              {currentRuleCheck?.busy ? "Checking…" : "Check"}
+                            </Button>
+                          </>
                         )}
                         <Button variant="outline" size="xs" onClick={() => setHistoryOpen(true)}>
                           <History className="h-3 w-3" />
@@ -1394,17 +1466,31 @@ export function App() {
                           </div>
                         )}
                       </div>
+                    ) : showVisualRouting && parsedRouting?.ok ? (
+                      <RoutingEditor
+                        doc={parsedRouting.doc}
+                        availableRuleSets={availableRuleSets}
+                        onChange={(next) => setCurrentDraft(applyRoutingDoc(draft, next))}
+                        onGoToSubs={() => switchSection("subs")}
+                      />
                     ) : (
-                      <div className="flex min-h-0 flex-1">
-                        <CodeEditor
-                          content={draft}
-                          path={current.path}
-                          docKey={`${section}:${current.path}:${docEpoch}`}
-                          onChange={setCurrentDraft}
-                          onSave={() => {
-                            if (dirty) setSaving(true);
-                          }}
-                        />
+                      <div className="flex min-h-0 flex-1 flex-col">
+                        {currentRuleName && parsedRouting && !parsedRouting.ok && (
+                          <div className="flex items-center justify-between gap-2 border-b bg-amber-500/10 px-3 py-1.5 text-[11px] text-amber-700 dark:text-amber-400">
+                            <span>Visual editor paused ({parsedRouting.error}) — editing raw YAML safely.</span>
+                          </div>
+                        )}
+                        <div className="flex min-h-0 flex-1">
+                          <CodeEditor
+                            content={draft}
+                            path={current.path}
+                            docKey={`${section}:${current.path}:${docEpoch}`}
+                            onChange={setCurrentDraft}
+                            onSave={() => {
+                              if (dirty) setSaving(true);
+                            }}
+                          />
+                        </div>
                       </div>
                     )}
                   </>

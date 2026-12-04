@@ -1,0 +1,699 @@
+import { ArrowDown, ArrowRight, ArrowUp, ChevronDown, Plus, Trash2, X } from "lucide-react";
+import { useMemo, useState } from "react";
+import {
+  type AvailableRuleSet,
+  type GroupType,
+  type RoutingDoc,
+  type RoutingGroup,
+  type RoutingRule,
+  type RuleMatcherKind,
+} from "../routing-editor.js";
+import { cn } from "../lib/utils.js";
+import { Badge } from "./ui/badge.js";
+import { Button } from "./ui/button.js";
+import { Checkbox } from "./ui/checkbox.js";
+import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "./ui/dialog.js";
+import { Input } from "./ui/input.js";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select.js";
+
+const MATCHER_LABELS: Record<RuleMatcherKind, string> = {
+  rule_set: "Rule Set",
+  domain_suffix: "Domain Suffix",
+  domain: "Domain",
+  domain_keyword: "Domain Keyword",
+  ip_cidr: "IP CIDR",
+};
+
+const MATCHER_PLACEHOLDERS: Record<Exclude<RuleMatcherKind, "rule_set">, string> = {
+  domain_suffix: "openai.com, claude.ai",
+  domain: "example.com",
+  domain_keyword: "google, github",
+  ip_cidr: "10.0.0.0/8, 192.168.0.0/16",
+};
+
+function CommaListInput({
+  values,
+  placeholder,
+  onChange,
+}: {
+  values: string[];
+  placeholder: string;
+  onChange: (next: string[]) => void;
+}) {
+  const serialized = values.join(", ");
+  const [text, setText] = useState(serialized);
+  const [focused, setFocused] = useState(false);
+
+  // Sync external changes (e.g. Revert or row reorder) when not actively typing.
+  const display = focused ? text : serialized;
+
+  return (
+    <Input
+      value={display}
+      onFocus={() => {
+        setText(serialized);
+        setFocused(true);
+      }}
+      onBlur={() => {
+        setFocused(false);
+        const vals = text
+          .split(/[,\n]/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+        onChange(vals);
+        setText(vals.join(", "));
+      }}
+      onChange={(e) => {
+        const raw = e.target.value;
+        setText(raw);
+        const vals = raw
+          .split(/[,\n]/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+        onChange(vals);
+      }}
+      placeholder={placeholder}
+      className="h-8 min-w-[180px] flex-1 font-mono text-xs"
+    />
+  );
+}
+
+interface RoutingEditorProps {
+  doc: RoutingDoc;
+  availableRuleSets: AvailableRuleSet[];
+  onChange: (next: RoutingDoc) => void;
+  onGoToSubs?: () => void;
+}
+
+export function RoutingEditor({ doc, availableRuleSets, onChange, onGoToSubs }: RoutingEditorProps) {
+  const [pickerRuleIdx, setPickerRuleIdx] = useState<number>();
+  const [pickerQuery, setPickerQuery] = useState("");
+  const [expandedGroupIdx, setExpandedGroupIdx] = useState<Record<number, boolean>>({});
+  const [groupNameDrafts, setGroupNameDrafts] = useState<Record<number, string>>({});
+
+  const ruleSetByName = useMemo(() => {
+    const m = new Map<string, AvailableRuleSet>();
+    for (const rs of availableRuleSets) m.set(rs.name, rs);
+    return m;
+  }, [availableRuleSets]);
+
+  const inlineRuleSetNames = useMemo(
+    () => new Set(Object.keys(doc.inlineRuleSets ?? {})),
+    [doc.inlineRuleSets],
+  );
+
+  const targetOptions = useMemo(() => {
+    const names = new Set<string>(["DIRECT", "REJECT"]);
+    for (const g of doc.groups) {
+      if (g.name.trim()) names.add(g.name.trim());
+    }
+    return [...names];
+  }, [doc.groups]);
+
+  function updateGroup(idx: number, patch: Partial<RoutingGroup>) {
+    const groups = doc.groups.map((g, i) => {
+      if (i !== idx) return g;
+      const next: RoutingGroup = { ...g, ...patch };
+      // url-test / fallback groups cannot include DIRECT or REJECT as members.
+      if (next.type !== "select" && next.members?.length) {
+        const cleaned = next.members.filter((m) => m !== "DIRECT" && m !== "REJECT");
+        next.members = cleaned.length ? cleaned : undefined;
+      }
+      return next;
+    });
+    onChange({ ...doc, groups });
+  }
+
+  function renameGroup(idx: number, rawNewName: string) {
+    setGroupNameDrafts((prev) => {
+      if (!(idx in prev)) return prev;
+      const next = { ...prev };
+      delete next[idx];
+      return next;
+    });
+    const oldName = doc.groups[idx]?.name;
+    const newName = rawNewName.trim();
+    if (!oldName || !newName || newName === oldName) return;
+    if (newName === "DIRECT" || newName === "REJECT") return;
+    if (doc.groups.some((g, i) => i !== idx && g.name === newName)) return;
+
+    const groups = doc.groups.map((g, i) => {
+      const members = g.members?.map((m) => (m === oldName ? newName : m));
+      if (i === idx) {
+        return { ...g, name: newName, ...(members ? { members } : {}) };
+      }
+      return members ? { ...g, members } : g;
+    });
+    const rules = doc.rules.map((r) => (r.target === oldName ? { ...r, target: newName } : r));
+    const final = doc.final === oldName ? newName : doc.final;
+    onChange({ ...doc, groups, rules, final });
+  }
+
+  function moveGroup(idx: number, delta: -1 | 1) {
+    const target = idx + delta;
+    if (target < 0 || target >= doc.groups.length) return;
+    setGroupNameDrafts({});
+    const groups = [...doc.groups];
+    const [item] = groups.splice(idx, 1);
+    groups.splice(target, 0, item!);
+    onChange({ ...doc, groups });
+  }
+
+  function removeGroup(idx: number) {
+    if (doc.groups.length <= 1) return;
+    setGroupNameDrafts({});
+    const removedName = doc.groups[idx]?.name;
+    const remaining = doc.groups.filter((_, i) => i !== idx);
+    const fallbackTarget = remaining[0]?.name || "DIRECT";
+    const groups = remaining.map((g) => {
+      if (!removedName || !g.members?.includes(removedName)) return g;
+      const cleaned = g.members.filter((m) => m !== removedName);
+      return { ...g, members: cleaned.length ? cleaned : undefined };
+    });
+    const rules = removedName
+      ? doc.rules.map((r) => (r.target === removedName ? { ...r, target: fallbackTarget } : r))
+      : doc.rules;
+    const final = removedName && doc.final === removedName ? fallbackTarget : doc.final;
+    onChange({ ...doc, groups, rules, final });
+  }
+
+  function addGroup() {
+    let n = doc.groups.length + 1;
+    const existing = new Set(doc.groups.map((g) => g.name));
+    while (existing.has(`Group ${n}`)) n++;
+    onChange({
+      ...doc,
+      groups: [...doc.groups, { name: `Group ${n}`, type: "select", include: ".*" }],
+    });
+  }
+
+  function updateRule(idx: number, patch: Partial<RoutingRule>) {
+    const rules = doc.rules.map((r, i) => (i === idx ? { ...r, ...patch } : r));
+    onChange({ ...doc, rules });
+  }
+
+  function moveRule(idx: number, delta: -1 | 1) {
+    const target = idx + delta;
+    if (target < 0 || target >= doc.rules.length) return;
+    const rules = [...doc.rules];
+    const [item] = rules.splice(idx, 1);
+    rules.splice(target, 0, item!);
+    onChange({ ...doc, rules });
+  }
+
+  function removeRule(idx: number) {
+    onChange({ ...doc, rules: doc.rules.filter((_, i) => i !== idx) });
+  }
+
+  function addRule(matcher: RuleMatcherKind) {
+    const defaultTarget = doc.groups[0]?.name || "DIRECT";
+    const nextIdx = doc.rules.length;
+    onChange({
+      ...doc,
+      rules: [...doc.rules, { matcher, values: [], target: defaultTarget }],
+    });
+    if (matcher === "rule_set") {
+      setPickerQuery("");
+      setPickerRuleIdx(nextIdx);
+    }
+  }
+
+  function toggleRuleSetInRule(ruleIdx: number, rsName: string) {
+    const r = doc.rules[ruleIdx];
+    if (!r || r.matcher !== "rule_set") return;
+    const has = r.values.includes(rsName);
+    const values = has ? r.values.filter((x) => x !== rsName) : [...r.values, rsName];
+    updateRule(ruleIdx, { values });
+  }
+
+  const pickerRule = pickerRuleIdx !== undefined ? doc.rules[pickerRuleIdx] : undefined;
+  const filteredRuleSets = useMemo(() => {
+    const q = pickerQuery.trim().toLowerCase();
+    if (!q) return availableRuleSets;
+    return availableRuleSets.filter((rs) => rs.name.toLowerCase().includes(q) || rs.kind.includes(q));
+  }, [availableRuleSets, pickerQuery]);
+
+  return (
+    <div className="flex-1 overflow-auto p-3 sm:p-5">
+      <div className="mx-auto flex w-full max-w-4xl flex-col gap-5">
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
+          <span>
+            Define proxy groups and top-to-bottom routing rules. Changes sync directly to YAML — click <strong>Save</strong> when ready.
+          </span>
+          {onGoToSubs && (
+            <Button variant="outline" size="xs" onClick={onGoToSubs}>
+              Assemble in Subscriptions
+              <ArrowRight className="h-3 w-3" />
+            </Button>
+          )}
+        </div>
+
+        {/* 1. Proxy Groups */}
+        <section className="flex flex-col gap-2.5">
+          <div className="flex items-center justify-between">
+            <div>
+              <h3 className="text-sm font-semibold">1. Proxy Groups ({doc.groups.length})</h3>
+              <p className="text-xs text-muted-foreground">
+                Outbound groups shown in your client. Nodes from a subscription are matched via Include / Exclude regex.
+              </p>
+            </div>
+            <Button variant="outline" size="xs" onClick={addGroup}>
+              <Plus className="h-3 w-3" />
+              Add Group
+            </Button>
+          </div>
+
+          <div className="flex flex-col gap-2">
+            {doc.groups.map((g, idx) => {
+              const memberChoices = targetOptions.filter(
+                (t) =>
+                  t !== g.name &&
+                  !(g.members ?? []).includes(t) &&
+                  (g.type === "select" || (t !== "DIRECT" && t !== "REJECT")),
+              );
+              const showAdvanced = !!expandedGroupIdx[idx] || !!g.exclude || !!g.url || (g.providers?.length ?? 0) > 0;
+              return (
+                <div key={idx} className="rounded-lg border bg-card p-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Input
+                      value={groupNameDrafts[idx] ?? g.name}
+                      onChange={(e) => setGroupNameDrafts((prev) => ({ ...prev, [idx]: e.target.value }))}
+                      onBlur={() => {
+                        if (idx in groupNameDrafts) renameGroup(idx, groupNameDrafts[idx]!);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.currentTarget.blur();
+                        } else if (e.key === "Escape") {
+                          setGroupNameDrafts((prev) => {
+                            if (!(idx in prev)) return prev;
+                            const next = { ...prev };
+                            delete next[idx];
+                            return next;
+                          });
+                          e.currentTarget.blur();
+                        }
+                      }}
+                      placeholder="Group name"
+                      className="h-8 w-36 font-medium sm:w-44"
+                    />
+                    <Select
+                      value={g.type}
+                      onValueChange={(v) => updateGroup(idx, { type: v as GroupType })}
+                    >
+                      <SelectTrigger className="h-8 w-28 text-xs">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="select">select</SelectItem>
+                        <SelectItem value="url-test">url-test</SelectItem>
+                        <SelectItem value="fallback">fallback</SelectItem>
+                      </SelectContent>
+                    </Select>
+                    <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                      <Input
+                        value={g.include ?? ""}
+                        onChange={(e) => updateGroup(idx, { include: e.target.value || undefined })}
+                        placeholder="Include nodes regex (e.g. .* or HK|JP)"
+                        className="h-8 min-w-[140px] flex-1 font-mono text-xs"
+                      />
+                      {g.include !== ".*" && (
+                        <Button
+                          variant="ghost"
+                          size="xs"
+                          className="shrink-0 text-[11px]"
+                          title="Match all nodes (.*)"
+                          onClick={() => updateGroup(idx, { include: ".*" })}
+                        >
+                          All (.*)
+                        </Button>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-0.5">
+                      <Button
+                        variant="ghost"
+                        size="icon-xs"
+                        disabled={idx === 0}
+                        title="Move up"
+                        aria-label="Move group up"
+                        onClick={() => moveGroup(idx, -1)}
+                      >
+                        <ArrowUp className="h-3.5 w-3.5" />
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="icon-xs"
+                        disabled={idx === doc.groups.length - 1}
+                        title="Move down"
+                        aria-label="Move group down"
+                        onClick={() => moveGroup(idx, 1)}
+                      >
+                        <ArrowDown className="h-3.5 w-3.5" />
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="icon-xs"
+                        disabled={doc.groups.length <= 1}
+                        className="text-destructive hover:text-destructive"
+                        title="Delete group"
+                        aria-label="Delete group"
+                        onClick={() => removeGroup(idx)}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
+                    </div>
+                  </div>
+
+                  <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                    <span className="text-[11px] font-medium text-muted-foreground">Members:</span>
+                    {(g.members ?? []).map((m) => (
+                      <Badge key={m} variant="secondary" className="gap-1 pr-1 font-mono text-[11px]">
+                        {m}
+                        <button
+                          type="button"
+                          className="rounded hover:bg-muted-foreground/20 cursor-pointer"
+                          aria-label={`Remove member ${m}`}
+                          onClick={() => {
+                            const next = (g.members ?? []).filter((x) => x !== m);
+                            updateGroup(idx, { members: next.length ? next : undefined });
+                          }}
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </Badge>
+                    ))}
+                    {memberChoices.length > 0 && (
+                      <Select
+                        value=""
+                        onValueChange={(v) => {
+                          if (!v) return;
+                          updateGroup(idx, { members: [...(g.members ?? []), v] });
+                        }}
+                      >
+                        <SelectTrigger className="h-6 w-auto gap-1 px-2 text-[11px] text-muted-foreground">
+                          <Plus className="h-3 w-3" />
+                          <span>Add member</span>
+                        </SelectTrigger>
+                        <SelectContent>
+                          {memberChoices.map((c) => (
+                            <SelectItem key={c} value={c}>
+                              {c}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    )}
+
+                    {(g.type === "url-test" || g.type === "fallback") && (
+                      <div className="ml-auto flex items-center gap-1.5">
+                        <span className="text-[11px] text-muted-foreground">Interval (s):</span>
+                        <Input
+                          type="number"
+                          min={30}
+                          value={g.interval ?? ""}
+                          onChange={(e) => {
+                            const n = Number(e.target.value);
+                            updateGroup(idx, { interval: e.target.value && Number.isFinite(n) && n > 0 ? n : undefined });
+                          }}
+                          placeholder="300"
+                          className="h-6 w-20 font-mono text-xs"
+                        />
+                      </div>
+                    )}
+
+                    <button
+                      type="button"
+                      className={cn(
+                        "inline-flex items-center gap-0.5 text-[11px] text-muted-foreground hover:text-foreground cursor-pointer",
+                        !(g.type === "url-test" || g.type === "fallback") && "ml-auto",
+                      )}
+                      onClick={() => setExpandedGroupIdx((prev) => ({ ...prev, [idx]: !showAdvanced }))}
+                    >
+                      <ChevronDown className={cn("h-3 w-3 transition-transform", showAdvanced && "rotate-180")} />
+                      {showAdvanced ? "Less" : "More"}
+                    </button>
+                  </div>
+
+                  {showAdvanced && (
+                    <div className="mt-2.5 grid grid-cols-1 gap-2 border-t pt-2.5 sm:grid-cols-2">
+                      <div className="flex flex-col gap-1">
+                        <label className="text-[11px] text-muted-foreground">Exclude nodes regex</label>
+                        <Input
+                          value={g.exclude ?? ""}
+                          onChange={(e) => updateGroup(idx, { exclude: e.target.value || undefined })}
+                          placeholder="e.g. test|expired"
+                          className="h-7 font-mono text-xs"
+                        />
+                      </div>
+                      <div className="flex flex-col gap-1">
+                        <label className="text-[11px] text-muted-foreground">Health check URL (optional)</label>
+                        <Input
+                          value={g.url ?? ""}
+                          onChange={(e) => updateGroup(idx, { url: e.target.value || undefined })}
+                          placeholder="https://www.gstatic.com/generate_204"
+                          className="h-7 font-mono text-xs"
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </section>
+
+        {/* 2. Routing Rules */}
+        <section className="flex flex-col gap-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-semibold">2. Routing Rules ({doc.rules.length})</h3>
+              <p className="text-xs text-muted-foreground">
+                Matched in order from top to bottom. Pick rule sets directly from your Rule Sets store.
+              </p>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <Button variant="outline" size="xs" onClick={() => addRule("rule_set")}>
+                <Plus className="h-3 w-3" />
+                Add Rule Set
+              </Button>
+              <Button variant="ghost" size="xs" onClick={() => addRule("domain_suffix")}>
+                <Plus className="h-3 w-3" />
+                Add Domain / IP
+              </Button>
+            </div>
+          </div>
+
+          {doc.inlineRuleSets && Object.keys(doc.inlineRuleSets).length > 0 && (
+            <div className="rounded-md border border-amber-500/30 bg-amber-500/5 px-3 py-1.5 text-[11px] text-muted-foreground">
+              This file also has {Object.keys(doc.inlineRuleSets).length} inline <code className="font-mono">rule_sets</code> definition(s); they are preserved when saving. Switch to <strong>YAML</strong> to edit them directly.
+            </div>
+          )}
+
+          <div className="flex flex-col gap-2">
+            {doc.rules.map((r, idx) => (
+              <div key={idx} className="flex flex-wrap items-center gap-2 rounded-lg border bg-card px-3 py-2">
+                <span className="w-6 shrink-0 font-mono text-[11px] text-muted-foreground">#{idx + 1}</span>
+                <Select
+                  value={r.matcher}
+                  onValueChange={(v) => updateRule(idx, { matcher: v as RuleMatcherKind, values: [] })}
+                >
+                  <SelectTrigger className="h-8 w-32 shrink-0 text-xs">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {(Object.keys(MATCHER_LABELS) as RuleMatcherKind[]).map((k) => (
+                      <SelectItem key={k} value={k}>
+                        {MATCHER_LABELS[k]}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+
+                {r.matcher === "rule_set" ? (
+                  <div className="flex min-w-[180px] flex-1 flex-wrap items-center gap-1.5">
+                    {r.values.map((name) => {
+                      const rs = ruleSetByName.get(name);
+                      const isInline = inlineRuleSetNames.has(name);
+                      const isMissing = !rs && !isInline;
+                      return (
+                        <Badge
+                          key={name}
+                          variant={isMissing ? "destructive" : rs?.kind === "local" ? "success" : "info"}
+                          className="gap-1 pr-1 font-mono text-[11px]"
+                          title={isMissing ? `Rule set "${name}" not found in rule-sets/` : rs?.path ?? "inline rule_set"}
+                        >
+                          {rs ? (rs.kind === "local" ? "L" : "R") : isInline ? "I" : "!"} · {name}
+                          <button
+                            type="button"
+                            className="rounded hover:bg-black/15 cursor-pointer"
+                            aria-label={`Remove ${name}`}
+                            onClick={() => toggleRuleSetInRule(idx, name)}
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        </Badge>
+                      );
+                    })}
+                    <Button
+                      variant="outline"
+                      size="xs"
+                      className="h-6 px-2 text-[11px]"
+                      onClick={() => {
+                        setPickerQuery("");
+                        setPickerRuleIdx(idx);
+                      }}
+                    >
+                      <Plus className="h-3 w-3" />
+                      Pick rule set
+                    </Button>
+                  </div>
+                ) : (
+                  <CommaListInput
+                    values={r.values}
+                    placeholder={MATCHER_PLACEHOLDERS[r.matcher]}
+                    onChange={(vals) => updateRule(idx, { values: vals })}
+                  />
+                )}
+
+                <div className="flex items-center gap-1.5">
+                  <ArrowRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                  <Select
+                    value={r.target}
+                    onValueChange={(v) => updateRule(idx, { target: v })}
+                  >
+                    <SelectTrigger className="h-8 w-28 text-xs font-medium">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {targetOptions.map((t) => (
+                        <SelectItem key={t} value={t}>
+                          {t}
+                        </SelectItem>
+                      ))}
+                      {r.target && !targetOptions.includes(r.target) && (
+                        <SelectItem value={r.target}>{r.target}</SelectItem>
+                      )}
+                    </SelectContent>
+                  </Select>
+                </div>
+
+                <div className="flex items-center gap-0.5">
+                  <Button
+                    variant="ghost"
+                    size="icon-xs"
+                    disabled={idx === 0}
+                    title="Move up"
+                    aria-label="Move rule up"
+                    onClick={() => moveRule(idx, -1)}
+                  >
+                    <ArrowUp className="h-3.5 w-3.5" />
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="icon-xs"
+                    disabled={idx === doc.rules.length - 1}
+                    title="Move down"
+                    aria-label="Move rule down"
+                    onClick={() => moveRule(idx, 1)}
+                  >
+                    <ArrowDown className="h-3.5 w-3.5" />
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="icon-xs"
+                    className="text-destructive hover:text-destructive"
+                    title="Delete rule"
+                    aria-label="Delete rule"
+                    onClick={() => removeRule(idx)}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </Button>
+                </div>
+              </div>
+            ))}
+
+            {doc.rules.length === 0 && (
+              <p className="rounded-lg border border-dashed py-6 text-center text-xs text-muted-foreground">
+                No routing rules yet. All traffic will go to the Final fallback target below.
+              </p>
+            )}
+          </div>
+        </section>
+
+        {/* 3. Final Fallback */}
+        <section className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-card px-4 py-3">
+          <div>
+            <h3 className="text-sm font-semibold">3. Final Fallback</h3>
+            <p className="text-xs text-muted-foreground">
+              Default target for traffic that does not match any rule above.
+            </p>
+          </div>
+          <Select value={doc.final} onValueChange={(v) => onChange({ ...doc, final: v })}>
+            <SelectTrigger className="h-8 w-40 font-medium">
+              <SelectValue placeholder="Choose target" />
+            </SelectTrigger>
+            <SelectContent>
+              {targetOptions.map((t) => (
+                <SelectItem key={t} value={t}>
+                  {t}
+                </SelectItem>
+              ))}
+              {doc.final && !targetOptions.includes(doc.final) && (
+                <SelectItem value={doc.final}>{doc.final}</SelectItem>
+              )}
+            </SelectContent>
+          </Select>
+        </section>
+      </div>
+
+      {/* Rule Set Picker Dialog */}
+      <Dialog open={pickerRuleIdx !== undefined} onOpenChange={(open) => !open && setPickerRuleIdx(undefined)}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Pick Rule Sets</DialogTitle>
+          </DialogHeader>
+          <div className="flex flex-col gap-3">
+            <Input
+              value={pickerQuery}
+              onChange={(e) => setPickerQuery(e.target.value)}
+              placeholder="Search rule sets (e.g. loyalsoldier, geosite, ads)…"
+              autoFocus
+            />
+            <div className="flex max-h-[50dvh] flex-col gap-1 overflow-auto rounded-md border p-2">
+              {filteredRuleSets.map((rs) => {
+                const checked = pickerRule?.values.includes(rs.name) ?? false;
+                return (
+                  <label
+                    key={rs.name}
+                    className="flex items-center justify-between gap-2 rounded px-2 py-1.5 text-xs hover:bg-muted/60 cursor-pointer"
+                  >
+                    <span className="flex min-w-0 items-center gap-2">
+                      <Checkbox
+                        checked={checked}
+                        onCheckedChange={() => pickerRuleIdx !== undefined && toggleRuleSetInRule(pickerRuleIdx, rs.name)}
+                      />
+                      <span className="truncate font-mono">{rs.name}</span>
+                    </span>
+                    <Badge variant={rs.kind === "local" ? "success" : "info"} className="shrink-0 text-[10px]">
+                      {rs.kind}
+                    </Badge>
+                  </label>
+                );
+              })}
+              {filteredRuleSets.length === 0 && (
+                <p className="py-4 text-center text-xs text-muted-foreground">
+                  No matching rule sets found in <code className="font-mono">rule-sets/</code>.
+                </p>
+              )}
+            </div>
+          </div>
+          <DialogFooter>
+            <Button size="sm" onClick={() => setPickerRuleIdx(undefined)}>
+              Done
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}

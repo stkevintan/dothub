@@ -135,6 +135,15 @@ export interface SubNodeRef {
   enabled: boolean;
 }
 
+export interface RuleProfileSummary {
+  name: string;
+  groups: { name: string; type: string }[];
+  ruleSets: { name: string; kind: "local" | "remote" | "inline" | "missing" }[];
+  ruleCount: number;
+  final?: string;
+  error?: string;
+}
+
 export interface SubscriptionView {
   name: string;
   version: number;
@@ -147,7 +156,14 @@ export interface SubscriptionView {
 }
 
 export const subsApi = {
-  list: () => get<{ rules: string[]; nodes: SubNodeRef[]; tags: string[]; subscriptions: SubscriptionView[] }>("/subscriptions"),
+  list: () =>
+    get<{
+      rules: string[];
+      ruleSummaries?: RuleProfileSummary[];
+      nodes: SubNodeRef[];
+      tags: string[];
+      subscriptions: SubscriptionView[];
+    }>("/subscriptions"),
   create: (name: string, rules: string, nodes?: SubSelection) => send<{ ok: true; version: number }>("POST", "/subscriptions", { name, rules, nodes }),
   update: (name: string, rules: string, nodes: SubSelection | undefined, baseVersion: number) =>
     send<{ ok: true; version: number }>("PUT", `/subscriptions/${encodeURIComponent(name)}`, { rules, nodes, baseVersion }),
