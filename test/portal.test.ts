@@ -1599,6 +1599,13 @@ describe("visual routing editor & subscription rule summaries", () => {
     expect(delNode.status).toBe(422);
     expect(((await delNode.json()) as { error: string }).error).toContain('would break subscription "pinned-sub"');
 
+    // Creating a node whose name collides with a group in an inline subscription is rejected
+    const collideNode = await req("/ui/api/nodes", "POST", {
+      link: "trojan://pw@x.example:443#Pinned",
+    });
+    expect(collideNode.status).toBe(400);
+    expect(((await collideNode.json()) as { error: string }).error).toContain("rule-group or built-in name");
+
     // Client defaults API: built-in -> override -> stale 409 -> reset
     const cd0 = await (await req("/ui/api/client-defaults")).json() as {
       mihomo: { customized: boolean; content: string; version: number };
@@ -1610,7 +1617,7 @@ describe("visual routing editor & subscription rule summaries", () => {
 
     const customMihomo = cd0.mihomo.content.replace("log-level: warning", "log-level: info");
     const cdPut = await req("/ui/api/client-defaults", "PUT", { target: "mihomo", content: customMihomo, baseVersion: 0 });
-    expect(cdPut.status, await cdPut.clone().text()).toBe(200);
+    expect(cdPut.status).toBe(200);
     const cd1 = await (await req("/ui/api/client-defaults")).json() as {
       mihomo: { customized: boolean; content: string; version: number };
     };
