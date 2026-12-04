@@ -3,6 +3,7 @@
  * Credentials (`config_enc`, `token_enc`) are encrypted at rest with AES-256-GCM (`ENCRYPTION_KEY`).
  */
 import { decryptJson, decryptText, encryptJson, encryptText, randomToken, sha256Hex } from "../../src/crypto.js";
+import { DEFAULT_MIHOMO_BASE_YAML, DEFAULT_SINGBOX_BASE_JSON } from "../../src/default-bases.js";
 import { collectRuleSets } from "../../src/lists.js";
 import { render, type Rendered, type TaggedNode } from "../../src/render/index.js";
 import type { Node } from "../../src/schema.js";
@@ -38,6 +39,7 @@ export interface NodeRecord {
 export interface SubRow {
   name: string;
   rules: string;
+  routing_yaml?: string | null;
   nodes_json: string | null;
   token_hash: string;
   token_enc: string;
@@ -49,6 +51,7 @@ export interface SubRow {
 export interface SubRecord {
   name: string;
   rules: string;
+  routing_yaml: string | null;
   nodes: Selection;
   token_hash: string;
   token_enc: string;
@@ -107,6 +110,7 @@ function toSubRecord(r: SubRow): SubRecord {
   return {
     name: r.name,
     rules: r.rules,
+    routing_yaml: typeof r.routing_yaml === "string" && r.routing_yaml.trim() ? r.routing_yaml : null,
     nodes,
     token_hash: r.token_hash,
     token_enc: r.token_enc,
@@ -227,14 +231,14 @@ export class ProxyStore {
 
   async listSubs(): Promise<SubRecord[]> {
     const r = await this.db
-      .prepare("SELECT name, rules, nodes_json, token_hash, token_enc, version, updated_at, updated_by FROM proxy_subscriptions ORDER BY name")
+      .prepare("SELECT name, rules, routing_yaml, nodes_json, token_hash, token_enc, version, updated_at, updated_by FROM proxy_subscriptions ORDER BY name")
       .all<SubRow>();
     return r.results.map(toSubRecord);
   }
 
   async getSub(name: string): Promise<SubRecord | null> {
     const r = await this.db
-      .prepare("SELECT name, rules, nodes_json, token_hash, token_enc, version, updated_at, updated_by FROM proxy_subscriptions WHERE name = ?1")
+      .prepare("SELECT name, rules, routing_yaml, nodes_json, token_hash, token_enc, version, updated_at, updated_by FROM proxy_subscriptions WHERE name = ?1")
       .bind(name)
       .first<SubRow>();
     return r ? toSubRecord(r) : null;
@@ -242,7 +246,7 @@ export class ProxyStore {
 
   async findSubByTokenHash(tokenHash: string): Promise<SubRecord | null> {
     const r = await this.db
-      .prepare("SELECT name, rules, nodes_json, token_hash, token_enc, version, updated_at, updated_by FROM proxy_subscriptions WHERE token_hash = ?1")
+      .prepare("SELECT name, rules, routing_yaml, nodes_json, token_hash, token_enc, version, updated_at, updated_by FROM proxy_subscriptions WHERE token_hash = ?1")
       .bind(tokenHash)
       .first<SubRow>();
     return r ? toSubRecord(r) : null;
@@ -252,34 +256,63 @@ export class ProxyStore {
     return decryptText(secret, sub.token_enc);
   }
 
-  async createSub(secret: string, name: string, rules: string, nodes: Selection, by: string, explicitToken?: string): Promise<{ sub: SubRecord; token: string }> {
+  async createSub(
+    secret: string,
+    name: string,
+    rules: string,
+    nodes: Selection,
+    by: string,
+    explicitToken?: string,
+    routingYaml?: string | null,
+  ): Promise<{ sub: SubRecord; token: string }> {
     const token = explicitToken || randomToken(32);
     const tokenHash = await sha256Hex(token);
     const tokenEnc = await encryptText(secret, token);
     const nodesJson = cleanSelection(nodes);
+    const normRouting = typeof routingYaml === "string" && routingYaml.trim() ? routingYaml : null;
     const at = this.now();
     await this.db
       .prepare(
-        "INSERT INTO proxy_subscriptions (name, rules, nodes_json, token_hash, token_enc, version, updated_at, updated_by) VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6, ?7)",
+        "INSERT INTO proxy_subscriptions (name, rules, routing_yaml, nodes_json, token_hash, token_enc, version, updated_at, updated_by) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7, ?8)",
       )
-      .bind(name, rules, nodesJson, tokenHash, tokenEnc, at, by)
+      .bind(name, rules, normRouting, nodesJson, tokenHash, tokenEnc, at, by)
       .run();
     return {
       token,
-      sub: { name, rules, nodes: nodesJson ? (JSON.parse(nodesJson) as Selection) : undefined, token_hash: tokenHash, token_enc: tokenEnc, version: 1, updated_at: at, updated_by: by },
+      sub: {
+        name,
+        rules,
+        routing_yaml: normRouting,
+        nodes: nodesJson ? (JSON.parse(nodesJson) as Selection) : undefined,
+        token_hash: tokenHash,
+        token_enc: tokenEnc,
+        version: 1,
+        updated_at: at,
+        updated_by: by,
+      },
     };
   }
 
-  async updateSub(name: string, rules: string, nodes: Selection, baseVersion: number, by: string): Promise<number> {
+  async updateSub(
+    name: string,
+    rules: string,
+    nodes: Selection,
+    baseVersion: number,
+    by: string,
+    routingYaml?: string | null,
+  ): Promise<number> {
     const cur = await this.getSub(name);
     if (!cur) throw new ConflictError(0, "no such subscription");
     if (cur.version !== baseVersion) throw new ConflictError(cur.version);
     const next = cur.version + 1;
     const nodesJson = cleanSelection(nodes);
+    const normRouting = routingYaml === undefined ? cur.routing_yaml : typeof routingYaml === "string" && routingYaml.trim() ? routingYaml : null;
     const at = this.now();
     const res = await this.db
-      .prepare("UPDATE proxy_subscriptions SET rules = ?2, nodes_json = ?3, version = ?4, updated_at = ?5, updated_by = ?6 WHERE name = ?1 AND version = ?7")
-      .bind(name, rules, nodesJson, next, at, by, baseVersion)
+      .prepare(
+        "UPDATE proxy_subscriptions SET rules = ?2, routing_yaml = ?3, nodes_json = ?4, version = ?5, updated_at = ?6, updated_by = ?7 WHERE name = ?1 AND version = ?8",
+      )
+      .bind(name, rules, normRouting, nodesJson, next, at, by, baseVersion)
       .run();
     if (res.meta.changes === 0) throw new ConflictError((await this.getSub(name))?.version ?? 0);
     return next;
@@ -313,6 +346,12 @@ const inDir = (files: Map<string, string>, dir: string) =>
     .map((p) => p.slice(dir.length, -5))
     .sort();
 
+/** Resolve the effective routing YAML for a subscription: inline routing_yaml first, then legacy rules/<name>.yaml. */
+export function resolveSubscriptionRoutingYaml(sub: Pick<SubRecord, "rules" | "routing_yaml">, files: Map<string, string>): string | undefined {
+  if (sub.routing_yaml && sub.routing_yaml.trim()) return sub.routing_yaml;
+  return files.get(`rules/${sub.rules}.yaml`);
+}
+
 /** Render a single subscription live from D1 (files + decrypted enabled nodes). */
 export async function renderSubscriptionLive(
   db: D1Database,
@@ -325,14 +364,11 @@ export async function renderSubscriptionLive(
   const store = new FileStore(db);
   const proxy = new ProxyStore(db);
   const files = new Map((await store.list(space)).map((f) => [f.path, f.content]));
-  const mihomoBaseYaml = files.get("base/mihomo.yaml");
-  const singboxBaseJson = files.get("base/singbox.json");
-  const rulesYaml = files.get(`rules/${sub.rules}.yaml`);
-  if (mihomoBaseYaml === undefined || singboxBaseJson === undefined) {
-    throw new Error("base/mihomo.yaml and base/singbox.json are required");
-  }
+  const mihomoBaseYaml = files.get("base/mihomo.yaml") ?? DEFAULT_MIHOMO_BASE_YAML;
+  const singboxBaseJson = files.get("base/singbox.json") ?? DEFAULT_SINGBOX_BASE_JSON;
+  const rulesYaml = resolveSubscriptionRoutingYaml(sub, files);
   if (rulesYaml === undefined) {
-    throw new Error(`rule set "${sub.rules}" does not exist`);
+    throw new Error(`routing config "${sub.rules}" does not exist`);
   }
   const ruleSets = collectRuleSets(files);
   const lists = Object.fromEntries(inDir(files, "lists/").map((n) => [n, files.get(`lists/${n}.yaml`)!]));

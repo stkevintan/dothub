@@ -15,7 +15,8 @@ import { remotePreviewApi } from "./remote-preview.js";
 import { ConflictError, FileStore } from "./store.js";
 import { subscriptionsApi } from "./subscriptions.js";
 import { tar } from "./tar.js";
-import { validateFolderMutation, validateRename, validateSpace, type Validator } from "./validate.js";
+import { DEFAULT_MIHOMO_BASE_YAML, DEFAULT_SINGBOX_BASE_JSON } from "../../src/default-bases.js";
+import { validateFolderMutation, validateRename, validateSpace, type SubscriptionRefs, type Validator } from "./validate.js";
 
 export interface Env {
   ASSETS: Fetcher;
@@ -82,14 +83,19 @@ function spaces(env: Env): Space[] {
 
 const MAX_FILE = 256 * 1024;
 
-async function referencedRules(proxy: ProxyStore): Promise<Map<string, string[]>> {
-  const out = new Map<string, string[]>();
+async function referencedRules(proxy: ProxyStore): Promise<SubscriptionRefs> {
+  const profileRefs = new Map<string, string[]>();
+  const inlineRouting = new Map<string, string>();
   for (const s of await proxy.listSubs()) {
-    const list = out.get(s.rules) ?? [];
-    list.push(s.name);
-    out.set(s.rules, list);
+    if (s.routing_yaml) {
+      inlineRouting.set(s.name, s.routing_yaml);
+    } else {
+      const list = profileRefs.get(s.rules) ?? [];
+      list.push(s.name);
+      profileRefs.set(s.rules, list);
+    }
   }
-  return out;
+  return { profileRefs, inlineRouting };
 }
 
 async function api(req: Request, url: URL, env: Env, who: Identity): Promise<Response> {
@@ -313,6 +319,61 @@ export async function handle(req: Request, env: Env, deps: Deps = defaultDeps): 
     if (route === "/nodes" || route.startsWith("/nodes/")) {
       if (!env.ENCRYPTION_KEY) return json({ error: "ENCRYPTION_KEY is not configured" }, 503);
       return nodesApi(req, route, env.ENCRYPTION_KEY, space, store, proxy, who.email);
+    }
+    if (route === "/client-defaults") {
+      const all = await store.list(space);
+      const byPath = new Map(all.map((f) => [f.path, f]));
+      if (req.method === "GET") {
+        const mihomo = byPath.get("base/mihomo.yaml");
+        const singbox = byPath.get("base/singbox.json");
+        return json({
+          mihomo: {
+            content: mihomo?.content ?? DEFAULT_MIHOMO_BASE_YAML,
+            customized: !!mihomo,
+            version: mihomo?.version ?? 0,
+            defaultContent: DEFAULT_MIHOMO_BASE_YAML,
+          },
+          singbox: {
+            content: singbox?.content ?? DEFAULT_SINGBOX_BASE_JSON,
+            customized: !!singbox,
+            version: singbox?.version ?? 0,
+            defaultContent: DEFAULT_SINGBOX_BASE_JSON,
+          },
+        });
+      }
+      if (req.method === "PUT" || req.method === "DELETE") {
+        const body = (await req.json().catch(() => null)) as { target?: unknown; content?: unknown } | null;
+        const target = body?.target === "mihomo" || body?.target === "singbox" ? body.target : undefined;
+        if (!target) return json({ error: 'target must be "mihomo" or "singbox"' }, 400);
+        const path = target === "mihomo" ? "base/mihomo.yaml" : "base/singbox.json";
+        const existing = byPath.get(path);
+        const current = new Map(all.map((f) => [f.path, f.content]));
+        if (req.method === "PUT") {
+          if (typeof body?.content !== "string" || body.content.length > MAX_FILE) {
+            return json({ error: "content must be a string up to 256 KB" }, 400);
+          }
+          current.set(path, body.content);
+        } else {
+          current.delete(path);
+        }
+        try {
+          validateSpace("proxy", current, path, await referencedRules(proxy));
+        } catch (e) {
+          return json({ error: (e as Error).message }, 422);
+        }
+        try {
+          if (req.method === "PUT") {
+            const version = await store.put(space, path, body!.content as string, existing?.version ?? 0, who.email);
+            return json({ ok: true, version });
+          }
+          if (existing) await store.delete(space, path, existing.version, who.email);
+          return json({ ok: true });
+        } catch (e) {
+          if (e instanceof ConflictError) return json({ error: e.message, version: e.current }, 409);
+          throw e;
+        }
+      }
+      return json({ error: "method not allowed" }, 405);
     }
     if (route === "/subscriptions" || route.startsWith("/subscriptions/")) {
       if (!env.ENCRYPTION_KEY) return json({ error: "ENCRYPTION_KEY is not configured" }, 503);

@@ -82,10 +82,9 @@ interface RoutingEditorProps {
   doc: RoutingDoc;
   availableRuleSets: AvailableRuleSet[];
   onChange: (next: RoutingDoc) => void;
-  onGoToSubs?: () => void;
 }
 
-export function RoutingEditor({ doc, availableRuleSets, onChange, onGoToSubs }: RoutingEditorProps) {
+export function RoutingEditor({ doc, availableRuleSets, onChange }: RoutingEditorProps) {
   const [pickerRuleIdx, setPickerRuleIdx] = useState<number>();
   const [pickerQuery, setPickerQuery] = useState("");
   const [expandedGroupIdx, setExpandedGroupIdx] = useState<Record<number, boolean>>({});
@@ -234,30 +233,20 @@ export function RoutingEditor({ doc, availableRuleSets, onChange, onGoToSubs }: 
   }, [availableRuleSets, pickerQuery]);
 
   return (
-    <div className="flex-1 overflow-auto p-3 sm:p-5">
-      <div className="mx-auto flex w-full max-w-4xl flex-col gap-5">
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
-          <span>
-            Define proxy groups and top-to-bottom routing rules. Changes sync directly to YAML — click <strong>Save</strong> when ready.
-          </span>
-          {onGoToSubs && (
-            <Button variant="outline" size="xs" onClick={onGoToSubs}>
-              Assemble in Subscriptions
-              <ArrowRight className="h-3 w-3" />
-            </Button>
-          )}
-        </div>
-
-        {/* 1. Proxy Groups */}
+    <div className="flex flex-col gap-4">
+      <div className="flex flex-col gap-4">
+        {/* Proxy Groups */}
         <section className="flex flex-col gap-2.5">
           <div className="flex items-center justify-between">
             <div>
-              <h3 className="text-sm font-semibold">1. Proxy Groups ({doc.groups.length})</h3>
+              <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                Proxy Groups ({doc.groups.length})
+              </h4>
               <p className="text-xs text-muted-foreground">
-                Outbound groups shown in your client. Nodes from a subscription are matched via Include / Exclude regex.
+                Outbound groups shown in your client. Subscription nodes match via Include / Exclude regex.
               </p>
             </div>
-            <Button variant="outline" size="xs" onClick={addGroup}>
+            <Button type="button" variant="outline" size="xs" onClick={addGroup}>
               <Plus className="h-3 w-3" />
               Add Group
             </Button>
@@ -462,21 +451,23 @@ export function RoutingEditor({ doc, availableRuleSets, onChange, onGoToSubs }: 
           </div>
         </section>
 
-        {/* 2. Routing Rules */}
+        {/* Routing Rules */}
         <section className="flex flex-col gap-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h3 className="text-sm font-semibold">2. Routing Rules ({doc.rules.length})</h3>
+              <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                Routing Rules ({doc.rules.length})
+              </h4>
               <p className="text-xs text-muted-foreground">
-                Matched in order from top to bottom. Pick rule sets directly from your Rule Sets store.
+                Matched top to bottom. Pick rule sets directly from your Rule Sets store.
               </p>
             </div>
             <div className="flex items-center gap-1.5">
-              <Button variant="outline" size="xs" onClick={() => addRule("rule_set")}>
+              <Button type="button" variant="outline" size="xs" onClick={() => addRule("rule_set")}>
                 <Plus className="h-3 w-3" />
                 Add Rule Set
               </Button>
-              <Button variant="ghost" size="xs" onClick={() => addRule("domain_suffix")}>
+              <Button type="button" variant="ghost" size="xs" onClick={() => addRule("domain_suffix")}>
                 <Plus className="h-3 w-3" />
                 Add Domain / IP
               </Button>
@@ -485,7 +476,7 @@ export function RoutingEditor({ doc, availableRuleSets, onChange, onGoToSubs }: 
 
           {doc.inlineRuleSets && Object.keys(doc.inlineRuleSets).length > 0 && (
             <div className="rounded-md border border-amber-500/30 bg-amber-500/5 px-3 py-1.5 text-[11px] text-muted-foreground">
-              This file also has {Object.keys(doc.inlineRuleSets).length} inline <code className="font-mono">rule_sets</code> definition(s); they are preserved when saving. Switch to <strong>YAML</strong> to edit them directly.
+              This routing config also has {Object.keys(doc.inlineRuleSets).length} legacy inline <code className="font-mono">rule_sets</code> definition(s); they are preserved automatically when saving.
             </div>
           )}
 
@@ -620,10 +611,10 @@ export function RoutingEditor({ doc, availableRuleSets, onChange, onGoToSubs }: 
           </div>
         </section>
 
-        {/* 3. Final Fallback */}
+        {/* Final Fallback */}
         <section className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-card px-4 py-3">
           <div>
-            <h3 className="text-sm font-semibold">3. Final Fallback</h3>
+            <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Final Fallback</h4>
             <p className="text-xs text-muted-foreground">
               Default target for traffic that does not match any rule above.
             </p>

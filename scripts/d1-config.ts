@@ -15,6 +15,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, sep } from "node:path";
 import { decryptJson, decryptText } from "../src/crypto.js";
+import { DEFAULT_MIHOMO_BASE_YAML, DEFAULT_SINGBOX_BASE_JSON } from "../src/default-bases.js";
 import { collectRuleSets } from "../src/lists.js";
 import { render, type TaggedNode } from "../src/render/index.js";
 import type { Node } from "../src/schema.js";
@@ -113,18 +114,18 @@ async function main() {
     const key = process.env.ENCRYPTION_KEY;
     if (!name || !outDir) throw new Error("render-sub requires --name and --out");
     if (!key) throw new Error("ENCRYPTION_KEY is required");
-    const subRows = query<{ name: string; rules: string; nodes_json: string | null; token_enc: string }>(
-      `SELECT name, rules, nodes_json, token_enc FROM proxy_subscriptions WHERE name = ${q(name)}`,
+    const subRows = query<{ name: string; rules: string; routing_yaml: string | null; nodes_json: string | null; token_enc: string }>(
+      `SELECT name, rules, routing_yaml, nodes_json, token_enc FROM proxy_subscriptions WHERE name = ${q(name)}`,
     );
     const sub = subRows[0];
     if (!sub) throw new Error(`subscription "${name}" not found in D1`);
     const fileRows = query<{ path: string; content: string }>(`SELECT path, content FROM files WHERE space = 'proxy'`);
     const files = new Map(fileRows.map((r) => [r.path, r.content]));
-    const rulesYaml = files.get(`rules/${sub.rules}.yaml`);
-    const mihomoBaseYaml = files.get("base/mihomo.yaml");
-    const singboxBaseJson = files.get("base/singbox.json");
-    if (!rulesYaml || !mihomoBaseYaml || !singboxBaseJson) {
-      throw new Error(`missing base templates or rules/${sub.rules}.yaml in D1`);
+    const rulesYaml = sub.routing_yaml && sub.routing_yaml.trim() ? sub.routing_yaml : files.get(`rules/${sub.rules}.yaml`);
+    const mihomoBaseYaml = files.get("base/mihomo.yaml") ?? DEFAULT_MIHOMO_BASE_YAML;
+    const singboxBaseJson = files.get("base/singbox.json") ?? DEFAULT_SINGBOX_BASE_JSON;
+    if (!rulesYaml) {
+      throw new Error(`missing inline routing and rules/${sub.rules}.yaml in D1`);
     }
     const ruleSets = collectRuleSets(files);
     const lists: Record<string, string> = {};

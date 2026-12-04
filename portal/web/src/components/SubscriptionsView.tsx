@@ -4,12 +4,13 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
-  ExternalLink,
+  CopyPlus,
   Eye,
   KeyRound,
   Pencil,
   Plus,
   QrCode,
+  Settings2,
   Trash2,
 } from "lucide-react";
 import QRCode from "qrcode";
@@ -18,12 +19,16 @@ import { toast } from "sonner";
 import {
   checkApi,
   subsApi,
+  type AvailableRuleSet,
   type RuleProfileSummary,
   type Run,
   type SubNodeRef,
   type SubSelection,
   type SubscriptionView,
 } from "../api.js";
+import { applyRoutingDoc, parseRoutingDoc, serializeRoutingDoc, type RoutingDoc } from "../routing-editor.js";
+import { ClientDefaultsDialog } from "./ClientDefaultsDialog.js";
+import { RoutingEditor } from "./RoutingEditor.js";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -45,9 +50,21 @@ import { cn } from "../lib/utils.js";
 interface SubscriptionsData {
   rules: string[];
   ruleSummaries?: RuleProfileSummary[];
+  ruleSets?: AvailableRuleSet[];
   nodes: SubNodeRef[];
   tags: string[];
   subscriptions: SubscriptionView[];
+}
+
+function starterRoutingDoc(): RoutingDoc {
+  return {
+    groups: [
+      { name: "Proxy", type: "select", members: ["Auto"], include: ".*" },
+      { name: "Auto", type: "url-test", include: ".*" },
+    ],
+    rules: [],
+    final: "Proxy",
+  };
 }
 
 function fmtFilter(f?: SubSelection): string {
@@ -87,109 +104,7 @@ function matchPreviewNodes(
   return { nodes };
 }
 
-function RuleSummaryBox({
-  summary,
-  ruleName,
-  onOpenRule,
-}: {
-  summary?: RuleProfileSummary;
-  ruleName: string;
-  onOpenRule?: (ruleName: string) => void;
-}) {
-  if (!summary) {
-    return (
-      <div className="rounded-md border bg-muted/20 px-3 py-2 text-xs text-muted-foreground">
-        Using <span className="font-mono">rules/{ruleName}.yaml</span>
-      </div>
-    );
-  }
-  if (summary.error) {
-    return (
-      <div className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
-        <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-        <div className="min-w-0 flex-1">
-          <div className="font-medium">rules/{summary.name}.yaml has an error</div>
-          <div className="mt-0.5 break-all text-[11px]">{summary.error}</div>
-        </div>
-      </div>
-    );
-  }
-  const missing = summary.ruleSets.filter((rs) => rs.kind === "missing");
-  return (
-    <div className="rounded-md border bg-muted/20 p-3 text-xs">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="font-medium text-foreground">Routing summary</span>
-          <Badge variant="outline" className="font-mono text-[10px]">
-            {summary.groups.length} groups
-          </Badge>
-          <Badge variant="outline" className="font-mono text-[10px]">
-            {summary.ruleCount} rules
-          </Badge>
-          {summary.final && (
-            <Badge variant="secondary" className="font-mono text-[10px]">
-              final → {summary.final}
-            </Badge>
-          )}
-        </div>
-        {onOpenRule && (
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            onClick={() => onOpenRule(summary.name)}
-          >
-            <ExternalLink className="h-3 w-3" />
-            Edit routing
-          </Button>
-        )}
-      </div>
-
-      {summary.groups.length > 0 && (
-        <div className="mt-2 flex flex-wrap items-center gap-1">
-          <span className="mr-1 text-[11px] text-muted-foreground">Groups:</span>
-          {summary.groups.map((g) => (
-            <Badge key={g.name} variant="secondary" className="font-mono text-[10px]" title={`${g.name} (${g.type})`}>
-              {g.name}
-            </Badge>
-          ))}
-        </div>
-      )}
-
-      {summary.ruleSets.length > 0 && (
-        <div className="mt-2 flex flex-wrap items-center gap-1">
-          <span className="mr-1 text-[11px] text-muted-foreground">Rule sets:</span>
-          {summary.ruleSets.map((rs) => (
-            <Badge
-              key={rs.name}
-              variant={rs.kind === "missing" ? "destructive" : "outline"}
-              className="gap-1 font-mono text-[10px]"
-              title={
-                rs.kind === "missing"
-                  ? `rule-sets/${rs.name}.yaml not found`
-                  : `${rs.name} (${rs.kind})`
-              }
-            >
-              <span>{rs.name}</span>
-              <span className="opacity-70">
-                {rs.kind === "local" ? "L" : rs.kind === "remote" ? "R" : rs.kind === "inline" ? "in" : "missing"}
-              </span>
-            </Badge>
-          ))}
-        </div>
-      )}
-
-      {missing.length > 0 && (
-        <p className="mt-2 flex items-center gap-1 text-[11px] text-destructive">
-          <AlertTriangle className="h-3 w-3 shrink-0" />
-          Missing {missing.length} rule set(s): {missing.map((m) => m.name).join(", ")}
-        </p>
-      )}
-    </div>
-  );
-}
-
-export function SubscriptionsView({ onOpenRule }: { onOpenRule?: (ruleName: string) => void }) {
+export function SubscriptionsView() {
   const [data, setData] = useState<SubscriptionsData>();
   const [error, setError] = useState<string>();
   const [preview, setPreview] = useState<{ name: string; format: "mihomo" | "singbox"; content: string }>();
@@ -201,6 +116,7 @@ export function SubscriptionsView({ onOpenRule }: { onOpenRule?: (ruleName: stri
   }>();
   const [editing, setEditing] = useState<SubscriptionView | "new">();
   const [confirmAction, setConfirmAction] = useState<{ kind: "rotate" | "delete"; name: string }>();
+  const [showDefaults, setShowDefaults] = useState(false);
 
   const [runs, setRuns] = useState<Run[]>([]);
   const [requestedAt, setRequestedAt] = useState<Record<string, number>>({});
@@ -209,19 +125,19 @@ export function SubscriptionsView({ onOpenRule }: { onOpenRule?: (ruleName: stri
   const mountedRef = useRef(true);
 
   const [fName, setFName] = useState("");
-  const [fRules, setFRules] = useState("default");
+  const [fCopyFrom, setFCopyFrom] = useState<string>("__blank__");
   const [fNodeMode, setFNodeMode] = useState<"all" | "custom">("all");
   const [fTags, setFTags] = useState<string[]>([]);
   const [fNames, setFNames] = useState<string[]>([]);
   const [fInclude, setFInclude] = useState("");
   const [fExclude, setFExclude] = useState("");
   const [fShowRegex, setFShowRegex] = useState(false);
+  const [fRoutingDoc, setFRoutingDoc] = useState<RoutingDoc>(() => starterRoutingDoc());
+  const [fOrigRoutingYaml, setFOrigRoutingYaml] = useState<string>();
+  const [fRoutingUnsupported, setFRoutingUnsupported] = useState<string>();
   const [fBusy, setFBusy] = useState(false);
 
-  const summaryByRule = useMemo(
-    () => new Map((data?.ruleSummaries ?? []).map((s) => [s.name, s])),
-    [data?.ruleSummaries],
-  );
+  const availableRuleSets = useMemo<AvailableRuleSet[]>(() => data?.ruleSets ?? [], [data?.ruleSets]);
 
   const draftFilter = useMemo<SubSelection | undefined>(() => {
     if (fNodeMode === "all") return undefined;
@@ -329,34 +245,79 @@ export function SubscriptionsView({ onOpenRule }: { onOpenRule?: (ruleName: stri
     }
   }
 
-  function openNew() {
+  function loadRoutingIntoForm(rawYaml?: string) {
+    setFOrigRoutingYaml(rawYaml);
+    if (!rawYaml) {
+      setFRoutingDoc(starterRoutingDoc());
+      setFRoutingUnsupported(undefined);
+      return;
+    }
+    const parsed = parseRoutingDoc(rawYaml);
+    if (parsed.ok) {
+      setFRoutingDoc(parsed.doc);
+      setFRoutingUnsupported(undefined);
+    } else {
+      setFRoutingDoc(starterRoutingDoc());
+      setFRoutingUnsupported(parsed.error);
+    }
+  }
+
+  function applySourceSub(src: SubscriptionView) {
+    const hasFilter = !!(
+      src.nodes?.tags?.length ||
+      src.nodes?.names?.length ||
+      src.nodes?.include ||
+      src.nodes?.exclude
+    );
+    setFNodeMode(hasFilter ? "custom" : "all");
+    setFTags([...(src.nodes?.tags ?? [])]);
+    setFNames([...(src.nodes?.names ?? [])]);
+    setFInclude(src.nodes?.include ?? "");
+    setFExclude(src.nodes?.exclude ?? "");
+    setFShowRegex(!!(src.nodes?.include || src.nodes?.exclude));
+    loadRoutingIntoForm(src.routingYaml);
+  }
+
+  function openNew(duplicateFrom?: SubscriptionView) {
     setEditing("new");
-    setFName("");
-    setFRules(data?.rules.includes("default") ? "default" : (data?.rules[0] ?? "default"));
-    setFNodeMode("all");
-    setFTags([]);
-    setFNames([]);
-    setFInclude("");
-    setFExclude("");
-    setFShowRegex(false);
+    if (duplicateFrom) {
+      setFName(`${duplicateFrom.name}-copy`);
+      setFCopyFrom(duplicateFrom.name);
+      applySourceSub(duplicateFrom);
+    } else {
+      setFName("");
+      setFCopyFrom("__blank__");
+      setFNodeMode("all");
+      setFTags([]);
+      setFNames([]);
+      setFInclude("");
+      setFExclude("");
+      setFShowRegex(false);
+      loadRoutingIntoForm(undefined);
+    }
   }
 
   function openEdit(s: SubscriptionView) {
-    const hasFilter = !!(
-      s.nodes?.tags?.length ||
-      s.nodes?.names?.length ||
-      s.nodes?.include ||
-      s.nodes?.exclude
-    );
     setEditing(s);
     setFName(s.name);
-    setFRules(s.rules);
-    setFNodeMode(hasFilter ? "custom" : "all");
-    setFTags([...(s.nodes?.tags ?? [])]);
-    setFNames([...(s.nodes?.names ?? [])]);
-    setFInclude(s.nodes?.include ?? "");
-    setFExclude(s.nodes?.exclude ?? "");
-    setFShowRegex(!!(s.nodes?.include || s.nodes?.exclude));
+    setFCopyFrom("__blank__");
+    applySourceSub(s);
+  }
+
+  function onSelectCopyFrom(val: string) {
+    setFCopyFrom(val);
+    if (val === "__blank__") {
+      setFNodeMode("all");
+      setFTags([]);
+      setFNames([]);
+      setFInclude("");
+      setFExclude("");
+      setFShowRegex(false);
+      loadRoutingIntoForm(undefined);
+      return;
+    }
+    const src = data?.subscriptions.find((s) => s.name === val);
+    if (src) applySourceSub(src);
   }
 
   function toggleArr(arr: string[], setter: (next: string[]) => void, val: string) {
@@ -368,11 +329,21 @@ export function SubscriptionsView({ onOpenRule }: { onOpenRule?: (ruleName: stri
     setFBusy(true);
     setError(undefined);
     try {
+      const routingYaml = fRoutingUnsupported
+        ? fOrigRoutingYaml
+        : fOrigRoutingYaml
+          ? applyRoutingDoc(fOrigRoutingYaml, fRoutingDoc)
+          : serializeRoutingDoc(fRoutingDoc);
       if (editing === "new") {
-        await subsApi.create(fName.trim(), fRules, draftFilter);
+        await subsApi.create(fName.trim(), { routingYaml, nodes: draftFilter });
         toast.success(`Created subscription "${fName.trim()}"`);
       } else {
-        await subsApi.update(editing.name, fRules, draftFilter, editing.version);
+        await subsApi.update(editing.name, {
+          rules: editing.rules,
+          routingYaml,
+          nodes: draftFilter,
+          baseVersion: editing.version,
+        });
         toast.success(`Updated subscription "${editing.name}"`);
       }
       setEditing(undefined);
@@ -438,19 +409,25 @@ export function SubscriptionsView({ onOpenRule }: { onOpenRule?: (ruleName: stri
           <div>
             <h2 className="text-base font-semibold">Subscriptions ({data?.subscriptions.length ?? 0})</h2>
             <p className="text-xs text-muted-foreground">
-              Combine your <strong>Nodes</strong> + a <strong>Routing profile</strong> into a live subscription URL or QR code for Mihomo &amp; sing-box.
+              Each subscription defines its own <strong>Nodes</strong> and <strong>Routing</strong> rules, and serves live Mihomo &amp; sing-box URLs and QR codes.
             </p>
           </div>
-          <Button size="sm" onClick={openNew}>
-            <Plus className="h-3.5 w-3.5" />
-            New Subscription
-          </Button>
+          <div className="flex items-center gap-2">
+            <Button variant="ghost" size="sm" onClick={() => setShowDefaults(true)} title="Edit built-in Mihomo & sing-box base templates">
+              <Settings2 className="h-3.5 w-3.5" />
+              Client Defaults
+            </Button>
+            <Button size="sm" onClick={() => openNew()}>
+              <Plus className="h-3.5 w-3.5" />
+              New Subscription
+            </Button>
+          </div>
         </div>
 
         <div className="flex flex-col gap-2.5">
           {data?.subscriptions.map((s) => {
             const chk = subCheckState(s.name);
-            const rs = summaryByRule.get(s.rules);
+            const rs = s.routingSummary;
             const missingRuleSets = rs?.ruleSets.filter((x) => x.kind === "missing") ?? [];
             return (
               <div
@@ -460,19 +437,15 @@ export function SubscriptionsView({ onOpenRule }: { onOpenRule?: (ruleName: stri
                 <div className="min-w-0 flex-1">
                   <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
                     <strong className="text-sm">{s.name}</strong>
-                    <button
-                      type="button"
-                      onClick={() => onOpenRule?.(s.rules)}
-                      disabled={!onOpenRule}
-                      className={cn(onOpenRule && "cursor-pointer hover:opacity-80")}
-                      title={onOpenRule ? `Open rules/${s.rules}.yaml` : undefined}
-                    >
-                      <Badge variant="info">rules/{s.rules}.yaml</Badge>
-                    </button>
                     <Badge variant={s.matched.length > 0 ? "success" : "warning"}>{s.matched.length} nodes</Badge>
                     {rs && !rs.error && (
                       <Badge variant="outline" className="font-mono text-[10px]">
-                        {rs.groups.length} groups · {rs.ruleSets.length} rule sets
+                        {rs.groups.length} groups · {rs.ruleCount} rules · {rs.ruleSets.length} rule sets
+                      </Badge>
+                    )}
+                    {rs?.final && (
+                      <Badge variant="secondary" className="font-mono text-[10px]">
+                        final → {rs.final}
                       </Badge>
                     )}
                     {missingRuleSets.length > 0 && (
@@ -501,8 +474,28 @@ export function SubscriptionsView({ onOpenRule }: { onOpenRule?: (ruleName: stri
                       </span>
                     )}
                     {s.error && <span className="text-destructive"> · {s.error}</span>}
-                    {rs?.error && <span className="text-destructive"> · {rs.error}</span>}
+                    {rs?.error && rs.error !== s.error && <span className="text-destructive"> · {rs.error}</span>}
                   </p>
+
+                  {rs && rs.ruleSets.length > 0 && (
+                    <div className="mt-1.5 flex flex-wrap items-center gap-1">
+                      {rs.ruleSets.slice(0, 10).map((item) => (
+                        <Badge
+                          key={item.name}
+                          variant={item.kind === "missing" ? "destructive" : "outline"}
+                          className="gap-1 font-mono text-[10px]"
+                        >
+                          <span>{item.name}</span>
+                          <span className="opacity-70">
+                            {item.kind === "local" ? "L" : item.kind === "remote" ? "R" : item.kind === "inline" ? "in" : "missing"}
+                          </span>
+                        </Badge>
+                      ))}
+                      {rs.ruleSets.length > 10 && (
+                        <span className="text-[11px] text-muted-foreground">+{rs.ruleSets.length - 10}</span>
+                      )}
+                    </div>
+                  )}
 
                   <div className="mt-2.5 flex flex-wrap gap-1.5">
                     {s.links && (
@@ -547,6 +540,15 @@ export function SubscriptionsView({ onOpenRule }: { onOpenRule?: (ruleName: stri
                   <Button
                     variant="ghost"
                     size="icon-xs"
+                    title="Duplicate subscription"
+                    aria-label={`Duplicate ${s.name}`}
+                    onClick={() => openNew(s)}
+                  >
+                    <CopyPlus className="h-3.5 w-3.5" />
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="icon-xs"
                     title="Rotate token"
                     aria-label={`Rotate token for ${s.name}`}
                     onClick={() => setConfirmAction({ kind: "rotate", name: s.name })}
@@ -571,24 +573,44 @@ export function SubscriptionsView({ onOpenRule }: { onOpenRule?: (ruleName: stri
             <div className="rounded-lg border border-dashed py-8 text-center text-xs text-muted-foreground">
               <p>No subscriptions yet.</p>
               <p className="mt-1">
-                Click <strong>New Subscription</strong> to pick your nodes and a routing profile, and get a ready-to-scan link.
+                Click <strong>New Subscription</strong> to pick your nodes, configure routing rules, and get a ready-to-scan link.
               </p>
             </div>
           )}
         </div>
       </div>
 
-      {/* 3-step visual Subscription Assembler */}
+      {/* Unified Visual Subscription + Routing Editor */}
       <Dialog open={!!editing} onOpenChange={(open) => !open && setEditing(undefined)}>
-        <DialogContent className="max-h-[90dvh] max-w-2xl overflow-y-auto">
+        <DialogContent className="max-h-[92dvh] max-w-4xl overflow-y-auto">
           <DialogHeader>
-            <DialogTitle>{editing === "new" ? "Assemble Subscription" : `Edit Subscription · ${fName}`}</DialogTitle>
+            <DialogTitle>{editing === "new" ? "New Subscription" : `Edit Subscription · ${fName}`}</DialogTitle>
           </DialogHeader>
-          <div className="flex flex-col gap-4">
+          <div className="flex flex-col gap-5">
             {editing === "new" && (
-              <div className="flex flex-col gap-1.5">
-                <label className="text-xs font-semibold">1. Subscription name</label>
-                <Input value={fName} onChange={(e) => setFName(e.target.value)} placeholder="e.g. phone, mac, home" autoFocus />
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="flex flex-col gap-1.5">
+                  <label className="text-xs font-semibold">1. Subscription name</label>
+                  <Input value={fName} onChange={(e) => setFName(e.target.value)} placeholder="e.g. phone, mac, home" autoFocus />
+                </div>
+                {(data?.subscriptions.length ?? 0) > 0 && (
+                  <div className="flex flex-col gap-1.5">
+                    <label className="text-xs font-semibold">Start from (optional)</label>
+                    <Select value={fCopyFrom} onValueChange={onSelectCopyFrom}>
+                      <SelectTrigger>
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="__blank__">Blank starter (Proxy + Auto)</SelectItem>
+                        {data!.subscriptions.map((s) => (
+                          <SelectItem key={s.name} value={s.name}>
+                            Copy from "{s.name}"
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                )}
               </div>
             )}
 
@@ -726,34 +748,41 @@ export function SubscriptionsView({ onOpenRule }: { onOpenRule?: (ruleName: stri
               </div>
             </div>
 
-            <div className="flex flex-col gap-2">
+            <div className="flex flex-col gap-2 border-t pt-4">
               <label className="text-xs font-semibold">
-                {editing === "new" ? "3. Choose routing profile" : "2. Choose routing profile"}
+                {editing === "new" ? "3. Routing" : "2. Routing"}
               </label>
-              <Select value={fRules} onValueChange={setFRules}>
-                <SelectTrigger>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {(data?.rules ?? ["default"]).map((r) => (
-                    <SelectItem key={r} value={r}>
-                      rules/{r}.yaml
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-              <RuleSummaryBox
-                summary={summaryByRule.get(fRules)}
-                ruleName={fRules}
-                onOpenRule={
-                  onOpenRule
-                    ? (name) => {
-                        setEditing(undefined);
-                        onOpenRule(name);
-                      }
-                    : undefined
-                }
-              />
+              {fRoutingUnsupported ? (
+                <div className="flex items-start justify-between gap-3 rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-xs">
+                  <div className="space-y-1">
+                    <div className="font-medium text-amber-800 dark:text-amber-300">
+                      Existing routing uses unsupported syntax
+                    </div>
+                    <div className="text-muted-foreground">{fRoutingUnsupported}</div>
+                    <div className="text-muted-foreground">
+                      Saving keeps the existing routing untouched, or reset to the visual starter below.
+                    </div>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    onClick={() => {
+                      setFRoutingUnsupported(undefined);
+                      setFOrigRoutingYaml(undefined);
+                      setFRoutingDoc(starterRoutingDoc());
+                    }}
+                  >
+                    Reset to starter
+                  </Button>
+                </div>
+              ) : (
+                <RoutingEditor
+                  doc={fRoutingDoc}
+                  availableRuleSets={availableRuleSets}
+                  onChange={setFRoutingDoc}
+                />
+              )}
             </div>
           </div>
           <DialogFooter>
@@ -770,6 +799,8 @@ export function SubscriptionsView({ onOpenRule }: { onOpenRule?: (ruleName: stri
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {showDefaults && <ClientDefaultsDialog onClose={() => setShowDefaults(false)} />}
 
       {/* QR Code Dialog */}
       <Dialog open={!!qrState} onOpenChange={(open) => !open && setQrState(undefined)}>

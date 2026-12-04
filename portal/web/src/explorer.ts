@@ -153,43 +153,19 @@ function fileIcon(path: string): string {
   return "pi pi-file-edit";
 }
 
-/** Build nested ExplorerTreeNode[] for the Proxy Rules space (ROUTING / RULE SETS / TEMPLATES). */
+/** Build nested ExplorerTreeNode[] for the Proxy Rule Sets explorer (routing lives in Subscriptions; base templates are built-in). */
 export function buildProxyTreeNodes(files: Iterable<StoredFile>, extraDirs: Iterable<string> = []): PrimeTreeNode[] {
   const g = groupProxyFiles(files);
-  const routingDirs: string[] = [];
   const ruleSetDirs: string[] = [];
-  const templateDirs: string[] = [];
   for (const raw of extraDirs) {
     const clean = raw.replace(/^\/+|\/+$/g, "");
     if (!clean) continue;
-    if (clean.startsWith("rules/")) {
-      const rel = clean.slice("rules/".length);
-      if (rel) routingDirs.push(rel);
-    } else if (clean.startsWith("rule-sets/")) {
+    if (clean.startsWith("rule-sets/")) {
       const rel = clean.slice("rule-sets/".length);
       if (rel) ruleSetDirs.push(rel);
-    } else if (!RESERVED_TEMPLATE_ROOTS.has(clean.split("/")[0]!)) {
-      templateDirs.push(clean);
     }
   }
   return [
-    {
-      key: "sec:routing",
-      label: "ROUTING",
-      icon: "pi pi-directions",
-      selectable: false,
-      data: { kind: "section", section: "routing", dir: "rules/", count: g.routing.length } satisfies ExplorerNodeData,
-      children: buildRelativeTreeNodes(
-        g.routing.map((f) => ({
-          file: f,
-          rel: f.path.replace(/^rules\//, ""),
-          prefix: "rules/",
-        })),
-        "sec:routing:",
-        "rules/",
-        routingDirs,
-      ),
-    },
     {
       key: "sec:ruleSets",
       label: "RULE SETS",
@@ -206,23 +182,6 @@ export function buildProxyTreeNodes(files: Iterable<StoredFile>, extraDirs: Iter
         "sec:ruleSets:",
         "rule-sets/",
         ruleSetDirs,
-      ),
-    },
-    {
-      key: "sec:templates",
-      label: "TEMPLATES",
-      icon: "pi pi-cog",
-      selectable: false,
-      data: { kind: "section", section: "templates", dir: "", count: g.templates.length } satisfies ExplorerNodeData,
-      children: buildRelativeTreeNodes(
-        g.templates.map((f) => ({
-          file: f,
-          rel: f.path,
-          prefix: "",
-        })),
-        "sec:templates:",
-        "",
-        templateDirs,
       ),
     },
   ];

@@ -186,14 +186,12 @@ export function NewFileDialog({ space, initialDir = "", lockedPreset, existing, 
         <div className="flex flex-col gap-3">
           {isProxy && !lockedPreset && (
             <div className="flex flex-col gap-1.5">
-              <label className="text-xs font-medium">File type</label>
+              <label className="text-xs font-medium">Rule set type</label>
               <div className="grid grid-cols-2 gap-1.5">
                 {(
                   [
                     ["rule-local", "Local Rule"],
                     ["rule-remote", "Remote Rule"],
-                    ["routing", "Routing Profile"],
-                    ["custom", "Custom"],
                   ] as const
                 ).map(([id, label]) => (
                   <Button
