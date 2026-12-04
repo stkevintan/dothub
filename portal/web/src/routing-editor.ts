@@ -256,49 +256,60 @@ function updateSeqPreservingNodes(
   const useFlow =
     opts?.preferFlow ?? (existingSeq && existingSeq.items.length > 0 ? flowCount >= existingSeq.items.length / 2 : false);
   const used = new Set<unknown>();
-  const nextNodes: unknown[] = [];
+  const nextNodes: Array<unknown | undefined> = new Array(nextItems.length).fill(undefined);
 
-  for (const plain of nextItems) {
-    const ck = canonicalKey(plain);
-    const exactList = exactPool.get(ck);
-    let reused: unknown | undefined;
-    if (exactList) {
-      while (exactList.length > 0) {
-        const cand = exactList.shift()!;
+  // Pass 1: exact matches (keeps untouched items + comments across reorders)
+  for (let i = 0; i < nextItems.length; i++) {
+    const plain = nextItems[i]!;
+    const exactList = exactPool.get(canonicalKey(plain));
+    if (!exactList) continue;
+    while (exactList.length > 0) {
+      const cand = exactList.shift()!;
+      if (!used.has(cand)) {
+        used.add(cand);
+        nextNodes[i] = cand;
+        break;
+      }
+    }
+  }
+
+  // Pass 2: key matches (e.g. group with same name whose fields changed)
+  if (opts?.matchByKey) {
+    for (let i = 0; i < nextItems.length; i++) {
+      if (nextNodes[i] !== undefined) continue;
+      const plain = nextItems[i]!;
+      const id = plain[opts.matchByKey];
+      if (typeof id !== "string") continue;
+      const klist = keyPool.get(id);
+      if (!klist) continue;
+      while (klist.length > 0) {
+        const cand = klist.shift()!;
         if (!used.has(cand)) {
-          reused = cand;
+          used.add(cand);
+          patchYamlMap(doc, cand, plain);
+          nextNodes[i] = cand;
           break;
         }
       }
     }
-    if (reused) {
-      used.add(reused);
-      nextNodes.push(reused);
+  }
+
+  // Pass 3: positional fallback (preserves comments on group renames and in-place rule edits)
+  for (let i = 0; i < nextItems.length; i++) {
+    if (nextNodes[i] !== undefined) continue;
+    const plain = nextItems[i]!;
+    const posCand = existingSeq?.items[i];
+    if (posCand && isMap(posCand) && !used.has(posCand)) {
+      used.add(posCand);
+      patchYamlMap(doc, posCand, plain);
+      nextNodes[i] = posCand;
       continue;
     }
-
-    if (opts?.matchByKey && typeof plain[opts.matchByKey] === "string") {
-      const klist = keyPool.get(plain[opts.matchByKey] as string);
-      if (klist) {
-        while (klist.length > 0) {
-          const cand = klist.shift()!;
-          if (!used.has(cand)) {
-            used.add(cand);
-            patchYamlMap(doc, cand, plain);
-            nextNodes.push(cand);
-            reused = cand;
-            break;
-          }
-        }
-      }
-    }
-    if (reused) continue;
-
     const node = doc.createNode(plain);
     if (useFlow && isMap(node)) {
       node.flow = true;
     }
-    nextNodes.push(node);
+    nextNodes[i] = node;
   }
 
   if (existingSeq) {

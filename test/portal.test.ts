@@ -1350,6 +1350,25 @@ describe("visual routing editor & subscription rule summaries", () => {
       expect(reparsedUpdated.doc.rules).toEqual(parsedDefault.doc.rules);
     }
 
+    // Renaming a group and editing a rule in place also preserve comments
+    const editedDoc = {
+      ...parsedDefault.doc,
+      groups: parsedDefault.doc.groups.map((g) => (g.name === "Proxy" ? { ...g, name: "Main" } : g)),
+      rules: parsedDefault.doc.rules.map((r, i) =>
+        i === 2 ? { ...r, values: [...r.values, "example.ai"] } : r,
+      ),
+      final: "Main",
+    };
+    const editedYaml = applyRoutingDoc(defaultYaml, editedDoc);
+    expect(editedYaml).toContain("# every node, after the explicit members");
+    const reparsedEdited = parseRoutingDoc(editedYaml);
+    expect(reparsedEdited.ok).toBe(true);
+    if (reparsedEdited.ok) {
+      expect(reparsedEdited.doc.groups[0]?.name).toBe("Main");
+      expect(reparsedEdited.doc.rules[2]?.values).toContain("example.ai");
+      expect(reparsedEdited.doc.final).toBe("Main");
+    }
+
     // Unknown top-level key refuses visual editing so raw YAML is never dropped
     const unsupported = parseRoutingDoc("final: DIRECT\ncustom_ext: 1\n");
     expect(unsupported.ok).toBe(false);
