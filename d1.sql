@@ -8,6 +8,7 @@ INSERT INTO "d1_migrations" ("id","name","applied_at") VALUES(1,'0001_files.sql'
 INSERT INTO "d1_migrations" ("id","name","applied_at") VALUES(2,'0002_rules_dir.sql','2026-11-29 16:12:25');
 INSERT INTO "d1_migrations" ("id","name","applied_at") VALUES(3,'0003_nodes_and_subs.sql','2026-12-03 06:19:24');
 INSERT INTO "d1_migrations" ("id","name","applied_at") VALUES(4,'0004_dotfiles_tokens.sql','2026-12-03 06:54:29');
+INSERT INTO "d1_migrations" ("id","name","applied_at") VALUES(5,'0005_sub_routing_yaml.sql','2026-12-04 07:56:11');
 CREATE TABLE files (
   space TEXT NOT NULL,
   path TEXT NOT NULL,
@@ -102,8 +103,8 @@ CREATE TABLE proxy_subscriptions (
   version INTEGER NOT NULL DEFAULT 1,
   updated_at TEXT NOT NULL,
   updated_by TEXT NOT NULL
-);
-INSERT INTO "proxy_subscriptions" ("name","rules","nodes_json","token_hash","token_enc","version","updated_at","updated_by") VALUES('test','default','{"names":["divcat","xizao","wasmer"]}','c05cfebdeadd5802128a61a5012a7ebef11ed86f2654bef2dfb73ae9b4738b65','v1:gsLCwG8p/ySXmb6A:fbXyM58S0lZA5ly22JbGbqfO9Lnj4shr5jyYd0/+8Py7gZ+Gth2TML0dZcYRJBgg',1,'2026-12-03T06:26:15.700Z','migrate-warden');
+, routing_yaml TEXT);
+INSERT INTO "proxy_subscriptions" ("name","rules","nodes_json","token_hash","token_enc","version","updated_at","updated_by","routing_yaml") VALUES('test','default','{"names":["divcat","xizao","wasmer"]}','c05cfebdeadd5802128a61a5012a7ebef11ed86f2654bef2dfb73ae9b4738b65','v1:gsLCwG8p/ySXmb6A:fbXyM58S0lZA5ly22JbGbqfO9Lnj4shr5jyYd0/+8Py7gZ+Gth2TML0dZcYRJBgg',1,'2026-12-03T06:26:15.700Z','migrate-warden',NULL);
 CREATE TABLE dotfiles_tokens (
   name       TEXT PRIMARY KEY,
   system     TEXT NOT NULL,
@@ -113,4 +114,4 @@ CREATE TABLE dotfiles_tokens (
   updated_by TEXT NOT NULL
 );
 DELETE FROM sqlite_sequence;
-INSERT INTO "sqlite_sequence" ("name","seq") VALUES('d1_migrations',4);
+INSERT INTO "sqlite_sequence" ("name","seq") VALUES('d1_migrations',5);
