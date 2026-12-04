@@ -1,4 +1,4 @@
-import { parse, stringify } from "yaml";
+import { isMap, isSeq, parse, parseDocument, stringify, type Document, type YAMLMap, type YAMLSeq } from "yaml";
 import type { StoredFile } from "./api.js";
 import { ruleSetKind } from "./explorer.js";
 
@@ -161,28 +161,197 @@ export function parseRoutingDoc(yamlText: string): ParseRoutingResult {
   return { ok: true, doc: { groups, rules, final: finalTarget, inlineRuleSets } };
 }
 
+function groupToPlain(g: RoutingGroup): Record<string, unknown> {
+  const entry: Record<string, unknown> = { name: g.name, type: g.type };
+  if (g.members && g.members.length > 0) entry.members = g.members;
+  if (g.include) entry.include = g.include;
+  if (g.exclude) entry.exclude = g.exclude;
+  if (g.providers && g.providers.length > 0) entry.providers = g.providers;
+  if (g.url) entry.url = g.url;
+  if (g.interval !== undefined && Number.isFinite(g.interval) && g.interval > 0) entry.interval = g.interval;
+  return entry;
+}
+
+function ruleToPlain(r: RoutingRule): Record<string, unknown> {
+  return {
+    [r.matcher]: r.values,
+    target: r.target,
+  };
+}
+
 export function serializeRoutingDoc(doc: RoutingDoc): string {
   const out: Record<string, unknown> = {
-    groups: doc.groups.map((g) => {
-      const entry: Record<string, unknown> = { name: g.name, type: g.type };
-      if (g.members && g.members.length > 0) entry.members = g.members;
-      if (g.include) entry.include = g.include;
-      if (g.exclude) entry.exclude = g.exclude;
-      if (g.providers && g.providers.length > 0) entry.providers = g.providers;
-      if (g.url) entry.url = g.url;
-      if (g.interval !== undefined && Number.isFinite(g.interval) && g.interval > 0) entry.interval = g.interval;
-      return entry;
-    }),
+    groups: doc.groups.map(groupToPlain),
   };
   if (doc.inlineRuleSets && Object.keys(doc.inlineRuleSets).length > 0) {
     out.rule_sets = doc.inlineRuleSets;
   }
-  out.rules = doc.rules.map((r) => ({
-    [r.matcher]: r.values,
-    target: r.target,
-  }));
+  out.rules = doc.rules.map(ruleToPlain);
   out.final = doc.final;
   return stringify(out, { lineWidth: 0 });
+}
+
+function canonicalKey(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalKey).join(",")}]`;
+  if (value && typeof value === "object") {
+    const obj = value as Record<string, unknown>;
+    const keys = Object.keys(obj).sort();
+    return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalKey(obj[k])}`).join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+
+function patchYamlMap(doc: Document, map: YAMLMap, next: Record<string, unknown>): void {
+  const nextKeys = new Set(Object.keys(next));
+  // Remove deleted keys
+  for (const pair of [...map.items]) {
+    const key = String(pair.key);
+    if (!nextKeys.has(key)) {
+      map.delete(key);
+    }
+  }
+  // Update changed keys or add new ones while keeping unchanged nodes (and their comments)
+  for (const [k, v] of Object.entries(next)) {
+    const existing = map.get(k, true);
+    if (existing && typeof existing === "object" && "toJSON" in existing && typeof existing.toJSON === "function") {
+      if (canonicalKey(existing.toJSON()) === canonicalKey(v)) continue;
+    } else if (canonicalKey(existing) === canonicalKey(v)) {
+      continue;
+    }
+    map.set(k, doc.createNode(v));
+  }
+}
+
+function updateSeqPreservingNodes(
+  doc: Document,
+  existingSeq: YAMLSeq | undefined,
+  nextItems: Record<string, unknown>[],
+  opts?: { matchByKey?: string; preferFlow?: boolean },
+): YAMLSeq {
+  const exactPool = new Map<string, unknown[]>();
+  const keyPool = new Map<string, YAMLMap[]>();
+  let flowCount = 0;
+
+  if (existingSeq) {
+    for (const item of existingSeq.items) {
+      if (isMap(item)) {
+        if (item.flow) flowCount++;
+        const json = item.toJSON();
+        const ck = canonicalKey(json);
+        const list = exactPool.get(ck) ?? [];
+        list.push(item);
+        exactPool.set(ck, list);
+        if (opts?.matchByKey && json && typeof json === "object") {
+          const id = (json as Record<string, unknown>)[opts.matchByKey];
+          if (typeof id === "string") {
+            const klist = keyPool.get(id) ?? [];
+            klist.push(item);
+            keyPool.set(id, klist);
+          }
+        }
+      }
+    }
+  }
+
+  const useFlow =
+    opts?.preferFlow ?? (existingSeq && existingSeq.items.length > 0 ? flowCount >= existingSeq.items.length / 2 : false);
+  const used = new Set<unknown>();
+  const nextNodes: unknown[] = [];
+
+  for (const plain of nextItems) {
+    const ck = canonicalKey(plain);
+    const exactList = exactPool.get(ck);
+    let reused: unknown | undefined;
+    if (exactList) {
+      while (exactList.length > 0) {
+        const cand = exactList.shift()!;
+        if (!used.has(cand)) {
+          reused = cand;
+          break;
+        }
+      }
+    }
+    if (reused) {
+      used.add(reused);
+      nextNodes.push(reused);
+      continue;
+    }
+
+    if (opts?.matchByKey && typeof plain[opts.matchByKey] === "string") {
+      const klist = keyPool.get(plain[opts.matchByKey] as string);
+      if (klist) {
+        while (klist.length > 0) {
+          const cand = klist.shift()!;
+          if (!used.has(cand)) {
+            used.add(cand);
+            patchYamlMap(doc, cand, plain);
+            nextNodes.push(cand);
+            reused = cand;
+            break;
+          }
+        }
+      }
+    }
+    if (reused) continue;
+
+    const node = doc.createNode(plain);
+    if (useFlow && isMap(node)) {
+      node.flow = true;
+    }
+    nextNodes.push(node);
+  }
+
+  if (existingSeq) {
+    existingSeq.items = nextNodes;
+    return existingSeq;
+  }
+  const seq = doc.createNode(nextItems) as YAMLSeq;
+  if (useFlow) {
+    for (const item of seq.items) {
+      if (isMap(item)) item.flow = true;
+    }
+  }
+  return seq;
+}
+
+/**
+ * Apply visual editor changes back onto the original YAML text while preserving
+ * file/inline comments, `rule_sets`, and formatting of unchanged items.
+ */
+export function applyRoutingDoc(originalYaml: string, next: RoutingDoc): string {
+  const doc = parseDocument(originalYaml);
+  if (doc.errors.length > 0 || !isMap(doc.contents)) {
+    return serializeRoutingDoc(next);
+  }
+
+  const existingGroups = doc.get("groups", true);
+  const nextGroupsPlain = next.groups.map(groupToPlain);
+  const groupsSeq = updateSeqPreservingNodes(
+    doc,
+    isSeq(existingGroups) ? existingGroups : undefined,
+    nextGroupsPlain,
+    { matchByKey: "name", preferFlow: false },
+  );
+  if (!isSeq(existingGroups)) {
+    doc.set("groups", groupsSeq);
+  }
+
+  const existingRules = doc.get("rules", true);
+  const nextRulesPlain = next.rules.map(ruleToPlain);
+  const rulesSeq = updateSeqPreservingNodes(
+    doc,
+    isSeq(existingRules) ? existingRules : undefined,
+    nextRulesPlain,
+  );
+  if (!isSeq(existingRules)) {
+    doc.set("rules", rulesSeq);
+  }
+
+  if (doc.get("final") !== next.final) {
+    doc.set("final", next.final);
+  }
+
+  return doc.toString({ lineWidth: 0 });
 }
 
 export interface AvailableRuleSet {

@@ -38,7 +38,7 @@ import {
   type RemoteTarget,
 } from "./remote-preview.js";
 import { schemaForPath } from "./schemas.js";
-import { listAvailableRuleSets, parseRoutingDoc, serializeRoutingDoc } from "./routing-editor.js";
+import { applyRoutingDoc, listAvailableRuleSets, parseRoutingDoc } from "./routing-editor.js";
 import { CodeEditor } from "./components/CodeEditor.js";
 import { DotfilesView } from "./components/DotfilesView.js";
 import { HistoryDialog } from "./components/HistoryDialog.js";
@@ -643,6 +643,12 @@ export function App() {
     () => (currentRuleName ? parseRoutingDoc(draft) : undefined),
     [currentRuleName, draft],
   );
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+  useEffect(() => {
+    if (!currentRuleName) return;
+    setRoutingViewMode(parseRoutingDoc(draftRef.current).ok ? "visual" : "yaml");
+  }, [current?.path, docEpoch, currentRuleName]);
   const showVisualRouting = !!currentRuleName && routingViewMode === "visual" && !!parsedRouting?.ok;
 
   const currentRuleCheck = useMemo(() => {
@@ -1464,7 +1470,7 @@ export function App() {
                       <RoutingEditor
                         doc={parsedRouting.doc}
                         availableRuleSets={availableRuleSets}
-                        onChange={(next) => setCurrentDraft(serializeRoutingDoc(next))}
+                        onChange={(next) => setCurrentDraft(applyRoutingDoc(draft, next))}
                         onGoToSubs={() => switchSection("subs")}
                       />
                     ) : (

@@ -89,6 +89,7 @@ export function RoutingEditor({ doc, availableRuleSets, onChange, onGoToSubs }: 
   const [pickerRuleIdx, setPickerRuleIdx] = useState<number>();
   const [pickerQuery, setPickerQuery] = useState("");
   const [expandedGroupIdx, setExpandedGroupIdx] = useState<Record<number, boolean>>({});
+  const [groupNameDrafts, setGroupNameDrafts] = useState<Record<number, string>>({});
 
   const ruleSetByName = useMemo(() => {
     const m = new Map<string, AvailableRuleSet>();
@@ -110,13 +111,48 @@ export function RoutingEditor({ doc, availableRuleSets, onChange, onGoToSubs }: 
   }, [doc.groups]);
 
   function updateGroup(idx: number, patch: Partial<RoutingGroup>) {
-    const groups = doc.groups.map((g, i) => (i === idx ? { ...g, ...patch } : g));
+    const groups = doc.groups.map((g, i) => {
+      if (i !== idx) return g;
+      const next: RoutingGroup = { ...g, ...patch };
+      // url-test / fallback groups cannot include DIRECT or REJECT as members.
+      if (next.type !== "select" && next.members?.length) {
+        const cleaned = next.members.filter((m) => m !== "DIRECT" && m !== "REJECT");
+        next.members = cleaned.length ? cleaned : undefined;
+      }
+      return next;
+    });
     onChange({ ...doc, groups });
+  }
+
+  function renameGroup(idx: number, rawNewName: string) {
+    setGroupNameDrafts((prev) => {
+      if (!(idx in prev)) return prev;
+      const next = { ...prev };
+      delete next[idx];
+      return next;
+    });
+    const oldName = doc.groups[idx]?.name;
+    const newName = rawNewName.trim();
+    if (!oldName || !newName || newName === oldName) return;
+    if (newName === "DIRECT" || newName === "REJECT") return;
+    if (doc.groups.some((g, i) => i !== idx && g.name === newName)) return;
+
+    const groups = doc.groups.map((g, i) => {
+      const members = g.members?.map((m) => (m === oldName ? newName : m));
+      if (i === idx) {
+        return { ...g, name: newName, ...(members ? { members } : {}) };
+      }
+      return members ? { ...g, members } : g;
+    });
+    const rules = doc.rules.map((r) => (r.target === oldName ? { ...r, target: newName } : r));
+    const final = doc.final === oldName ? newName : doc.final;
+    onChange({ ...doc, groups, rules, final });
   }
 
   function moveGroup(idx: number, delta: -1 | 1) {
     const target = idx + delta;
     if (target < 0 || target >= doc.groups.length) return;
+    setGroupNameDrafts({});
     const groups = [...doc.groups];
     const [item] = groups.splice(idx, 1);
     groups.splice(target, 0, item!);
@@ -125,8 +161,20 @@ export function RoutingEditor({ doc, availableRuleSets, onChange, onGoToSubs }: 
 
   function removeGroup(idx: number) {
     if (doc.groups.length <= 1) return;
-    const groups = doc.groups.filter((_, i) => i !== idx);
-    onChange({ ...doc, groups });
+    setGroupNameDrafts({});
+    const removedName = doc.groups[idx]?.name;
+    const remaining = doc.groups.filter((_, i) => i !== idx);
+    const fallbackTarget = remaining[0]?.name || "DIRECT";
+    const groups = remaining.map((g) => {
+      if (!removedName || !g.members?.includes(removedName)) return g;
+      const cleaned = g.members.filter((m) => m !== removedName);
+      return { ...g, members: cleaned.length ? cleaned : undefined };
+    });
+    const rules = removedName
+      ? doc.rules.map((r) => (r.target === removedName ? { ...r, target: fallbackTarget } : r))
+      : doc.rules;
+    const final = removedName && doc.final === removedName ? fallbackTarget : doc.final;
+    onChange({ ...doc, groups, rules, final });
   }
 
   function addGroup() {
@@ -217,14 +265,35 @@ export function RoutingEditor({ doc, availableRuleSets, onChange, onGoToSubs }: 
 
           <div className="flex flex-col gap-2">
             {doc.groups.map((g, idx) => {
-              const memberChoices = targetOptions.filter((t) => t !== g.name && !(g.members ?? []).includes(t));
+              const memberChoices = targetOptions.filter(
+                (t) =>
+                  t !== g.name &&
+                  !(g.members ?? []).includes(t) &&
+                  (g.type === "select" || (t !== "DIRECT" && t !== "REJECT")),
+              );
               const showAdvanced = !!expandedGroupIdx[idx] || !!g.exclude || !!g.url || (g.providers?.length ?? 0) > 0;
               return (
                 <div key={idx} className="rounded-lg border bg-card p-3">
                   <div className="flex flex-wrap items-center gap-2">
                     <Input
-                      value={g.name}
-                      onChange={(e) => updateGroup(idx, { name: e.target.value })}
+                      value={groupNameDrafts[idx] ?? g.name}
+                      onChange={(e) => setGroupNameDrafts((prev) => ({ ...prev, [idx]: e.target.value }))}
+                      onBlur={() => {
+                        if (idx in groupNameDrafts) renameGroup(idx, groupNameDrafts[idx]!);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.currentTarget.blur();
+                        } else if (e.key === "Escape") {
+                          setGroupNameDrafts((prev) => {
+                            if (!(idx in prev)) return prev;
+                            const next = { ...prev };
+                            delete next[idx];
+                            return next;
+                          });
+                          e.currentTarget.blur();
+                        }
+                      }}
                       placeholder="Group name"
                       className="h-8 w-36 font-medium sm:w-44"
                     />

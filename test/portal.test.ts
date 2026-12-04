@@ -1332,6 +1332,24 @@ describe("visual routing editor & subscription rule summaries", () => {
     const reparsed = parseRoutingDoc(out);
     expect(reparsed).toEqual(parsed);
 
+    // applyRoutingDoc preserves comments and formatting of defaults/rules/default.yaml
+    const { readFileSync } = await import("node:fs");
+    const { applyRoutingDoc } = await import("../portal/web/src/routing-editor.js");
+    const defaultYaml = readFileSync("defaults/rules/default.yaml", "utf8");
+    const parsedDefault = parseRoutingDoc(defaultYaml);
+    expect(parsedDefault.ok).toBe(true);
+    if (!parsedDefault.ok) return;
+    const updatedYaml = applyRoutingDoc(defaultYaml, { ...parsedDefault.doc, final: "DIRECT" });
+    expect(updatedYaml).toContain('base/singbox.json refers to the group "Proxy"');
+    expect(updatedYaml).toContain("# every node, after the explicit members");
+    const reparsedUpdated = parseRoutingDoc(updatedYaml);
+    expect(reparsedUpdated.ok).toBe(true);
+    if (reparsedUpdated.ok) {
+      expect(reparsedUpdated.doc.final).toBe("DIRECT");
+      expect(reparsedUpdated.doc.groups).toEqual(parsedDefault.doc.groups);
+      expect(reparsedUpdated.doc.rules).toEqual(parsedDefault.doc.rules);
+    }
+
     // Unknown top-level key refuses visual editing so raw YAML is never dropped
     const unsupported = parseRoutingDoc("final: DIRECT\ncustom_ext: 1\n");
     expect(unsupported.ok).toBe(false);

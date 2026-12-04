@@ -233,9 +233,14 @@ export function SubscriptionsView({ onOpenRule }: { onOpenRule?: (ruleName: stri
     return Object.keys(filter).length ? filter : undefined;
   }, [fNodeMode, fTags, fNames, fInclude, fExclude]);
 
+  const enabledNodes = useMemo(
+    () => (data?.nodes ?? []).filter((n) => n.enabled),
+    [data?.nodes],
+  );
+
   const liveMatch = useMemo(
-    () => matchPreviewNodes(data?.nodes ?? [], draftFilter),
-    [data?.nodes, draftFilter],
+    () => matchPreviewNodes(enabledNodes, draftFilter),
+    [enabledNodes, draftFilter],
   );
 
   async function load() {
@@ -601,7 +606,7 @@ export function SubscriptionsView({ onOpenRule }: { onOpenRule?: (ruleName: stri
                       fNodeMode === "all" ? "bg-background text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground",
                     )}
                   >
-                    All enabled ({data?.nodes.length ?? 0})
+                    All enabled ({enabledNodes.length})
                   </button>
                   <button
                     type="button"
@@ -637,9 +642,16 @@ export function SubscriptionsView({ onOpenRule }: { onOpenRule?: (ruleName: stri
                       <span className="text-[11px] font-medium text-muted-foreground">Pin specific nodes</span>
                       <div className="flex max-h-36 flex-wrap gap-2.5 overflow-y-auto">
                         {data!.nodes.map((n) => (
-                          <label key={n.name} className="flex items-center gap-1.5 text-xs cursor-pointer">
+                          <label
+                            key={n.name}
+                            className={cn(
+                              "flex items-center gap-1.5 text-xs cursor-pointer",
+                              !n.enabled && "text-muted-foreground",
+                            )}
+                          >
                             <Checkbox checked={fNames.includes(n.name)} onCheckedChange={() => toggleArr(fNames, setFNames, n.name)} />
                             <span>{n.name}</span>
+                            {!n.enabled && <span className="text-[10px]">(disabled)</span>}
                           </label>
                         ))}
                       </div>
