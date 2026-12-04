@@ -30,3 +30,32 @@ export function mirrored(url: string, mirror: string): string | undefined {
   const path = `${m[1]}/${m[2]}`;
   return mirrorUpstream(path) ? `${mirror.replace(/\/+$/, "")}/${path}` : undefined;
 }
+
+/**
+ * Loyalsoldier/clash-rules files pre-compiled to sing-box binary `.srs` by GitHub Actions
+ * (`build-srs.yml`) and deployed as Cloudflare Workers static assets under `/srs/loyalsoldier/`.
+ */
+export const PRECOMPILED_LOYALSOLDIER_SRS = new Set([
+  "applications",
+  "apple",
+  "cncidr",
+  "direct",
+  "gfw",
+  "google",
+  "icloud",
+  "lancidr",
+  "private",
+  "proxy",
+  "reject",
+  "telegramcidr",
+  "tld-not-cn",
+]);
+
+const LOYALSOLDIER_RAW = /^https:\/\/raw\.githubusercontent\.com\/Loyalsoldier\/clash-rules\/release\/([a-z0-9-]+)\.txt$/;
+
+/** Pre-compiled `.srs` asset path (e.g. "/srs/loyalsoldier/reject.srs") for a known Clash rule URL, or undefined. */
+export function precompiledSrsPath(mihomoUrl: string): string | undefined {
+  const m = mihomoUrl.match(LOYALSOLDIER_RAW);
+  if (!m || !PRECOMPILED_LOYALSOLDIER_SRS.has(m[1]!)) return undefined;
+  return `/srs/loyalsoldier/${m[1]}.srs`;
+}

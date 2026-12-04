@@ -33,12 +33,40 @@ jobs:
           npx tsx scripts/d1-config.ts push --space proxy --dir defaults --if-empty --by seed
           npx tsx scripts/d1-config.ts push --space proxy --dir defaults/rule-sets/loyalsoldier --prefix rule-sets/loyalsoldier --missing-only --by seed
 
+      - name: Cache sing-box binary
+        uses: actions/cache@v4
+        with:
+          path: .cache/bin
+          key: singbox-srs-1.14.6
+
       - name: Build portal and deploy single Worker
         env:
           ENCRYPTION_KEY: ${{ secrets.ENCRYPTION_KEY }}
           PORTAL_GITHUB_TOKEN: ${{ secrets.PORTAL_GITHUB_TOKEN }}
+          SING_BOX_VERSION: "1.14.6"
         run: |
           npm run -s build:portal
+          mkdir -p portal/dist/srs/loyalsoldier
+          if git fetch --depth=1 origin loyalsoldier-srs 2>/dev/null; then
+            git archive FETCH_HEAD | tar -x -C portal/dist/srs/loyalsoldier
+          else
+            echo "loyalsoldier-srs branch not found; compiling .srs inline..."
+            mkdir -p .cache/bin
+            if [ ! -x .cache/bin/sing-box ]; then
+              curl -fsSL "https://github.com/SagerNet/sing-box/releases/download/v${SING_BOX_VERSION}/sing-box-${SING_BOX_VERSION}-linux-amd64.tar.gz" \
+                | tar -xz -C .cache/bin --strip-components=1 "sing-box-${SING_BOX_VERSION}-linux-amd64/sing-box"
+            fi
+            npx tsx scripts/build-srs.ts --out portal/dist/srs/loyalsoldier --singbox .cache/bin/sing-box
+          fi
+          npx tsx -e '
+            import { statSync } from "node:fs";
+            import { PRECOMPILED_LOYALSOLDIER_SRS } from "./src/mirror.js";
+            for (const name of PRECOMPILED_LOYALSOLDIER_SRS) {
+              const p = `portal/dist/srs/loyalsoldier/${name}.srs`;
+              if (statSync(p).size < 4) throw new Error(`invalid or missing ${p}`);
+            }
+            console.log(`verified ${PRECOMPILED_LOYALSOLDIER_SRS.size} pre-compiled .srs assets`);
+          '
           npx wrangler deploy
           if [ -n "$ENCRYPTION_KEY" ]; then
             printf '%s' "$ENCRYPTION_KEY" | npx wrangler secret put ENCRYPTION_KEY

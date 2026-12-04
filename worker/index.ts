@@ -34,6 +34,25 @@ const FORMATS: Record<string, { key: "mihomo" | "singbox"; type: string; ext: st
 };
 
 const notFound = () => new Response("not found", { status: 404 });
+const SRS_PATH = /^\/srs\/(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-]+\.srs$/;
+
+/** Pre-compiled binary `.srs` rule sets deployed as Workers static assets (zero Worker CPU). */
+async function srsAsset(pathname: string, origin: string, method: string, env: Env): Promise<Response> {
+  if (!SRS_PATH.test(pathname) || !env.ASSETS) return notFound();
+  const res = await env.ASSETS.fetch(new Request(new URL(pathname, origin), { method }));
+  if (res.status === 404) return notFound();
+  if (!res.ok) return new Response("asset error", { status: 502 });
+  const headers = new Headers({
+    "content-type": "application/octet-stream",
+    "cache-control": "public, max-age=3600",
+    "x-robots-tag": "noindex",
+  });
+  const etag = res.headers.get("etag");
+  if (etag) headers.set("etag", etag);
+  const len = res.headers.get("content-length");
+  if (len) headers.set("content-length", len);
+  return new Response(method === "HEAD" ? null : res.body, { headers });
+}
 
 export const tokenHash = sha256Hex;
 
@@ -164,6 +183,7 @@ export default {
 
     if (req.method !== "GET" && req.method !== "HEAD") return new Response("method not allowed", { status: 405 });
     if (pathname.startsWith("/gh/")) return mirror(pathname.slice(4), req.method);
+    if (pathname.startsWith("/srs/")) return srsAsset(pathname, url.origin, req.method, env);
     if (pathname.startsWith("/d/")) return handleDotfilesSync(req, url, env.DB, env.SUB_BASE_URL || url.origin);
 
     const parts = pathname.split("/").filter(Boolean);

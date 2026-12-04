@@ -5,7 +5,7 @@ import { fakeLookup, resolveSecrets, shapeFakes, type Lookup } from "../secrets.
 import { selectNodes, type Selection } from "../subscriptions.js";
 import { renderMihomo } from "./mihomo.js";
 import { renderSingbox } from "./singbox.js";
-import { mirrored } from "../mirror.js";
+import { mirrored, precompiledSrsPath } from "../mirror.js";
 import { inferMihomoFormat, isDomainOnly, parseList, parseRuleSetFile, type RuleList, type RuleSetSource } from "../lists.js";
 
 export type TaggedNode = Node & { tags?: string[] };
@@ -132,7 +132,10 @@ function load(src: Sources, listBase: string): Config {
       ruleSets[name] = localRuleSet(name, parsed);
     } else {
       const mihomo = parsed.mihomo ?? `${listBase}/${encodeListPath(name)}.list`;
-      const singbox = parsed.singbox ?? `${listBase}/${encodeListPath(name)}.json`;
+      const srsPath = !parsed.singbox && parsed.mihomo ? precompiledSrsPath(parsed.mihomo) : undefined;
+      const singbox =
+        parsed.singbox ??
+        (srsPath ? `${new URL(listBase).origin}${srsPath}` : `${listBase}/${encodeListPath(name)}.json`);
       ruleSets[name] = {
         behavior: parsed.behavior ?? "classical",
         mihomo,
