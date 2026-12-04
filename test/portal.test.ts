@@ -282,7 +282,15 @@ describe("portal worker", () => {
     });
     expect(dupStem.status).toBe(422);
 
-    // Renaming a rule set that is referenced by rules/default.yaml is refused (422).
+    // Create a legacy subscription referencing rules/default.yaml so private.yaml is actively in use.
+    const legSub = await call("/ui/api/subscriptions", {
+      env: e,
+      method: "POST",
+      body: { name: "legacy-ref", rules: "default" },
+    });
+    expect(legSub.status).toBe(201);
+
+    // Renaming a rule set that is referenced by an active legacy rules/default.yaml is refused (422).
     const inUse = await call("/ui/api/files/rename?space=proxy", {
       env: e,
       method: "POST",
@@ -1529,22 +1537,93 @@ describe("visual routing editor & subscription rule summaries", () => {
     });
     expect(delRuleSet.status).toBe(422);
 
-    // Client defaults API: built-in -> override -> reset
+    // Unreferenced hidden legacy rules/default.yaml must NOT block renaming or deleting its rule-sets
+    await req("/ui/api/files?space=proxy&path=rule-sets/orphan-rs.yaml", "PUT", {
+      content: "domain_suffix:\n  - orphan.test\n",
+      baseVersion: 0,
+    });
+    await req("/ui/api/files?space=proxy&path=rules/default.yaml", "PUT", {
+      content: "groups:\n  - name: Proxy\n    type: select\n    all_nodes: true\nrules:\n  - rule_set: [orphan-rs]\n    target: Proxy\nfinal: DIRECT\n",
+      baseVersion: 0,
+    });
+    const renameOrphan = await req("/ui/api/files/rename?space=proxy", "POST", {
+      from: "rule-sets/orphan-rs.yaml",
+      to: "rule-sets/orphan-renamed.yaml",
+      baseVersion: 1,
+    });
+    expect(renameOrphan.status).toBe(200);
+    const renamedVer = ((await renameOrphan.json()) as { version: number }).version;
+    const delOrphan = await req("/ui/api/files?space=proxy&path=rule-sets/orphan-renamed.yaml", "DELETE", {
+      baseVersion: renamedVer,
+    });
+    expect(delOrphan.status).toBe(200);
+
+    // PUT without routingYaml preserves existing inline routing_yaml
+    const putNodesOnly = await req("/ui/api/subscriptions/inline-sub", "PUT", {
+      nodes: { names: ["jp-1"] },
+      baseVersion: 1,
+    });
+    expect(putNodesOnly.status).toBe(200);
+    const afterPut = (await (await req("/ui/api/subscriptions")).json()) as {
+      subscriptions: Array<{ name: string; routingSource: string; routingYaml: string }>;
+    };
+    const subAfterPut = afterPut.subscriptions.find((s) => s.name === "inline-sub");
+    expect(subAfterPut?.routingSource).toBe("inline");
+    expect(subAfterPut?.routingYaml).toBe(routingYaml);
+
+    // Deleting a node explicitly named in an inline subscription group is blocked even with built-in bases
+    const node2Res = await req("/ui/api/nodes", "POST", {
+      link: "trojan://pw@us.example:443#us-1",
+      tags: ["us"],
+    });
+    expect(node2Res.status).toBe(200);
+    const pinnedRouting = [
+      "groups:",
+      "  - name: Pinned",
+      "    type: select",
+      "    members: [us-1]",
+      "rules:",
+      "  - domain_suffix: [pinned.test]",
+      "    target: Pinned",
+      "final: Pinned",
+      "",
+    ].join("\n");
+    const createPinned = await req("/ui/api/subscriptions", "POST", {
+      name: "pinned-sub",
+      routingYaml: pinnedRouting,
+    });
+    expect(createPinned.status).toBe(201);
+    const nodesList = (await (await req("/ui/api/nodes")).json()) as { nodes: Array<{ id: string; name: string }> };
+    const usId = nodesList.nodes.find((n) => n.name === "us-1")!.id;
+    const delNode = await req(`/ui/api/nodes/${encodeURIComponent(usId)}`, "DELETE");
+    expect(delNode.status).toBe(422);
+    expect(((await delNode.json()) as { error: string }).error).toContain('would break subscription "pinned-sub"');
+
+    // Client defaults API: built-in -> override -> stale 409 -> reset
     const cd0 = await (await req("/ui/api/client-defaults")).json() as {
-      mihomo: { customized: boolean; content: string };
-      singbox: { customized: boolean; content: string };
+      mihomo: { customized: boolean; content: string; version: number };
+      singbox: { customized: boolean; content: string; version: number };
     };
     expect(cd0.mihomo.customized).toBe(false);
+    expect(cd0.mihomo.version).toBe(0);
     expect(cd0.singbox.customized).toBe(false);
 
     const customMihomo = cd0.mihomo.content.replace("log-level: warning", "log-level: info");
-    const cdPut = await req("/ui/api/client-defaults", "PUT", { target: "mihomo", content: customMihomo });
-    expect(cdPut.status).toBe(200);
-    const cd1 = await (await req("/ui/api/client-defaults")).json() as { mihomo: { customized: boolean; content: string } };
+    const cdPut = await req("/ui/api/client-defaults", "PUT", { target: "mihomo", content: customMihomo, baseVersion: 0 });
+    expect(cdPut.status, await cdPut.clone().text()).toBe(200);
+    const cd1 = await (await req("/ui/api/client-defaults")).json() as {
+      mihomo: { customized: boolean; content: string; version: number };
+    };
     expect(cd1.mihomo.customized).toBe(true);
     expect(cd1.mihomo.content).toContain("log-level: info");
 
-    const cdDel = await req("/ui/api/client-defaults", "DELETE", { target: "mihomo" });
+    // Stale baseVersion on PUT and DELETE returns 409
+    const cdStalePut = await req("/ui/api/client-defaults", "PUT", { target: "mihomo", content: customMihomo, baseVersion: 0 });
+    expect(cdStalePut.status).toBe(409);
+    const cdStaleDel = await req("/ui/api/client-defaults", "DELETE", { target: "mihomo", baseVersion: 0 });
+    expect(cdStaleDel.status).toBe(409);
+
+    const cdDel = await req("/ui/api/client-defaults", "DELETE", { target: "mihomo", baseVersion: cd1.mihomo.version });
     expect(cdDel.status).toBe(200);
     const cd2 = await (await req("/ui/api/client-defaults")).json() as { mihomo: { customized: boolean } };
     expect(cd2.mihomo.customized).toBe(false);

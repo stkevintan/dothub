@@ -4,10 +4,11 @@
  */
 import { parse } from "yaml";
 import { mergeSecrets, parsePasted, redact } from "../../src/clash.js";
+import { DEFAULT_MIHOMO_BASE_YAML, DEFAULT_SINGBOX_BASE_JSON } from "../../src/default-bases.js";
 import { collectRuleSets } from "../../src/lists.js";
 import { render, type TaggedNode } from "../../src/render/index.js";
 import { nodeSchema, type Node as ProxyNode } from "../../src/schema.js";
-import { normalizeTags, ProxyStore, type NodeRecord } from "./proxy-store.js";
+import { normalizeTags, ProxyStore, resolveSubscriptionRoutingYaml, type NodeRecord } from "./proxy-store.js";
 import type { FileStore } from "./store.js";
 
 const noSecrets = () => {
@@ -61,9 +62,8 @@ async function checkSubscriptionsImpact(
   }
 
   const files = new Map((await store.list(space)).map((f) => [f.path, f.content]));
-  const mihomoBaseYaml = files.get("base/mihomo.yaml");
-  const singboxBaseJson = files.get("base/singbox.json");
-  if (!mihomoBaseYaml || !singboxBaseJson) return null;
+  const mihomoBaseYaml = files.get("base/mihomo.yaml") ?? DEFAULT_MIHOMO_BASE_YAML;
+  const singboxBaseJson = files.get("base/singbox.json") ?? DEFAULT_SINGBOX_BASE_JSON;
 
   const ruleSets = collectRuleSets(files);
   const lists: Record<string, string> = {};
@@ -72,7 +72,7 @@ async function checkSubscriptionsImpact(
   }
 
   for (const sub of subs) {
-    const rulesYaml = files.get(`rules/${sub.rules}.yaml`);
+    const rulesYaml = resolveSubscriptionRoutingYaml(sub, files);
     if (!rulesYaml) continue;
     try {
       render({ nodes: candidateNodes, rulesYaml, mihomoBaseYaml, singboxBaseJson, ruleSets, lists }, noSecrets, [], sub.nodes);

@@ -86,7 +86,8 @@ const MAX_FILE = 256 * 1024;
 async function referencedRules(proxy: ProxyStore): Promise<SubscriptionRefs> {
   const profileRefs = new Map<string, string[]>();
   const inlineRouting = new Map<string, string>();
-  for (const s of await proxy.listSubs()) {
+  const [subs, nodeRows] = await Promise.all([proxy.listSubs(), proxy.listNodes()]);
+  for (const s of subs) {
     if (s.routing_yaml) {
       inlineRouting.set(s.name, s.routing_yaml);
     } else {
@@ -95,7 +96,8 @@ async function referencedRules(proxy: ProxyStore): Promise<SubscriptionRefs> {
       profileRefs.set(s.rules, list);
     }
   }
-  return { profileRefs, inlineRouting };
+  const nodes = nodeRows.filter((n) => n.enabled).map((n) => ({ name: n.name, tags: n.tags }));
+  return { profileRefs, inlineRouting, nodes };
 }
 
 async function api(req: Request, url: URL, env: Env, who: Identity): Promise<Response> {
@@ -342,9 +344,13 @@ export async function handle(req: Request, env: Env, deps: Deps = defaultDeps): 
         });
       }
       if (req.method === "PUT" || req.method === "DELETE") {
-        const body = (await req.json().catch(() => null)) as { target?: unknown; content?: unknown } | null;
+        const body = (await req.json().catch(() => null)) as { target?: unknown; content?: unknown; baseVersion?: unknown } | null;
         const target = body?.target === "mihomo" || body?.target === "singbox" ? body.target : undefined;
         if (!target) return json({ error: 'target must be "mihomo" or "singbox"' }, 400);
+        if (typeof body?.baseVersion !== "number" || !Number.isInteger(body.baseVersion) || body.baseVersion < 0) {
+          return json({ error: "baseVersion must be a non-negative integer" }, 400);
+        }
+        const baseVersion = body.baseVersion;
         const path = target === "mihomo" ? "base/mihomo.yaml" : "base/singbox.json";
         const existing = byPath.get(path);
         const current = new Map(all.map((f) => [f.path, f.content]));
@@ -363,10 +369,14 @@ export async function handle(req: Request, env: Env, deps: Deps = defaultDeps): 
         }
         try {
           if (req.method === "PUT") {
-            const version = await store.put(space, path, body!.content as string, existing?.version ?? 0, who.email);
+            const version = await store.put(space, path, body!.content as string, baseVersion, who.email);
             return json({ ok: true, version });
           }
-          if (existing) await store.delete(space, path, existing.version, who.email);
+          if (!existing) {
+            if (baseVersion !== 0) return json({ error: `version conflict: expected ${baseVersion}, current is 0`, version: 0 }, 409);
+            return json({ ok: true });
+          }
+          await store.delete(space, path, baseVersion, who.email);
           return json({ ok: true });
         } catch (e) {
           if (e instanceof ConflictError) return json({ error: e.message, version: e.current }, 409);

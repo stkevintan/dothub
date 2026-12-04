@@ -178,9 +178,10 @@ export interface ClientDefaultsResponse {
 
 export const clientDefaultsApi = {
   get: () => get<ClientDefaultsResponse>("/client-defaults"),
-  save: (target: "mihomo" | "singbox", content: string) =>
-    send<{ ok: true; version: number }>("PUT", "/client-defaults", { target, content }),
-  reset: (target: "mihomo" | "singbox") => send<{ ok: true }>("DELETE", "/client-defaults", { target }),
+  save: (target: "mihomo" | "singbox", content: string, baseVersion: number) =>
+    send<{ ok: true; version: number }>("PUT", "/client-defaults", { target, content, baseVersion }),
+  reset: (target: "mihomo" | "singbox", baseVersion: number) =>
+    send<{ ok: true }>("DELETE", "/client-defaults", { target, baseVersion }),
 };
 
 export const subsApi = {

@@ -55,7 +55,7 @@ export function ClientDefaultsDialog({ onClose }: ClientDefaultsDialogProps) {
     setError(undefined);
     setNotice(undefined);
     try {
-      await clientDefaultsApi.save(tab, draft);
+      await clientDefaultsApi.save(tab, draft, current?.version ?? 0);
       await load(tab);
       setNotice(`Saved custom ${tab === "mihomo" ? "Mihomo" : "sing-box"} base template.`);
     } catch (e) {
@@ -71,7 +71,7 @@ export function ClientDefaultsDialog({ onClose }: ClientDefaultsDialogProps) {
     setError(undefined);
     setNotice(undefined);
     try {
-      await clientDefaultsApi.reset(tab);
+      await clientDefaultsApi.reset(tab, current?.version ?? 0);
       await load(tab);
       setNotice(`Reset ${tab === "mihomo" ? "Mihomo" : "sing-box"} template to built-in default.`);
     } catch (e) {

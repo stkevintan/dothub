@@ -15,11 +15,14 @@ export interface SubscriptionRefs {
   profileRefs?: Map<string, string[]>;
   /** Subscriptions with inline routing YAML (sub name -> routing_yaml). */
   inlineRouting?: Map<string, string>;
+  /** Known enabled node names (with tags) so groups naming explicit nodes validate cleanly. */
+  nodes?: Array<{ name: string; tags: string[] }>;
 }
 
 function normalizeRefs(input?: Map<string, string[]> | SubscriptionRefs): {
   profileRefs?: Map<string, string[]>;
   inlineRouting?: Map<string, string>;
+  nodes?: Array<{ name: string; tags: string[] }>;
 } {
   if (!input) return {};
   if (input instanceof Map) return { profileRefs: input };
@@ -61,7 +64,15 @@ export function validateSpace(
   if (content !== undefined && !isRuleStore) syntax(changed, content);
   if (kind !== "proxy") return;
 
-  const { profileRefs, inlineRouting } = normalizeRefs(referencedRules);
+  const { profileRefs, inlineRouting, nodes: refNodes } = normalizeRefs(referencedRules);
+  const dummyNodes = (refNodes ?? []).map((n) => ({
+    name: n.name,
+    type: "trojan" as const,
+    server: "example.invalid",
+    port: 443,
+    password: "fake",
+    tags: n.tags,
+  }));
   const mihomoBaseYaml = files.get("base/mihomo.yaml") ?? DEFAULT_MIHOMO_BASE_YAML;
   const singboxBaseJson = files.get("base/singbox.json") ?? DEFAULT_SINGBOX_BASE_JSON;
   if (changed.startsWith("rule-sets/")) {
@@ -84,12 +95,13 @@ export function validateSpace(
       }
     }
   }
-  const toRender = changed.startsWith("rules/") ? rules.filter((r) => `rules/${r}.yaml` === changed) : rules;
+  const activeRules = profileRefs ? rules.filter((r) => profileRefs.has(r)) : rules;
+  const toRender = changed.startsWith("rules/") ? rules.filter((r) => `rules/${r}.yaml` === changed) : activeRules;
   for (const r of toRender) {
     try {
       render(
         {
-          nodes: [],
+          nodes: dummyNodes,
           rulesYaml: files.get(`rules/${r}.yaml`)!,
           mihomoBaseYaml,
           singboxBaseJson,
@@ -108,7 +120,7 @@ export function validateSpace(
       try {
         render(
           {
-            nodes: [],
+            nodes: dummyNodes,
             rulesYaml: routingYaml,
             mihomoBaseYaml,
             singboxBaseJson,
@@ -204,16 +216,17 @@ export function validateRename(
       }
     }
   }
+  const activeRules = profileRefs ? rules.filter((r) => profileRefs.has(r)) : rules;
   const fromStem = ruleSetStem(from);
   const toStem = ruleSetStem(to);
   if (fromStem && fromStem !== toStem && !(fromStem in ruleSets) && !files.has(`lists/${fromStem}.yaml`)) {
-    const ref = findRuleSetRef(files, rules, fromStem, inlineRouting);
+    const ref = findRuleSetRef(files, activeRules, fromStem, inlineRouting);
     if (ref) throw new Error(`${from} is referenced by ${ref}`);
   }
   // If the target rule-set stem is actively referenced (e.g. renaming referenced foo.yaml → foo.json),
   // its content must parse under the new extension or live subscriptions would break immediately.
   if (toStem) {
-    const ref = findRuleSetRef(files, rules, toStem, inlineRouting);
+    const ref = findRuleSetRef(files, activeRules, toStem, inlineRouting);
     if (ref) {
       const content = files.get(to)!;
       const rs = parseRuleSetPath(to);
@@ -261,17 +274,18 @@ export function validateFolderMutation(
       }
     }
   }
+  const activeRules = profileRefs ? rules.filter((r) => profileRefs.has(r)) : rules;
   for (const from of removed) {
     const fromStem = ruleSetStem(from);
     if (fromStem && !(fromStem in ruleSets) && !files.has(`lists/${fromStem}.yaml`)) {
-      const ref = findRuleSetRef(files, rules, fromStem, inlineRouting);
+      const ref = findRuleSetRef(files, activeRules, fromStem, inlineRouting);
       if (ref) throw new Error(`${from} is referenced by ${ref}`);
     }
   }
   for (const to of added) {
     const toStem = ruleSetStem(to);
     if (toStem) {
-      const ref = findRuleSetRef(files, rules, toStem, inlineRouting);
+      const ref = findRuleSetRef(files, activeRules, toStem, inlineRouting);
       if (ref) {
         const content = files.get(to)!;
         const rs = parseRuleSetPath(to);

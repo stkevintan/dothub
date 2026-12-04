@@ -9,7 +9,7 @@ import { collectRuleSets, parseRuleSetPath } from "../../src/lists.js";
 import { NoNodesError, render } from "../../src/render/index.js";
 import { fakeLookup } from "../../src/secrets.js";
 import { SUB_NAME, rulesPath, selectNodes, subscriptionSchema, type Subscription } from "../../src/subscriptions.js";
-import { ProxyStore, renderSubscriptionLive, resolveSubscriptionRoutingYaml } from "./proxy-store.js";
+import { ProxyStore, renderSubscriptionLive, resolveSubscriptionRoutingYaml, type SubRecord } from "./proxy-store.js";
 import { ConflictError, type FileStore } from "./store.js";
 
 const json = (data: unknown, status = 200) =>
@@ -237,31 +237,51 @@ export async function subscriptionsApi(
     return json({ error: 'name: 1–64 characters, not "." or "..", and cannot contain / \\ < > : " | ? * or control characters' }, 400);
   }
 
-  const validateInlineRouting = (routingYaml: string) => {
+  const validateInlineRouting = async (routingYaml: string, nodesSel: Subscription["nodes"]) => {
     const ruleSets = collectRuleSets(contentByPath);
     const lists = Object.fromEntries(
       files.filter((f) => f.path.startsWith("lists/") && f.path.endsWith(".yaml")).map((f) => [f.path.slice(6, -5), f.content]),
     );
     const mihomoBaseYaml = contentByPath.get("base/mihomo.yaml") ?? DEFAULT_MIHOMO_BASE_YAML;
     const singboxBaseJson = contentByPath.get("base/singbox.json") ?? DEFAULT_SINGBOX_BASE_JSON;
+    const enabledRows = (await proxy.listNodes()).filter((n) => n.enabled);
+    const decrypted = await Promise.all(
+      enabledRows.map(async (row) => ({ ...(await proxy.decryptNode(secret, row)), tags: row.tags })),
+    );
     try {
-      render({ nodes: [], rulesYaml: routingYaml, mihomoBaseYaml, singboxBaseJson, ruleSets, lists }, fakeLookup);
+      render({ nodes: decrypted, rulesYaml: routingYaml, mihomoBaseYaml, singboxBaseJson, ruleSets, lists }, fakeLookup, [], nodesSel);
     } catch (e) {
       if (!(e instanceof NoNodesError)) throw e;
     }
   };
 
-  const parseInput = (): { rules: string; routingYaml: string | null; nodes: Subscription["nodes"] } => {
+  const parseInput = async (
+    existing?: SubRecord,
+  ): Promise<{ rules: string; routingYaml: string | null | undefined; nodes: Subscription["nodes"] }> => {
+    const routingAbsent = input.routingYaml === undefined;
     const hasInline = typeof input.routingYaml === "string" && input.routingYaml.trim().length > 0;
-    const rulesName = typeof input.rules === "string" && input.rules.trim() ? input.rules.trim() : hasInline ? "inline" : "default";
+    const preserveInline = routingAbsent && !!existing?.routing_yaml;
+    const rulesName =
+      typeof input.rules === "string" && input.rules.trim()
+        ? input.rules.trim()
+        : hasInline
+          ? "inline"
+          : preserveInline
+            ? existing!.rules
+            : "default";
     const r = subscriptionSchema.safeParse({ rules: rulesName, nodes: input.nodes ?? undefined });
     if (!r.success) throw new Error(r.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; "));
     if (hasInline) {
       const routingYaml = input.routingYaml as string;
       if (routingYaml.length > 256 * 1024) throw new Error("routingYaml exceeds 256 KB");
-      validateInlineRouting(routingYaml);
       selectNodes([], r.data.nodes);
+      await validateInlineRouting(routingYaml, r.data.nodes);
       return { rules: r.data.rules, routingYaml, nodes: r.data.nodes };
+    }
+    if (preserveInline) {
+      selectNodes([], r.data.nodes);
+      await validateInlineRouting(existing!.routing_yaml!, r.data.nodes);
+      return { rules: r.data.rules, routingYaml: undefined, nodes: r.data.nodes };
     }
     if (!byPath.has(rulesPath(r.data.rules))) throw new Error(`rule set "${r.data.rules}" does not exist`);
     // Validate regexes eagerly.
@@ -272,14 +292,14 @@ export async function subscriptionsApi(
   try {
     if (!m[1] && req.method === "POST") {
       if (await proxy.getSub(name)) return json({ error: `subscription "${name}" already exists` }, 409);
-      const sub = parseInput();
-      const created = await proxy.createSub(secret, name, sub.rules, sub.nodes, who, undefined, sub.routingYaml);
+      const sub = await parseInput();
+      const created = await proxy.createSub(secret, name, sub.rules, sub.nodes, who, undefined, sub.routingYaml ?? null);
       return json({ ok: true, name, version: created.sub.version }, 201);
     }
     if (m[1] && !m[2] && req.method === "PUT") {
-      const sub = parseInput();
       const cur = await proxy.getSub(name);
       if (!cur) return json({ error: "no such subscription" }, 404);
+      const sub = await parseInput(cur);
       const version = await proxy.updateSub(name, sub.rules, sub.nodes, Number(input.baseVersion ?? cur.version), who, sub.routingYaml);
       return json({ ok: true, name, version });
     }
