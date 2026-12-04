@@ -4,10 +4,11 @@
  */
 import { parse } from "yaml";
 import { mergeSecrets, parsePasted, redact } from "../../src/clash.js";
+import { DEFAULT_MIHOMO_BASE_YAML, DEFAULT_SINGBOX_BASE_JSON } from "../../src/default-bases.js";
 import { collectRuleSets } from "../../src/lists.js";
 import { render, type TaggedNode } from "../../src/render/index.js";
 import { nodeSchema, type Node as ProxyNode } from "../../src/schema.js";
-import { normalizeTags, ProxyStore, type NodeRecord } from "./proxy-store.js";
+import { normalizeTags, ProxyStore, resolveSubscriptionRoutingYaml, type NodeRecord } from "./proxy-store.js";
 import type { FileStore } from "./store.js";
 
 const noSecrets = () => {
@@ -61,9 +62,8 @@ async function checkSubscriptionsImpact(
   }
 
   const files = new Map((await store.list(space)).map((f) => [f.path, f.content]));
-  const mihomoBaseYaml = files.get("base/mihomo.yaml");
-  const singboxBaseJson = files.get("base/singbox.json");
-  if (!mihomoBaseYaml || !singboxBaseJson) return null;
+  const mihomoBaseYaml = files.get("base/mihomo.yaml") ?? DEFAULT_MIHOMO_BASE_YAML;
+  const singboxBaseJson = files.get("base/singbox.json") ?? DEFAULT_SINGBOX_BASE_JSON;
 
   const ruleSets = collectRuleSets(files);
   const lists: Record<string, string> = {};
@@ -72,7 +72,7 @@ async function checkSubscriptionsImpact(
   }
 
   for (const sub of subs) {
-    const rulesYaml = files.get(`rules/${sub.rules}.yaml`);
+    const rulesYaml = resolveSubscriptionRoutingYaml(sub, files);
     if (!rulesYaml) continue;
     try {
       render({ nodes: candidateNodes, rulesYaml, mihomoBaseYaml, singboxBaseJson, ruleSets, lists }, noSecrets, [], sub.nodes);
@@ -97,15 +97,24 @@ const json = (data: unknown, status = 200) =>
 const nodeErr = (r: { success: false; error: { issues: { path: PropertyKey[]; message: string }[] } }) =>
   r.error.issues.map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`).join("; ");
 
-async function reservedNames(store: FileStore, space: string): Promise<Set<string>> {
+async function reservedNames(store: FileStore, proxy: ProxyStore, space: string): Promise<Set<string>> {
   const out = new Set(["DIRECT", "REJECT"]);
-  for (const f of await store.list(space)) {
-    if (!f.path.startsWith("rules/") || !f.path.endsWith(".yaml")) continue;
+  const fileList = await store.list(space);
+  const files = new Map(fileList.map((f) => [f.path, f.content]));
+  const addGroupsFromYaml = (yamlText: string) => {
     try {
-      for (const g of ((parse(f.content) ?? {}) as { groups?: { name?: string }[] }).groups ?? []) if (g.name) out.add(g.name);
+      for (const g of ((parse(yamlText) ?? {}) as { groups?: { name?: string }[] }).groups ?? []) if (g.name) out.add(g.name);
     } catch {
       // invalid rule files are surfaced in the editor
     }
+  };
+  for (const f of fileList) {
+    if (!f.path.startsWith("rules/") || !f.path.endsWith(".yaml")) continue;
+    addGroupsFromYaml(f.content);
+  }
+  for (const sub of await proxy.listSubs()) {
+    const routingYaml = resolveSubscriptionRoutingYaml(sub, files);
+    if (routingYaml) addGroupsFromYaml(routingYaml);
   }
   return out;
 }
@@ -150,7 +159,7 @@ export async function nodesApi(
     const enabled = body.enabled !== false;
 
     const existing = new Set((await proxy.listNodes()).map((n) => n.name));
-    const reserved = await reservedNames(store, space);
+    const reserved = await reservedNames(store, proxy, space);
     const added: { id: string; name: string; type: string; server: string; port: number; tags: string[]; enabled: boolean }[] = [];
     const errors: string[] = [];
     let hasDuplicate = false;
@@ -219,7 +228,7 @@ export async function nodesApi(
     const r = nodeSchema.safeParse(merged);
     if (!r.success) return json({ error: nodeErr(r) }, 422);
     const next = r.data;
-    const reserved = await reservedNames(store, space);
+    const reserved = await reservedNames(store, proxy, space);
     if (reserved.has(next.name)) return json({ error: `"${next.name}" is a rule-group or built-in name; pick another name` }, 422);
     if (next.name !== rec.name && (await proxy.getNodeByName(next.name))) {
       return json({ error: `a node named "${next.name}" already exists` }, 409);

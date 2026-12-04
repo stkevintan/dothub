@@ -1,6 +1,4 @@
 import {
-  CheckCircle2,
-  Code2,
   Copy,
   Download,
   ExternalLink,
@@ -18,7 +16,6 @@ import {
   Save,
   Server,
   Shield,
-  SlidersHorizontal,
   Sun,
   Terminal,
   Trash2,
@@ -26,7 +23,7 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast, Toaster } from "sonner";
-import { api, checkApi, remotePreviewApi, type RemotePreviewResult, type Run, type Space, type StoredFile } from "./api.js";
+import { api, remotePreviewApi, type RemotePreviewResult, type Space, type StoredFile } from "./api.js";
 import {
   describeRemoteFormat,
   extractRemoteSources,
@@ -38,7 +35,6 @@ import {
   type RemoteTarget,
 } from "./remote-preview.js";
 import { schemaForPath } from "./schemas.js";
-import { applyRoutingDoc, listAvailableRuleSets, parseRoutingDoc } from "./routing-editor.js";
 import { CodeEditor } from "./components/CodeEditor.js";
 import { DotfilesView } from "./components/DotfilesView.js";
 import { HistoryDialog } from "./components/HistoryDialog.js";
@@ -46,7 +42,6 @@ import { InlineRenameInput } from "./components/InlineRenameInput.js";
 import { NewFileDialog, type FilePresetId } from "./components/NewFileDialog.js";
 import { NodesView } from "./components/NodesView.js";
 import { RemoteConfigDialog } from "./components/RemoteConfigDialog.js";
-import { RoutingEditor } from "./components/RoutingEditor.js";
 import { SaveDialog } from "./components/SaveDialog.js";
 import { SubscriptionsView } from "./components/SubscriptionsView.js";
 import {
@@ -119,9 +114,7 @@ export function App() {
   const [docEpoch, setDocEpoch] = useState(0);
   const [error, setError] = useState<string>();
   const [expandedKeys, setExpandedKeys] = useState<Record<string, boolean>>({
-    "sec:routing": true,
     "sec:ruleSets": true,
-    "sec:templates": true,
   });
 
   const [saving, setSaving] = useState(false);
@@ -241,7 +234,6 @@ export function App() {
   const [deletingPath, setDeletingPath] = useState<string>();
   const [deletingFolder, setDeletingFolder] = useState<{ dir: string; fileCount: number }>();
 
-  const [checkRuns, setCheckRuns] = useState<Run[]>([]);
   const [isMobileViewport, setIsMobileViewport] = useState(() =>
     typeof window !== "undefined" ? window.matchMedia("(max-width: 767px)").matches : false,
   );
@@ -253,14 +245,9 @@ export function App() {
     mq.addEventListener("change", onChange);
     return () => mq.removeEventListener("change", onChange);
   }, []);
-  const [checkRequestedAt, setCheckRequestedAt] = useState<Record<string, number>>({});
-  const checkRequestedAtRef = useRef<Record<string, number>>({});
-  const pollRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const mountedRef = useRef(true);
 
   const [remoteConfigOpen, setRemoteConfigOpen] = useState(false);
-  const [routingViewMode, setRoutingViewMode] = useState<"visual" | "yaml">("visual");
-  const pendingSelectRef = useRef<string | undefined>(undefined);
   const [previewTarget, setPreviewTarget] = useState<RemoteTarget | undefined>(undefined);
   const [remoteCache, setRemoteCache] = useState<
     Record<string, { loading: boolean; data?: RemotePreviewResult; error?: string; epoch: number }>
@@ -403,27 +390,6 @@ export function App() {
     });
   }, [treeNodes]);
 
-  function pollChecks(delay = 0) {
-    clearTimeout(pollRef.current);
-    pollRef.current = setTimeout(async () => {
-      if (!mountedRef.current) return;
-      try {
-        const r = await checkApi.runs();
-        if (!mountedRef.current) return;
-        setCheckRuns(r.runs);
-        const now = Date.now();
-        const pendingReq = Object.entries(checkRequestedAtRef.current).some(([name, ts]) => {
-          if (now - ts >= 30_000) return false;
-          const run = r.runs.find((x) => x.display_title === `Check rules: ${name}`);
-          return !run || new Date(run.created_at).getTime() < ts - 5000;
-        });
-        if (r.runs.some((x) => x.status !== "completed") || pendingReq) pollChecks(5000);
-      } catch {
-        // verify workflow may not be configured
-      }
-    }, delay);
-  }
-
   async function loadSpaceFiles(
     space: string,
     selectAfter?: string,
@@ -433,6 +399,8 @@ export function App() {
     try {
       const r = await api.files(space);
       setFiles(r.files);
+      const visibleFiles =
+        space === "proxy" ? r.files.filter((f) => f.path.startsWith("rule-sets/")) : r.files;
       const validPaths = new Set(r.files.map((f) => f.path));
       setDrafts((prev) => {
         if (opts?.resetDrafts) return {};
@@ -449,9 +417,7 @@ export function App() {
       });
       const nextSel = selectAfter && validPaths.has(selectAfter) ? selectAfter : selected;
       const target =
-        (nextSel ? r.files.find((f) => f.path === nextSel) : undefined) ??
-        r.files.find((f) => f.path === "rules/default.yaml") ??
-        r.files[0];
+        (nextSel ? visibleFiles.find((f) => f.path === nextSel) : undefined) ?? visibleFiles[0];
       if (target) {
         setSelected(target.path);
         if (opts?.resetDrafts || opts?.clearPath === target.path || target.path !== selected) {
@@ -474,18 +440,14 @@ export function App() {
         setSpaces(sp);
       })
       .catch((e) => setError((e as Error).message));
-    pollChecks(0);
     return () => {
       mountedRef.current = false;
-      clearTimeout(pollRef.current);
     };
   }, []);
 
   useEffect(() => {
     if (isFileSpace) {
-      const target = pendingSelectRef.current;
-      pendingSelectRef.current = undefined;
-      loadSpaceFiles(section, target, { resetDrafts: true });
+      loadSpaceFiles(section, undefined, { resetDrafts: true });
     }
   }, [section]);
 
@@ -630,60 +592,10 @@ export function App() {
     }
   }
 
-  const currentRuleName =
-    section === "proxy" && current?.path.startsWith("rules/") && current.path.endsWith(".yaml")
-      ? current.path.slice("rules/".length, -".yaml".length)
-      : undefined;
-
-  const availableRuleSets = useMemo(
-    () => (section === "proxy" ? listAvailableRuleSets(files) : []),
-    [section, files],
-  );
-  const parsedRouting = useMemo(
-    () => (currentRuleName ? parseRoutingDoc(draft) : undefined),
-    [currentRuleName, draft],
-  );
-  const draftRef = useRef(draft);
-  draftRef.current = draft;
-  useEffect(() => {
-    if (!currentRuleName) return;
-    setRoutingViewMode(parseRoutingDoc(draftRef.current).ok ? "visual" : "yaml");
-  }, [current?.path, docEpoch, currentRuleName]);
-  const showVisualRouting = !!currentRuleName && routingViewMode === "visual" && !!parsedRouting?.ok;
-
-  const currentRuleCheck = useMemo(() => {
-    if (!currentRuleName) return undefined;
-    const title = `Check rules: ${currentRuleName}`;
-    const run = checkRuns.find((r) => r.display_title === title);
-    const reqAt = checkRequestedAt[currentRuleName] ?? 0;
-    const runAt = run ? new Date(run.created_at).getTime() : 0;
-    if (reqAt && Date.now() - reqAt < 30_000 && (!run || runAt < reqAt - 5000)) {
-      return { label: "Checking…", variant: "info" as const, busy: true, url: undefined as string | undefined };
-    }
-    if (!run) return undefined;
-    if (run.status !== "completed") return { label: `Checking (${run.status})…`, variant: "info" as const, busy: true, url: run.html_url };
-    if (run.conclusion === "success") return { label: "Check ✓", variant: "success" as const, busy: false, url: run.html_url };
-    return { label: `Check ${run.conclusion ?? "failed"}`, variant: "destructive" as const, busy: false, url: run.html_url };
-  }, [currentRuleName, checkRuns, checkRequestedAt]);
-
-  async function startRuleCheck(ruleName: string) {
-    setError(undefined);
-    try {
-      await checkApi.start("rules", ruleName);
-      const next = { ...checkRequestedAtRef.current, [ruleName]: Date.now() };
-      checkRequestedAtRef.current = next;
-      setCheckRequestedAt(next);
-      pollChecks(2500);
-      toast.info(`Started sing-box & mihomo check for rules/${ruleName}.yaml`);
-    } catch (e) {
-      setError((e as Error).message);
-    }
-  }
-
   const extraSpaces = spaces.filter((s) => s.name !== "proxy" && s.name !== "dotfiles");
 
   const navItems: { id: Section; label: string; shortLabel: string; icon: typeof Shield }[] = [
-    { id: "proxy", label: "Proxy Rules", shortLabel: "Rules", icon: Shield },
+    { id: "proxy", label: "Rule Sets", shortLabel: "Rule Sets", icon: Shield },
     { id: "nodes", label: "Proxy Nodes", shortLabel: "Nodes", icon: Server },
     { id: "subs", label: "Subscriptions", shortLabel: "Subs", icon: Link2 },
     { id: "dotfiles", label: "Dotfiles", shortLabel: "Dotfiles", icon: Terminal },
@@ -757,13 +669,7 @@ export function App() {
           {section === "nodes" ? (
             <NodesView />
           ) : section === "subs" ? (
-            <SubscriptionsView
-              onOpenRule={(ruleName) => {
-                pendingSelectRef.current = `rules/${ruleName}.yaml`;
-                setRoutingViewMode("visual");
-                switchSection("proxy");
-              }}
-            />
+            <SubscriptionsView />
           ) : section === "dotfiles" ? (
             <DotfilesView onDirtyChange={setDotfilesDirty} />
           ) : (
@@ -784,7 +690,7 @@ export function App() {
               >
                 <div className="flex items-center justify-between border-b px-3 py-2">
                   <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                    {section === "proxy" ? "Proxy Explorer" : `${section} Explorer`}
+                    {section === "proxy" ? "Rule Sets" : `${section} Explorer`}
                   </span>
                   <div className="flex items-center gap-0.5">
                     {section !== "proxy" && (
@@ -1155,14 +1061,6 @@ export function App() {
                           })()
                         )}
                         {!isRemoteFile && dirty && <Badge variant="warning">unsaved</Badge>}
-                        {currentRuleCheck &&
-                          (currentRuleCheck.url ? (
-                            <a href={currentRuleCheck.url} target="_blank" rel="noopener noreferrer">
-                              <Badge variant={currentRuleCheck.variant}>{currentRuleCheck.label}</Badge>
-                            </a>
-                          ) : (
-                            <Badge variant={currentRuleCheck.variant}>{currentRuleCheck.label}</Badge>
-                          ))}
                       </div>
                       <div className="flex items-center gap-1.5">
                         {isRemoteFile && (
@@ -1198,59 +1096,6 @@ export function App() {
                                 <Download className="h-3 w-3" />
                               )}
                               {activeRemoteEntry?.loading ? "Loading…" : activeRemoteEntry?.data ? "Refresh" : "Load"}
-                            </Button>
-                          </>
-                        )}
-                        {currentRuleName && (
-                          <>
-                            <div
-                              className="inline-flex items-center rounded-md border bg-muted/40 p-0.5"
-                              role="group"
-                              aria-label="Routing editor mode"
-                            >
-                              <button
-                                type="button"
-                                disabled={!parsedRouting?.ok}
-                                title={
-                                  parsedRouting && !parsedRouting.ok
-                                    ? `Visual mode unavailable: ${parsedRouting.error}`
-                                    : "Edit routing visually"
-                                }
-                                onClick={() => setRoutingViewMode("visual")}
-                                className={cn(
-                                  "inline-flex items-center gap-1 rounded-sm px-2 py-0.5 text-[11px] font-medium transition-colors",
-                                  showVisualRouting
-                                    ? "bg-background text-foreground shadow-xs"
-                                    : "text-muted-foreground hover:text-foreground",
-                                  !parsedRouting?.ok && "cursor-not-allowed opacity-40",
-                                )}
-                              >
-                                <SlidersHorizontal className="h-3 w-3" />
-                                Visual
-                              </button>
-                              <button
-                                type="button"
-                                title="Edit raw YAML"
-                                onClick={() => setRoutingViewMode("yaml")}
-                                className={cn(
-                                  "inline-flex items-center gap-1 rounded-sm px-2 py-0.5 text-[11px] font-medium transition-colors",
-                                  !showVisualRouting
-                                    ? "bg-background text-foreground shadow-xs"
-                                    : "text-muted-foreground hover:text-foreground",
-                                )}
-                              >
-                                <Code2 className="h-3 w-3" />
-                                YAML
-                              </button>
-                            </div>
-                            <Button
-                              variant="outline"
-                              size="xs"
-                              disabled={currentRuleCheck?.busy}
-                              onClick={() => startRuleCheck(currentRuleName)}
-                            >
-                              <CheckCircle2 className="h-3 w-3" />
-                              {currentRuleCheck?.busy ? "Checking…" : "Check"}
                             </Button>
                           </>
                         )}
@@ -1466,20 +1311,8 @@ export function App() {
                           </div>
                         )}
                       </div>
-                    ) : showVisualRouting && parsedRouting?.ok ? (
-                      <RoutingEditor
-                        doc={parsedRouting.doc}
-                        availableRuleSets={availableRuleSets}
-                        onChange={(next) => setCurrentDraft(applyRoutingDoc(draft, next))}
-                        onGoToSubs={() => switchSection("subs")}
-                      />
                     ) : (
                       <div className="flex min-h-0 flex-1 flex-col">
-                        {currentRuleName && parsedRouting && !parsedRouting.ok && (
-                          <div className="flex items-center justify-between gap-2 border-b bg-amber-500/10 px-3 py-1.5 text-[11px] text-amber-700 dark:text-amber-400">
-                            <span>Visual editor paused ({parsedRouting.error}) — editing raw YAML safely.</span>
-                          </div>
-                        )}
                         <div className="flex min-h-0 flex-1">
                           <CodeEditor
                             content={draft}

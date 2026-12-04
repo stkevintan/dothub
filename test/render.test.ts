@@ -244,6 +244,20 @@ final: Proxy
     expect(s.dns.rules.some((r: any) => r.rule_set?.includes("telegram-ip"))).toBe(false);
     expect(out.warnings).toEqual([]);
   });
+
+  it("aligns sing-box DNS server detour when the first proxy group is renamed from Proxy", () => {
+    const customGroupRules = `
+groups:
+  - { name: Main, type: select, include: ".*" }
+rules:
+  - { domain_suffix: [example.com], target: Main }
+final: Main
+`;
+    const out = render({ nodesYaml: one, rulesYaml: customGroupRules, ...base }, fakeLookup);
+    const s = JSON.parse(out.singbox);
+    const remote = s.dns.servers.find((srv: any) => srv.tag === "remote");
+    expect(remote.detour).toBe("Main");
+  });
 });
 
 describe("validation", () => {

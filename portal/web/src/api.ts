@@ -144,10 +144,19 @@ export interface RuleProfileSummary {
   error?: string;
 }
 
+export interface AvailableRuleSet {
+  name: string;
+  path: string;
+  kind: "local" | "remote";
+}
+
 export interface SubscriptionView {
   name: string;
   version: number;
   rules: string;
+  routingYaml?: string;
+  routingSource?: "inline" | "profile";
+  routingSummary?: RuleProfileSummary;
   nodes?: SubSelection;
   matched: string[];
   unknown: string[];
@@ -155,18 +164,42 @@ export interface SubscriptionView {
   error?: string;
 }
 
+export interface ClientDefaultItem {
+  content: string;
+  customized: boolean;
+  version: number;
+  defaultContent: string;
+}
+
+export interface ClientDefaultsResponse {
+  mihomo: ClientDefaultItem;
+  singbox: ClientDefaultItem;
+}
+
+export const clientDefaultsApi = {
+  get: () => get<ClientDefaultsResponse>("/client-defaults"),
+  save: (target: "mihomo" | "singbox", content: string, baseVersion: number) =>
+    send<{ ok: true; version: number }>("PUT", "/client-defaults", { target, content, baseVersion }),
+  reset: (target: "mihomo" | "singbox", baseVersion: number) =>
+    send<{ ok: true }>("DELETE", "/client-defaults", { target, baseVersion }),
+};
+
 export const subsApi = {
   list: () =>
     get<{
       rules: string[];
       ruleSummaries?: RuleProfileSummary[];
+      ruleSets?: AvailableRuleSet[];
       nodes: SubNodeRef[];
       tags: string[];
       subscriptions: SubscriptionView[];
     }>("/subscriptions"),
-  create: (name: string, rules: string, nodes?: SubSelection) => send<{ ok: true; version: number }>("POST", "/subscriptions", { name, rules, nodes }),
-  update: (name: string, rules: string, nodes: SubSelection | undefined, baseVersion: number) =>
-    send<{ ok: true; version: number }>("PUT", `/subscriptions/${encodeURIComponent(name)}`, { rules, nodes, baseVersion }),
+  create: (name: string, opts: { rules?: string; routingYaml?: string; nodes?: SubSelection }) =>
+    send<{ ok: true; version: number }>("POST", "/subscriptions", { name, ...opts }),
+  update: (
+    name: string,
+    opts: { rules?: string; routingYaml?: string; nodes?: SubSelection; baseVersion: number },
+  ) => send<{ ok: true; version: number }>("PUT", `/subscriptions/${encodeURIComponent(name)}`, opts),
   regenerate: (name: string) => send<{ ok: true }>("POST", `/subscriptions/${encodeURIComponent(name)}/token`),
   remove: (name: string) => send<{ ok: true }>("DELETE", `/subscriptions/${encodeURIComponent(name)}`),
   preview: (name: string, format: "mihomo" | "singbox") =>

@@ -183,7 +183,29 @@ export function renderSingbox(
     return false;
   });
   const rules = kept.map(rule);
-  const dns = base.dns && final === DIRECT ? blacklistDns(cfg, kept, base.dns, warnings) : base.dns;
+  const rawDns = base.dns && final === DIRECT ? blacklistDns(cfg, kept, base.dns, warnings) : base.dns;
+  // Keep DNS server `detour` valid when users rename or remove the default "Proxy" group.
+  const validOutbounds = new Set<string>([
+    DIRECT,
+    ...liveGroups.map((g) => g.name),
+    ...cfg.nodes.map((n) => n.name),
+    ...baseOutbounds.map((o) => String(o.tag ?? "")).filter(Boolean),
+  ]);
+  const dnsDetour = detour !== DIRECT ? detour : liveGroups[0]?.name;
+  const dns =
+    rawDns && Array.isArray(rawDns.servers)
+      ? {
+          ...rawDns,
+          servers: (rawDns.servers as Obj[]).map((s) => {
+            if (typeof s.detour === "string" && !validOutbounds.has(s.detour)) {
+              return !dnsDetour
+                ? Object.fromEntries(Object.entries(s).filter(([k]) => k !== "detour"))
+                : { ...s, detour: dnsDetour };
+            }
+            return s;
+          }),
+        }
+      : rawDns;
   // Rule sets the DNS rules refer to (geosite-cn in the base) must be declared even when no route rule uses them.
   for (const r of (Array.isArray(dns?.rules) ? dns.rules : []) as Obj[])
     for (const n of Array.isArray(r.rule_set) ? r.rule_set : typeof r.rule_set === "string" ? [r.rule_set] : [])

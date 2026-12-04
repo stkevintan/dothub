@@ -282,7 +282,15 @@ describe("portal worker", () => {
     });
     expect(dupStem.status).toBe(422);
 
-    // Renaming a rule set that is referenced by rules/default.yaml is refused (422).
+    // Create a legacy subscription referencing rules/default.yaml so private.yaml is actively in use.
+    const legSub = await call("/ui/api/subscriptions", {
+      env: e,
+      method: "POST",
+      body: { name: "legacy-ref", rules: "default" },
+    });
+    expect(legSub.status).toBe(201);
+
+    // Renaming a rule set that is referenced by an active legacy rules/default.yaml is refused (422).
     const inUse = await call("/ui/api/files/rename?space=proxy", {
       env: e,
       method: "POST",
@@ -298,13 +306,13 @@ describe("portal worker", () => {
     });
     expect(refToJson.status).toBe(422);
 
-    // Renaming required base files away is refused (422).
+    // Renaming base/singbox.json away is allowed because built-in client defaults provide fallback.
     const baseRename = await call("/ui/api/files/rename?space=proxy", {
       env: e,
       method: "POST",
       body: { from: "base/singbox.json", to: "base/singbox.old.json", baseVersion: 1 },
     });
-    expect(baseRename.status).toBe(422);
+    expect(baseRename.status).toBe(200);
 
     // Renaming a non-routing file into rules/*.yaml is refused (422) so broken profiles cannot poison future saves.
     expect((await put(e, "base/note.yaml", "foo: bar\n", 0)).status).toBe(200);
@@ -596,7 +604,7 @@ describe("portal explorer grouping", async () => {
     expect(ruleSetKind("rules/default.yaml", "")).toBeUndefined();
   });
 
-  it("builds nested folder hierarchies under every proxy section, generic, and relative trees", () => {
+  it("builds nested folder hierarchies for rule sets, generic, and relative trees", () => {
     const proxyNodes = buildProxyTreeNodes([
       file("rules/default.yaml"),
       file("rules/work/office.yaml"),
@@ -606,34 +614,20 @@ describe("portal explorer grouping", async () => {
       file("base/mihomo.yaml", "port: 7890\n"),
       file("base/singbox.json", "{}"),
     ]);
-    expect(proxyNodes.map((n) => n.key)).toEqual(["sec:routing", "sec:ruleSets", "sec:templates"]);
-
-    // ROUTING: folders first (work/office.yaml), then root files (default.yaml)
-    expect(proxyNodes[0]!.children!.map((c) => c.label)).toEqual(["work", "default.yaml"]);
-    expect(proxyNodes[0]!.children![0]!.data).toEqual({ kind: "folder", dir: "rules/work/" });
-    expect(proxyNodes[0]!.children![0]!.children!.map((c) => [c.key, c.label])).toEqual([
-      ["rules/work/office.yaml", "office.yaml"],
-    ]);
+    // Routing lives inside Subscriptions and templates live in Client Defaults: explorer only shows RULE SETS
+    expect(proxyNodes.map((n) => n.key)).toEqual(["sec:ruleSets"]);
 
     // RULE SETS: folders first (cn/direct.yaml), then root files
-    expect(proxyNodes[1]!.children!.map((c) => c.label)).toEqual(["cn", "gfw.yaml", "sb.json"]);
-    expect(proxyNodes[1]!.children![0]!.data).toEqual({ kind: "folder", dir: "rule-sets/cn/" });
+    expect(proxyNodes[0]!.children!.map((c) => c.label)).toEqual(["cn", "gfw.yaml", "sb.json"]);
+    expect(proxyNodes[0]!.children![0]!.data).toEqual({ kind: "folder", dir: "rule-sets/cn/" });
     expect(
-      proxyNodes[1]!.children![0]!.children!.map((c) => [c.key, c.label, (c.data as { tag?: string }).tag]),
+      proxyNodes[0]!.children![0]!.children!.map((c) => [c.key, c.label, (c.data as { tag?: string }).tag]),
     ).toEqual([["rule-sets/cn/direct.yaml", "direct.yaml", "local"]]);
     expect(
-      proxyNodes[1]!.children!.slice(1).map((c) => [c.key, c.label, (c.data as { tag?: string }).tag]),
+      proxyNodes[0]!.children!.slice(1).map((c) => [c.key, c.label, (c.data as { tag?: string }).tag]),
     ).toEqual([
       ["rule-sets/gfw.yaml", "gfw.yaml", "remote"],
       ["rule-sets/sb.json", "sb.json", "local"],
-    ]);
-
-    // TEMPLATES: base/ becomes a folder containing mihomo.yaml and singbox.json
-    expect(proxyNodes[2]!.children!.map((c) => c.label)).toEqual(["base"]);
-    expect(proxyNodes[2]!.children![0]!.data).toEqual({ kind: "folder", dir: "base/" });
-    expect(proxyNodes[2]!.children![0]!.children!.map((c) => [c.key, c.label])).toEqual([
-      ["base/mihomo.yaml", "mihomo.yaml"],
-      ["base/singbox.json", "singbox.json"],
     ]);
 
     const genericNodes = buildGenericTreeNodes(new Map([
@@ -651,7 +645,7 @@ describe("portal explorer grouping", async () => {
     expect(relNodes[0]!.children![0]!.key).toBe("common/.config/starship.toml");
   });
 
-  it("includes virtual empty folders in all proxy sections and validates folder creation / drag-drop moves", async () => {
+  it("includes virtual empty folders in rule sets and validates folder creation / drag-drop moves", async () => {
     const { buildProxyTreeNodes, validateFolderName, canMoveFileToDir } = await import("../portal/web/src/explorer.js");
     const file = (path: string, content = "") => ({
       path,
@@ -665,17 +659,12 @@ describe("portal explorer grouping", async () => {
       [file("rules/default.yaml"), file("rule-sets/gfw.yaml", "type: remote\n"), file("base/mihomo.yaml")],
       ["rules/work", "rule-sets/cn/apps", "custom-tpl"],
     );
+    expect(nodes.map((n) => n.key)).toEqual(["sec:ruleSets"]);
     expect(nodes[0]!.children!.map((c) => [c.label, c.data.kind])).toEqual([
-      ["work", "folder"],
-      ["default.yaml", "file"],
-    ]);
-    expect(nodes[0]!.children![0]!.children).toEqual([]);
-    expect(nodes[1]!.children!.map((c) => [c.label, c.data.kind])).toEqual([
       ["cn", "folder"],
       ["gfw.yaml", "file"],
     ]);
-    expect(nodes[1]!.children![0]!.children!.map((c) => c.label)).toEqual(["apps"]);
-    expect(nodes[2]!.children!.map((c) => c.label)).toEqual(["base", "custom-tpl"]);
+    expect(nodes[0]!.children![0]!.children!.map((c) => c.label)).toEqual(["apps"]);
 
     // Folder name validation (uppercase & common characters allowed; traversal / commas / reserved roots rejected)
     expect(validateFolderName("work", "routing")).toBeUndefined();
@@ -1188,8 +1177,8 @@ describe("remote rule-set preview API & helpers", () => {
     // Cannot move a folder into itself
     expect((await post("/folders/rename", { fromDir: "rule-sets/Custom_Renamed/", toDir: "rule-sets/Custom_Renamed/Inner/" })).status).toBe(400);
 
-    // Cannot delete required base/ folder
-    expect((await post("/folders/delete", { dir: "base/" })).status).toBe(422);
+    // Deleting base/ folder succeeds (built-in client defaults serve as fallback)
+    expect((await post("/folders/delete", { dir: "base/" })).status).toBe(200);
 
     // Cannot delete folder containing referenced rule-sets
     expect((await post("/folders/delete", { dir: "rule-sets/" })).status).toBe(422);
@@ -1459,5 +1448,191 @@ describe("visual routing editor & subscription rule summaries", () => {
     });
     const broken = body.ruleSummaries.find((s) => s.name === "broken");
     expect(broken?.error).toBeTruthy();
+  });
+
+  it("supports inline subscription routing, rule-set protection, and /ui/api/client-defaults", async () => {
+    const { FileStore } = await import("../portal/worker/store.js");
+    const db = memoryD1();
+    const store = new FileStore(db);
+    const encKey = Buffer.alloc(32, 9).toString("base64");
+    await store.put("proxy", "rule-sets/custom-inline.yaml", "type: local\ndomain_suffix:\n  - inline.test\n", 0, "seed");
+
+    const env: Env = {
+      ASSETS: { fetch: async () => new Response("ok") } as unknown as Fetcher,
+      DB: db,
+      ENCRYPTION_KEY: encKey,
+      ACCESS_TEAM_DOMAIN: TEAM,
+      ACCESS_AUD: AUD,
+      ALLOWED_EMAILS: "me@example.com",
+      SPACES: JSON.stringify([{ name: "proxy", paths: [""], validate: "proxy" }]),
+    };
+    const jwt = await sign(claims());
+    const req = (path: string, method = "GET", body?: unknown) =>
+      handle(
+        new Request(`https://sub.example.com${path}`, {
+          method,
+          headers: {
+            "cf-access-jwt-assertion": jwt,
+            "x-portal": "1",
+            ...(body !== undefined ? { "content-type": "application/json" } : {}),
+          },
+          body: body !== undefined ? JSON.stringify(body) : undefined,
+        }),
+        env,
+        { fetchCerts, fetch: globalThis.fetch, now: NOW },
+      );
+
+    const nodeRes = await req("/ui/api/nodes", "POST", {
+      link: "trojan://pw@jp.example:443#jp-1",
+      tags: ["jp"],
+    });
+    expect(nodeRes.status).toBe(200);
+
+    // Create subscription with inline routingYaml (no rules/*.yaml or base/* needed)
+    const routingYaml = [
+      "groups:",
+      "  - name: Main",
+      "    type: select",
+      "    include: \".*\"",
+      "rules:",
+      "  - { rule_set: [custom-inline], target: Main }",
+      "final: DIRECT",
+      "",
+    ].join("\n");
+    const createRes = await req("/ui/api/subscriptions", "POST", {
+      name: "inline-sub",
+      routingYaml,
+    });
+    expect(createRes.status).toBe(201);
+
+    // Listing subscriptions exposes routingYaml, routingSource: "inline", routingSummary, and ruleSets
+    const listRes = await req("/ui/api/subscriptions");
+    expect(listRes.status).toBe(200);
+    const listBody = (await listRes.json()) as {
+      subscriptions: Array<{
+        name: string;
+        routingSource: string;
+        routingYaml: string;
+        routingSummary?: { groups: Array<{ name: string }>; ruleSets: Array<{ name: string; kind: string }> };
+      }>;
+      ruleSets: Array<{ name: string; kind: string }>;
+    };
+    expect(listBody.ruleSets).toEqual([{ name: "custom-inline", kind: "local", path: "rule-sets/custom-inline.yaml" }]);
+    const sub = listBody.subscriptions.find((s) => s.name === "inline-sub");
+    expect(sub?.routingSource).toBe("inline");
+    expect(sub?.routingYaml).toBe(routingYaml);
+    expect(sub?.routingSummary?.groups.map((g) => g.name)).toEqual(["Main"]);
+    expect(sub?.routingSummary?.ruleSets).toEqual([{ name: "custom-inline", kind: "local" }]);
+
+    // Preview renders using built-in defaults and aligns sing-box DNS detour to "Main"
+    const prevRes = await req("/ui/api/subscriptions/inline-sub/preview?format=singbox");
+    expect(prevRes.status).toBe(200);
+    const prevJson = (await prevRes.json()) as { content: string };
+    const prevSb = JSON.parse(prevJson.content) as { dns: { servers: Array<{ tag: string; detour?: string }> } };
+    expect(prevSb.dns.servers.find((s) => s.tag === "remote")?.detour).toBe("Main");
+
+    // Deleting a rule-set referenced by an inline subscription is blocked (422)
+    const delRuleSet = await req("/ui/api/files?space=proxy&path=rule-sets/custom-inline.yaml", "DELETE", {
+      baseVersion: 1,
+    });
+    expect(delRuleSet.status).toBe(422);
+
+    // Unreferenced hidden legacy rules/default.yaml must NOT block renaming or deleting its rule-sets
+    await req("/ui/api/files?space=proxy&path=rule-sets/orphan-rs.yaml", "PUT", {
+      content: "domain_suffix:\n  - orphan.test\n",
+      baseVersion: 0,
+    });
+    await req("/ui/api/files?space=proxy&path=rules/default.yaml", "PUT", {
+      content: "groups:\n  - name: Proxy\n    type: select\n    all_nodes: true\nrules:\n  - rule_set: [orphan-rs]\n    target: Proxy\nfinal: DIRECT\n",
+      baseVersion: 0,
+    });
+    const renameOrphan = await req("/ui/api/files/rename?space=proxy", "POST", {
+      from: "rule-sets/orphan-rs.yaml",
+      to: "rule-sets/orphan-renamed.yaml",
+      baseVersion: 1,
+    });
+    expect(renameOrphan.status).toBe(200);
+    const renamedVer = ((await renameOrphan.json()) as { version: number }).version;
+    const delOrphan = await req("/ui/api/files?space=proxy&path=rule-sets/orphan-renamed.yaml", "DELETE", {
+      baseVersion: renamedVer,
+    });
+    expect(delOrphan.status).toBe(200);
+
+    // PUT without routingYaml preserves existing inline routing_yaml
+    const putNodesOnly = await req("/ui/api/subscriptions/inline-sub", "PUT", {
+      nodes: { names: ["jp-1"] },
+      baseVersion: 1,
+    });
+    expect(putNodesOnly.status).toBe(200);
+    const afterPut = (await (await req("/ui/api/subscriptions")).json()) as {
+      subscriptions: Array<{ name: string; routingSource: string; routingYaml: string }>;
+    };
+    const subAfterPut = afterPut.subscriptions.find((s) => s.name === "inline-sub");
+    expect(subAfterPut?.routingSource).toBe("inline");
+    expect(subAfterPut?.routingYaml).toBe(routingYaml);
+
+    // Deleting a node explicitly named in an inline subscription group is blocked even with built-in bases
+    const node2Res = await req("/ui/api/nodes", "POST", {
+      link: "trojan://pw@us.example:443#us-1",
+      tags: ["us"],
+    });
+    expect(node2Res.status).toBe(200);
+    const pinnedRouting = [
+      "groups:",
+      "  - name: Pinned",
+      "    type: select",
+      "    members: [us-1]",
+      "rules:",
+      "  - domain_suffix: [pinned.test]",
+      "    target: Pinned",
+      "final: Pinned",
+      "",
+    ].join("\n");
+    const createPinned = await req("/ui/api/subscriptions", "POST", {
+      name: "pinned-sub",
+      routingYaml: pinnedRouting,
+    });
+    expect(createPinned.status).toBe(201);
+    const nodesList = (await (await req("/ui/api/nodes")).json()) as { nodes: Array<{ id: string; name: string }> };
+    const usId = nodesList.nodes.find((n) => n.name === "us-1")!.id;
+    const delNode = await req(`/ui/api/nodes/${encodeURIComponent(usId)}`, "DELETE");
+    expect(delNode.status).toBe(422);
+    expect(((await delNode.json()) as { error: string }).error).toContain('would break subscription "pinned-sub"');
+
+    // Creating a node whose name collides with a group in an inline subscription is rejected
+    const collideNode = await req("/ui/api/nodes", "POST", {
+      link: "trojan://pw@x.example:443#Pinned",
+    });
+    expect(collideNode.status).toBe(400);
+    expect(((await collideNode.json()) as { error: string }).error).toContain("rule-group or built-in name");
+
+    // Client defaults API: built-in -> override -> stale 409 -> reset
+    const cd0 = await (await req("/ui/api/client-defaults")).json() as {
+      mihomo: { customized: boolean; content: string; version: number };
+      singbox: { customized: boolean; content: string; version: number };
+    };
+    expect(cd0.mihomo.customized).toBe(false);
+    expect(cd0.mihomo.version).toBe(0);
+    expect(cd0.singbox.customized).toBe(false);
+
+    const customMihomo = cd0.mihomo.content.replace("log-level: warning", "log-level: info");
+    const cdPut = await req("/ui/api/client-defaults", "PUT", { target: "mihomo", content: customMihomo, baseVersion: 0 });
+    expect(cdPut.status).toBe(200);
+    const cd1 = await (await req("/ui/api/client-defaults")).json() as {
+      mihomo: { customized: boolean; content: string; version: number };
+    };
+    expect(cd1.mihomo.customized).toBe(true);
+    expect(cd1.mihomo.content).toContain("log-level: info");
+
+    // Stale baseVersion on PUT and DELETE returns 409
+    const cdStalePut = await req("/ui/api/client-defaults", "PUT", { target: "mihomo", content: customMihomo, baseVersion: 0 });
+    expect(cdStalePut.status).toBe(409);
+    const cdStaleDel = await req("/ui/api/client-defaults", "DELETE", { target: "mihomo", baseVersion: 0 });
+    expect(cdStaleDel.status).toBe(409);
+
+    const cdDel = await req("/ui/api/client-defaults", "DELETE", { target: "mihomo", baseVersion: cd1.mihomo.version });
+    expect(cdDel.status).toBe(200);
+    const cd2 = await (await req("/ui/api/client-defaults")).json() as { mihomo: { customized: boolean } };
+    expect(cd2.mihomo.customized).toBe(false);
   });
 });
