@@ -9,7 +9,16 @@
  * No Bitwarden, no KV cache, no second Worker. Saving in the portal is immediately live.
  */
 import { sha256Hex } from "../src/crypto.js";
-import { isSafeUpstreamUrl, LIST_NAME, listToMihomo, listToSingbox, parseClashRuleSet, parseRuleSetFile, parseSingboxRuleSet } from "../src/lists.js";
+import {
+  isSafeUpstreamUrl,
+  LIST_NAME,
+  listToMihomo,
+  listToSingbox,
+  parseClashRuleSet,
+  parseRuleSetFile,
+  parseSingboxRuleSet,
+  tryFastClashPayloadToSingbox,
+} from "../src/lists.js";
 import { mirrorUpstream } from "../src/mirror.js";
 import { NoNodesError } from "../src/render/index.js";
 import { handleDotfilesSync } from "../portal/worker/dotfiles.js";
@@ -49,7 +58,7 @@ async function validToken(env: Env, token: string): Promise<boolean> {
  * Own local rule set or single-source remote rule set converted on the fly for a subscription holder:
  * <name>.json (sing-box source) or <name>.list (mihomo classical text).
  */
-async function list(token: string, file: string, method: string, env: Env): Promise<Response> {
+async function list(token: string, file: string, method: string, env: Env, ctx?: ExecutionContext): Promise<Response> {
   let decoded: string;
   try {
     decoded = file.split("/").map(decodeURIComponent).join("/");
@@ -82,6 +91,29 @@ async function list(token: string, file: string, method: string, env: Env): Prom
   const upstream = wantSingbox ? (!parsed.singbox ? parsed.mihomo : undefined) : !parsed.mihomo ? parsed.singbox : undefined;
   if (!upstream) return notFound();
   if (!isSafeUpstreamUrl(upstream)) return new Response("invalid upstream url", { status: 400 });
+
+  // Cache converted remote rule sets at the Cloudflare edge keyed by upstream + behavior + target
+  // format (token-free so all subscriptions share the cached conversion after token validation).
+  const edgeCache = typeof caches !== "undefined" && "default" in caches ? (caches as unknown as { default: Cache }).default : null;
+  const cacheKey = edgeCache
+    ? new Request(
+        `https://cache.sub-worker.internal/list-convert/v1?u=${encodeURIComponent(upstream)}&b=${encodeURIComponent(parsed.behavior ?? "")}&f=${m[2]}`,
+      )
+    : null;
+  if (edgeCache && cacheKey && method === "GET") {
+    try {
+      const hit = await edgeCache.match(cacheKey);
+      if (hit) {
+        return new Response(hit.body, {
+          status: hit.status,
+          headers: { "content-type": contentType, "cache-control": "private, max-age=3600", "x-robots-tag": "noindex" },
+        });
+      }
+    } catch {
+      // ignore cache errors and fall through to upstream
+    }
+  }
+
   const r = await fetch(upstream, {
     cf: { cacheEverything: true, cacheTtlByStatus: { "200-299": 86400, "404": 60, "500-599": 0 } },
   } as RequestInit);
@@ -92,21 +124,40 @@ async function list(token: string, file: string, method: string, env: Env): Prom
       headers: { "content-type": contentType, "cache-control": "private, max-age=3600", "x-robots-tag": "noindex" },
     });
   }
-  const raw = await r.text();
-  let body: string;
+
+  let body: string | Uint8Array<ArrayBuffer>;
   try {
-    const converted = wantSingbox ? parseClashRuleSet(raw, parsed.behavior) : parseSingboxRuleSet(raw);
-    body = wantSingbox ? listToSingbox(converted) : listToMihomo(converted);
+    if (wantSingbox) {
+      const buf = new Uint8Array(await r.arrayBuffer());
+      const fast = tryFastClashPayloadToSingbox(buf, parsed.behavior);
+      if (fast) {
+        body = fast;
+      } else {
+        const converted = parseClashRuleSet(new TextDecoder().decode(buf), parsed.behavior);
+        body = listToSingbox(converted, { compact: true });
+      }
+    } else {
+      const converted = parseSingboxRuleSet(await r.text());
+      body = listToMihomo(converted);
+    }
   } catch {
     return new Response("upstream rule set could not be converted", { status: 502 });
   }
-  return new Response(body, {
-    headers: { "content-type": contentType, "cache-control": "private, max-age=3600", "x-robots-tag": "noindex" },
-  });
+
+  const headers = { "content-type": contentType, "cache-control": "private, max-age=3600", "x-robots-tag": "noindex" };
+  if (edgeCache && cacheKey) {
+    const toCache = new Response(body, {
+      headers: { "content-type": contentType, "cache-control": "public, max-age=3600" },
+    });
+    const put = edgeCache.put(cacheKey, toCache).catch(() => {});
+    if (ctx) ctx.waitUntil(put);
+    else await put;
+  }
+  return new Response(body, { headers });
 }
 
 export default {
-  async fetch(req: Request, env: Env): Promise<Response> {
+  async fetch(req: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
     const url = new URL(req.url);
     const { pathname } = url;
     if (pathname === "/ui" || pathname.startsWith("/ui/")) return handlePortal(req, env);
@@ -116,7 +167,7 @@ export default {
     if (pathname.startsWith("/d/")) return handleDotfilesSync(req, url, env.DB, env.SUB_BASE_URL || url.origin);
 
     const parts = pathname.split("/").filter(Boolean);
-    if (parts.length >= 3 && parts[1] === "lists") return list(parts[0]!, parts.slice(2).join("/"), req.method, env);
+    if (parts.length >= 3 && parts[1] === "lists") return list(parts[0]!, parts.slice(2).join("/"), req.method, env, ctx);
     if (parts.length !== 2) return notFound();
     const [token, format] = parts as [string, string];
     const f = FORMATS[format];

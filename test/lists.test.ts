@@ -9,6 +9,7 @@ import {
   parseList,
   parseRuleSetFile,
   parseSingboxRuleSet,
+  tryFastClashPayloadToSingbox,
 } from "../src/lists.js";
 import { render } from "../src/render/index.js";
 import { fakeLookup } from "../src/secrets.js";
@@ -477,5 +478,39 @@ final: DIRECT
     const sbDnsCfg = JSON.parse(renderedDns.singbox) as { route: { rule_set?: { tag: string }[] } };
     expect(sbDnsCfg.route.rule_set?.map((r) => r.tag)).toContain("geosite-cn");
     expect(sbDnsCfg.route.rule_set?.map((r) => r.tag)).not.toContain("draft-sb");
+  });
+
+  it("fast-converts Loyalsoldier-style domain payload lists without yaml.parse and falls back cleanly", () => {
+    const enc = (s: string) => new TextEncoder().encode(s);
+    const dec = (b: Uint8Array) => JSON.parse(new TextDecoder().decode(b));
+
+    // Suffix-only (e.g. reject.txt, gfw.txt)
+    const suffixOnly = tryFastClashPayloadToSingbox(enc("payload:\n  - '+.ads.example.com'\n  - '.sub.example.org'\n"), "domain");
+    expect(suffixOnly).not.toBeNull();
+    expect(dec(suffixOnly!)).toEqual({ version: 3, rules: [{ domain_suffix: ["ads.example.com", ".sub.example.org"] }] });
+
+    // Domain-only
+    const domainOnly = tryFastClashPayloadToSingbox(enc("payload:\n  - 'a.example.com'\n  - 'b.example.com'\n"), "domain");
+    expect(domainOnly).not.toBeNull();
+    expect(dec(domainOnly!)).toEqual({ version: 3, rules: [{ domain: ["a.example.com", "b.example.com"] }] });
+
+    // Mixed exact + suffix (e.g. direct.txt, proxy.txt)
+    const mixed = tryFastClashPayloadToSingbox(enc("payload:\r\n  - '+.google.com'\r\n  - 'github.com'\r\n"), "domain");
+    expect(mixed).not.toBeNull();
+    expect(dec(mixed!)).toEqual({ version: 3, rules: [{ domain: ["github.com"], domain_suffix: ["google.com"] }] });
+
+    // Wildcards, invalid domains, flow-style YAML, and non-domain behavior return null for fallback
+    expect(tryFastClashPayloadToSingbox(enc("payload:\n  - '*.example.com'\n"), "domain")).toBeNull();
+    expect(tryFastClashPayloadToSingbox(enc("payload:\n  - 'bad..domain'\n"), "domain")).toBeNull();
+    expect(tryFastClashPayloadToSingbox(enc("payload: ['+.a.com']\n"), "domain")).toBeNull();
+    expect(tryFastClashPayloadToSingbox(enc("payload:\n  - '1.1.1.0/24'\n"), "ipcidr")).toBeNull();
+
+    // parseClashRuleSet handles both fast block sequences and flow-style YAML fallback
+    expect(parseClashRuleSet("payload:\n  - '1.1.1.0/24'\n  - '2.2.2.0/24'\n", "ipcidr")).toEqual({
+      ip_cidr: ["1.1.1.0/24", "2.2.2.0/24"],
+    });
+    expect(parseClashRuleSet("payload: ['+.flow.example']\n", "domain")).toEqual({
+      domain_suffix: ["flow.example"],
+    });
   });
 });
