@@ -118,10 +118,13 @@ describe("render", () => {
   it("renders sing-box route: reject action, drops provider-only groups with a warning", () => {
     expect(s.route.rules).toEqual([
       { action: "sniff" },
+      { clash_mode: "Direct", outbound: "DIRECT" },
+      { clash_mode: "Global", outbound: "Proxy" },
       { rule_set: ["cn"], outbound: "DIRECT" },
       { domain_suffix: ["ads.test"], action: "reject" },
       { ip_cidr: ["10.0.0.0/8", "fd00::/8"], outbound: "Proxy" },
     ]);
+    expect(s.experimental).toEqual({ clash_api: { default_mode: "Rule" } });
     expect(s.route.final).toBe("Proxy");
     expect(s.route.rule_set).toEqual([
       { tag: "cn", type: "remote", format: "binary", url: "https://x.test/cn.srs", download_detour: "Proxy" },
@@ -178,6 +181,9 @@ final: DIRECT
     const out = render({ nodesYaml: one, rulesYaml: blacklist, ...base }, fakeLookup);
     const s = JSON.parse(out.singbox);
     expect(s.dns.rules).toEqual([
+      { clash_mode: "Direct", server: "local" },
+      { clash_mode: "Global", query_type: ["A"], server: "fakeip" },
+      { clash_mode: "Global", server: "remote" },
       { rule_set: ["cn"], server: "local" },
       { domain_keyword: ["ai"], query_type: ["A"], server: "fakeip" },
       { domain_keyword: ["ai"], server: "remote" },
@@ -187,6 +193,7 @@ final: DIRECT
     expect(s.dns.final).toBe("local");
     expect(s.dns.servers).toEqual(JSON.parse(base.singboxBaseJson).dns.servers);
     expect(s.route.final).toBe("DIRECT");
+    expect(s.experimental.clash_api).toEqual({ default_mode: "Rule" });
     // geosite-cn is no longer referenced (not by the route, not by the DNS): not declared.
     expect(s.route.rule_set.map((r: any) => r.tag)).toEqual(["cn", "gfw", "tg"]);
     // Rule files download through Proxy, not DIRECT (GitHub may be blocked).
@@ -205,7 +212,16 @@ rules:
 final: Proxy
 `;
     const s = JSON.parse(render({ nodesYaml: one, rulesYaml: whitelist, ...base }, fakeLookup).singbox);
-    expect(s.dns).toEqual(JSON.parse(base.singboxBaseJson).dns);
+    const baseDns = JSON.parse(base.singboxBaseJson).dns;
+    expect(s.dns).toEqual({
+      ...baseDns,
+      rules: [
+        { clash_mode: "Direct", server: "local" },
+        { clash_mode: "Global", query_type: ["A"], server: "fakeip" },
+        { clash_mode: "Global", server: "remote" },
+        ...baseDns.rules,
+      ],
+    });
     // The base DNS refers to geosite-cn although no route rule does: it must still be declared.
     expect(s.route.rule_set.map((r: any) => r.tag)).toEqual(["cn", "geosite-cn"]);
   });
@@ -239,13 +255,14 @@ final: Proxy
     const out = render({ nodesYaml: one, rulesYaml: read("defaults/rules/blacklist.yaml"), ...base, ruleSets }, fakeLookup);
     const s = JSON.parse(out.singbox);
     expect(s.dns.final).toBe("local");
-    expect(s.dns.rules[0]).toEqual({ rule_set: ["private"], server: "local" });
+    expect(s.dns.rules[0]).toEqual({ clash_mode: "Direct", server: "local" });
+    expect(s.dns.rules[3]).toEqual({ rule_set: ["private"], server: "local" });
     expect(s.dns.rules.some((r: any) => r.rule_set?.includes("ads"))).toBe(false);
     expect(s.dns.rules.some((r: any) => r.rule_set?.includes("telegram-ip"))).toBe(false);
     expect(out.warnings).toEqual([]);
   });
 
-  it("aligns sing-box DNS server detour when the first proxy group is renamed from Proxy", () => {
+  it("aligns sing-box DNS server detour and Global clash_mode when the first proxy group is renamed from Proxy", () => {
     const customGroupRules = `
 groups:
   - { name: Main, type: select, include: ".*" }
@@ -257,6 +274,30 @@ final: Main
     const s = JSON.parse(out.singbox);
     const remote = s.dns.servers.find((srv: any) => srv.tag === "remote");
     expect(remote.detour).toBe("Main");
+    expect(s.route.rules).toContainEqual({ clash_mode: "Global", outbound: "Main" });
+    expect(s.route.rules).toContainEqual({ clash_mode: "Direct", outbound: "DIRECT" });
+  });
+
+  it("preserves custom clash_mode rules and clash_api.default_mode from singbox base", () => {
+    const customBase = JSON.parse(base.singboxBaseJson);
+    customBase.route.rules.push({ clash_mode: "Custom", outbound: "DIRECT" });
+    customBase.dns.rules.unshift({ clash_mode: "Custom", server: "local" });
+    customBase.experimental.clash_api = { default_mode: "Global", external_controller: "127.0.0.1:9090" };
+    const whitelist = `
+groups:
+  - { name: Proxy, type: select, include: ".*" }${sets}
+rules:
+  - { rule_set: [cn], target: DIRECT }
+final: Proxy
+`;
+    const out = render(
+      { nodesYaml: one, rulesYaml: whitelist, ...base, singboxBaseJson: JSON.stringify(customBase) },
+      fakeLookup,
+    );
+    const s = JSON.parse(out.singbox);
+    expect(s.route.rules.filter((r: any) => "clash_mode" in r)).toEqual([{ clash_mode: "Custom", outbound: "DIRECT" }]);
+    expect(s.dns.rules.filter((r: any) => "clash_mode" in r)).toEqual([{ clash_mode: "Custom", server: "local" }]);
+    expect(s.experimental.clash_api).toEqual({ default_mode: "Global", external_controller: "127.0.0.1:9090" });
   });
 });
 
