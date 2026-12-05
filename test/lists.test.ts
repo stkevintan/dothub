@@ -78,7 +78,7 @@ describe("rule sets from own lists", () => {
       { tag: "ips", type: "remote", format: "source", url: "https://sub.test/TOK/lists/ips.json", download_detour: "DIRECT" },
     ]);
     // Only the domain list takes part in DNS.
-    expect(s.dns.rules.map((r: any) => r.rule_set?.[0])).toEqual(["mine", "mine"]);
+    expect(s.dns.rules.map((r: any) => r.rule_set?.[0]).filter(Boolean)).toEqual(["mine", "mine"]);
     const m = parse(out.mihomo)["rule-providers"];
     expect(m.mine).toMatchObject({ behavior: "classical", format: "text", url: "https://sub.test/TOK/lists/mine.list" });
     expect(m.mine.proxy).toBeUndefined();

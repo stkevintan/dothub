@@ -104,17 +104,26 @@ function rule(r: Rule): Obj {
  * fake-ip server), direct ones the local server, everything else the local server.
  * IP matchers have nothing to match in a query and are left out. Other finals keep the base DNS.
  */
-function blacklistDns(cfg: Config, rules: Rule[], dns: Obj, warnings: string[]): Obj {
+function hasClashMode(r: Obj): boolean {
+  return !!r && typeof r === "object" && ("clash_mode" in r || (Array.isArray(r.rules) && (r.rules as Obj[]).some(hasClashMode)));
+}
+
+function dnsServers(dns: Obj): { local?: string; remote?: string; fakeip?: string; fakeTypes: string[] } {
   const servers = (Array.isArray(dns.servers) ? dns.servers : []) as Obj[];
   const remote = typeof dns.final === "string" ? dns.final : undefined;
-  const fakeip = servers.find((s) => s.type === "fakeip")?.tag as string | undefined;
+  const fake = servers.find((s) => s.type === "fakeip");
+  const fakeip = fake?.tag as string | undefined;
   const local = servers.find((s) => s.type !== "fakeip" && !s.detour && s.tag !== remote)?.tag as string | undefined;
+  const fakeTypes = fake?.inet6_range ? ["A", "AAAA"] : ["A"];
+  return { local, remote, fakeip, fakeTypes };
+}
+
+function blacklistDns(cfg: Config, rules: Rule[], dns: Obj, warnings: string[]): Obj {
+  const { local, remote, fakeip, fakeTypes } = dnsServers(dns);
   if (!local || !remote) {
     warnings.push("sing-box: final is DIRECT but base DNS has no local server (no detour) and remote final; DNS left as in base");
     return dns;
   }
-  const fake = servers.find((s) => s.tag === fakeip);
-  const fakeTypes = fake?.inet6_range ? ["A", "AAAA"] : ["A"];
   const out: Obj[] = [];
   for (const r of rules) {
     if (r.target === REJECT || r.ip_cidr?.length) continue;
@@ -128,7 +137,8 @@ function blacklistDns(cfg: Config, rules: Rule[], dns: Obj, warnings: string[]):
       out.push({ ...match, server: remote });
     }
   }
-  return { ...dns, rules: out, final: local };
+  const baseClashMode = (Array.isArray(dns.rules) ? (dns.rules as Obj[]) : []).filter(hasClashMode);
+  return { ...dns, rules: [...baseClashMode, ...out], final: local };
 }
 
 export interface SingboxWarnings {
@@ -175,7 +185,7 @@ export function renderSingbox(
   const via = downloadGroup({ ...cfg, final });
   const detour = via && !empty.has(via) ? via : DIRECT;
 
-  const base = baseCfg as { outbounds?: Obj[]; route?: Obj & { rules?: Obj[] }; dns?: Obj };
+  const base = baseCfg as { outbounds?: Obj[]; route?: Obj & { rules?: Obj[] }; dns?: Obj; experimental?: Obj };
   const baseOutbounds = (base.outbounds ?? []).filter((o) => o.tag !== DIRECT);
   const kept = cfg.rules.filter((r, i) => {
     if (!empty.has(r.target)) return true;
@@ -183,6 +193,19 @@ export function renderSingbox(
     return false;
   });
   const rules = kept.map(rule);
+  const globalTarget = detour !== DIRECT ? detour : (liveGroups[0]?.name ?? cfg.nodes[0]?.name);
+  const baseRouteRules = base.route?.rules ?? [];
+  const hasRouteClashMode = baseRouteRules.some(hasClashMode);
+  // Enable Rule / Global / Direct switching in sing-box clients (SFI/SFM/SFA) unless base already defines clash_mode.
+  const clashModeRouteRules: Obj[] =
+    globalTarget && !hasRouteClashMode
+      ? [
+          { clash_mode: "Direct", outbound: DIRECT },
+          { clash_mode: "Global", outbound: globalTarget },
+        ]
+      : [];
+
+  const baseDnsServers = base.dns ? dnsServers(base.dns) : undefined;
   const rawDns = base.dns && final === DIRECT ? blacklistDns(cfg, kept, base.dns, warnings) : base.dns;
   // Keep DNS server `detour` valid when users rename or remove the default "Proxy" group.
   const validOutbounds = new Set<string>([
@@ -192,7 +215,7 @@ export function renderSingbox(
     ...baseOutbounds.map((o) => String(o.tag ?? "")).filter(Boolean),
   ]);
   const dnsDetour = detour !== DIRECT ? detour : liveGroups[0]?.name;
-  const dns =
+  const dnsWithDetour =
     rawDns && Array.isArray(rawDns.servers)
       ? {
           ...rawDns,
@@ -206,10 +229,31 @@ export function renderSingbox(
           }),
         }
       : rawDns;
+  const dnsRules = Array.isArray(dnsWithDetour?.rules) ? (dnsWithDetour.rules as Obj[]) : undefined;
+  const hasDnsClashMode = (Array.isArray(base.dns?.rules) ? (base.dns.rules as Obj[]) : []).some(hasClashMode);
+  const clashModeDnsRules: Obj[] =
+    globalTarget && !hasDnsClashMode && baseDnsServers?.local && baseDnsServers.remote
+      ? [
+          { clash_mode: "Direct", server: baseDnsServers.local },
+          ...(baseDnsServers.fakeip ? [{ clash_mode: "Global", query_type: baseDnsServers.fakeTypes, server: baseDnsServers.fakeip }] : []),
+          { clash_mode: "Global", server: baseDnsServers.remote },
+        ]
+      : [];
+  const dns =
+    dnsWithDetour && clashModeDnsRules.length
+      ? { ...dnsWithDetour, rules: [...clashModeDnsRules, ...(dnsRules ?? [])] }
+      : dnsWithDetour;
   // Rule sets the DNS rules refer to (geosite-cn in the base) must be declared even when no route rule uses them.
   for (const r of (Array.isArray(dns?.rules) ? dns.rules : []) as Obj[])
     for (const n of Array.isArray(r.rule_set) ? r.rule_set : typeof r.rule_set === "string" ? [r.rule_set] : [])
       if (cfg.rule_sets[n as string]) usedSets.add(n as string);
+
+  const baseExp = base.experimental;
+  const baseClashApi = (baseExp?.clash_api ?? {}) as Obj;
+  const experimental =
+    globalTarget && baseClashApi.default_mode === undefined
+      ? { ...(baseExp ?? {}), clash_api: { ...baseClashApi, default_mode: "Rule" } }
+      : baseExp;
 
   return {
     warnings,
@@ -224,7 +268,7 @@ export function renderSingbox(
       ],
       route: clean({
         ...(base.route ?? {}),
-        rules: [...(base.route?.rules ?? []), ...rules],
+        rules: [...baseRouteRules, ...clashModeRouteRules, ...rules],
         rule_set: Object.entries(cfg.rule_sets)
           .filter(([name]) => usedSets.has(name))
           .map(([name, rs]) => ({
@@ -236,6 +280,7 @@ export function renderSingbox(
           })),
         final: final === REJECT ? undefined : final,
       }),
+      ...(experimental ? { experimental } : {}),
     },
   };
 }
