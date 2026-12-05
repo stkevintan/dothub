@@ -133,7 +133,8 @@ function blacklistDns(cfg: Config, rules: Rule[], dns: Obj, warnings: string[]):
       out.push({ ...match, server: remote });
     }
   }
-  return { ...dns, rules: out, final: local };
+  const baseClashMode = (Array.isArray(dns.rules) ? (dns.rules as Obj[]) : []).filter((r) => "clash_mode" in r);
+  return { ...dns, rules: [...baseClashMode, ...out], final: local };
 }
 
 export interface SingboxWarnings {
@@ -225,7 +226,7 @@ export function renderSingbox(
         }
       : rawDns;
   const dnsRules = Array.isArray(dnsWithDetour?.rules) ? (dnsWithDetour.rules as Obj[]) : undefined;
-  const hasDnsClashMode = dnsRules?.some((r) => "clash_mode" in r) ?? false;
+  const hasDnsClashMode = (Array.isArray(base.dns?.rules) ? (base.dns.rules as Obj[]) : []).some((r) => "clash_mode" in r);
   const clashModeDnsRules: Obj[] =
     globalTarget && !hasDnsClashMode && baseDnsServers?.local && baseDnsServers.remote
       ? [

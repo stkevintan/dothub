@@ -298,6 +298,17 @@ final: Proxy
     expect(s.route.rules.filter((r: any) => "clash_mode" in r)).toEqual([{ clash_mode: "Custom", outbound: "DIRECT" }]);
     expect(s.dns.rules.filter((r: any) => "clash_mode" in r)).toEqual([{ clash_mode: "Custom", server: "local" }]);
     expect(s.experimental.clash_api).toEqual({ default_mode: "Global", external_controller: "127.0.0.1:9090" });
+
+    // Also preserved in blacklist mode (final: DIRECT) where blacklistDns rebuilds DNS rules.
+    const blOut = render(
+      { nodesYaml: one, rulesYaml: blacklist, ...base, singboxBaseJson: JSON.stringify(customBase) },
+      fakeLookup,
+    );
+    const bl = JSON.parse(blOut.singbox);
+    expect(bl.route.rules.filter((r: any) => "clash_mode" in r)).toEqual([{ clash_mode: "Custom", outbound: "DIRECT" }]);
+    expect(bl.dns.rules.filter((r: any) => "clash_mode" in r)).toEqual([{ clash_mode: "Custom", server: "local" }]);
+    expect(bl.dns.rules[0]).toEqual({ clash_mode: "Custom", server: "local" });
+    expect(bl.experimental.clash_api).toEqual({ default_mode: "Global", external_controller: "127.0.0.1:9090" });
   });
 });
 
