@@ -104,6 +104,10 @@ function rule(r: Rule): Obj {
  * fake-ip server), direct ones the local server, everything else the local server.
  * IP matchers have nothing to match in a query and are left out. Other finals keep the base DNS.
  */
+function hasClashMode(r: Obj): boolean {
+  return !!r && typeof r === "object" && ("clash_mode" in r || (Array.isArray(r.rules) && (r.rules as Obj[]).some(hasClashMode)));
+}
+
 function dnsServers(dns: Obj): { local?: string; remote?: string; fakeip?: string; fakeTypes: string[] } {
   const servers = (Array.isArray(dns.servers) ? dns.servers : []) as Obj[];
   const remote = typeof dns.final === "string" ? dns.final : undefined;
@@ -133,7 +137,7 @@ function blacklistDns(cfg: Config, rules: Rule[], dns: Obj, warnings: string[]):
       out.push({ ...match, server: remote });
     }
   }
-  const baseClashMode = (Array.isArray(dns.rules) ? (dns.rules as Obj[]) : []).filter((r) => "clash_mode" in r);
+  const baseClashMode = (Array.isArray(dns.rules) ? (dns.rules as Obj[]) : []).filter(hasClashMode);
   return { ...dns, rules: [...baseClashMode, ...out], final: local };
 }
 
@@ -191,7 +195,7 @@ export function renderSingbox(
   const rules = kept.map(rule);
   const globalTarget = detour !== DIRECT ? detour : (liveGroups[0]?.name ?? cfg.nodes[0]?.name);
   const baseRouteRules = base.route?.rules ?? [];
-  const hasRouteClashMode = baseRouteRules.some((r) => "clash_mode" in r);
+  const hasRouteClashMode = baseRouteRules.some(hasClashMode);
   // Enable Rule / Global / Direct switching in sing-box clients (SFI/SFM/SFA) unless base already defines clash_mode.
   const clashModeRouteRules: Obj[] =
     globalTarget && !hasRouteClashMode
@@ -226,7 +230,7 @@ export function renderSingbox(
         }
       : rawDns;
   const dnsRules = Array.isArray(dnsWithDetour?.rules) ? (dnsWithDetour.rules as Obj[]) : undefined;
-  const hasDnsClashMode = (Array.isArray(base.dns?.rules) ? (base.dns.rules as Obj[]) : []).some((r) => "clash_mode" in r);
+  const hasDnsClashMode = (Array.isArray(base.dns?.rules) ? (base.dns.rules as Obj[]) : []).some(hasClashMode);
   const clashModeDnsRules: Obj[] =
     globalTarget && !hasDnsClashMode && baseDnsServers?.local && baseDnsServers.remote
       ? [

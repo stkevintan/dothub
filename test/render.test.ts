@@ -309,6 +309,22 @@ final: Proxy
     expect(bl.dns.rules.filter((r: any) => "clash_mode" in r)).toEqual([{ clash_mode: "Custom", server: "local" }]);
     expect(bl.dns.rules[0]).toEqual({ clash_mode: "Custom", server: "local" });
     expect(bl.experimental.clash_api).toEqual({ default_mode: "Global", external_controller: "127.0.0.1:9090" });
+
+    // Nested logical rules containing clash_mode are also detected and preserved in blacklist mode.
+    const logicalBase = JSON.parse(base.singboxBaseJson);
+    const logicalRoute = { type: "logical", mode: "and", rules: [{ clash_mode: "Direct" }, { domain_suffix: ["lan"] }], outbound: "DIRECT" };
+    const logicalDns = { type: "logical", mode: "and", rules: [{ clash_mode: "Direct" }, { rule_set: ["geosite-cn"] }], server: "local" };
+    logicalBase.route.rules.push(logicalRoute);
+    logicalBase.dns.rules.unshift(logicalDns);
+    const lOut = render(
+      { nodesYaml: one, rulesYaml: blacklist, ...base, singboxBaseJson: JSON.stringify(logicalBase) },
+      fakeLookup,
+    );
+    const ls = JSON.parse(lOut.singbox);
+    expect(ls.route.rules.some((r: any) => "clash_mode" in r)).toBe(false);
+    expect(ls.route.rules).toContainEqual(logicalRoute);
+    expect(ls.dns.rules.some((r: any) => "clash_mode" in r)).toBe(false);
+    expect(ls.dns.rules[0]).toEqual(logicalDns);
   });
 });
 
