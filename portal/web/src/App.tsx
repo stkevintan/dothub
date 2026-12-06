@@ -703,7 +703,7 @@ export function App() {
               type="button"
               className="w-full"
               onClick={() => {
-                window.location.href = "/ui/auth/login";
+                window.location.href = "/auth/login";
               }}
             >
               Sign in with {oidcLabel}

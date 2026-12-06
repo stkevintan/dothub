@@ -5,7 +5,7 @@ A self-hosted proxy subscription & dotfiles portal written in **Rust** (`axum` +
 One config renders live on every request to both **mihomo (Clash.Meta)** and **sing-box**; node credentials and subscription tokens are encrypted at rest in SQLite (AES-256-GCM `v1:` format, directly compatible with prior Cloudflare D1 exports).
 
 ```
-Portal UI (/ui/*, password login + HttpOnly session cookie)
+Portal UI (/, password or OIDC login + HttpOnly session cookie, API under /v1/*)
         │
         ▼
   SQLite (/data/sub-worker.db: files + encrypted proxy_nodes + proxy_subscriptions)
@@ -20,7 +20,7 @@ Portal UI (/ui/*, password login + HttpOnly session cookie)
 ```
 
 - **Native `.srs` compilation**: embedded `sing-box` compiles both local rule sets and single-source remote rule sets (e.g. Loyalsoldier `.txt`) to binary `.srs` on demand with disk caching (`CACHE_DIR`).
-- **Instant local config verification**: `/ui/api/check` runs embedded `sing-box check` and `mihomo -t` directly inside the container and returns results in seconds.
+- **Instant local config verification**: `/v1/check` runs embedded `sing-box check` and `mihomo -t` directly inside the container and returns results in seconds.
 - **Encrypted at rest**: `proxy_nodes.config_enc` and `proxy_subscriptions.token_enc` are encrypted with AES-256-GCM using `ENCRYPTION_KEY`.
 
 ## Deployment (Docker Compose + Caddy)
@@ -44,7 +44,7 @@ sub.divcat.net {
 | Variable | Required | Default | Description |
 | --- | --- | --- | --- |
 | `ENCRYPTION_KEY` | Yes | — | Base64-encoded 32-byte AES-256-GCM key |
-| `ADMIN_PASSWORD` | Yes | — | Portal `/ui` login password (empty disables auth for local dev) |
+| `ADMIN_PASSWORD` | Yes | — | Portal `/` login password (empty disables auth for local dev) |
 | `ADMIN_EMAIL` | No | `admin@local` | Audit author recorded on portal edits |
 | `SUB_BASE_URL` | No | from request headers | Public origin used in rendered subscription & rule-set URLs |
 | `PORT` | No | `8080` | HTTP listen port |
@@ -81,6 +81,8 @@ cargo run
 | `worker/` | Single Cloudflare Worker entrypoint: `/ui/*` (Portal), `/<token>/mihomo\|clash\|singbox`, `/<token>/lists/*`, `/gh/*` |
 | `portal/` | Portal API (`portal/worker/`) and React + shadcn/ui SPA (`portal/web/`) |
 | `scripts/migrate-warden-to-d1.ts` | One-time idempotent migration from Bitwarden `node-*` / `sub-token-*` + legacy D1 `subscriptions/*.yaml` into encrypted D1 tables |
+
+- **OIDC login**: register `https://<your-domain>/auth/callback` as the Redirect URI in your identity provider (legacy `/ui/auth/callback` redirects to `/auth/callback` preserving query parameters, and `/ui` redirects to `/`).
 
 ## Commands
 
@@ -129,4 +131,4 @@ Edited in the portal (**Dotfiles** tab), stored in D1 with full history and nigh
     and registers a hidden 5-minute Scheduled Task `DotfilesSync`).
 - **Zero-bandwidth idle polling**: `manifest.json` and `bundle.tar` support `ETag` / `If-None-Match` (`304 Not Modified`),
   so unchanged polls do no disk writes. Deleting a file in the portal automatically removes it from synced machines on the next poll.
-- *(Legacy note)*: `machine/cfg` (chezmoi export via `/ui/api/export/dotfiles.tar`) is superseded by per-system sync; any pre-existing unlayered files remain visible and editable under **Unlayered / Legacy** in the Dotfiles tab with a one-click move to `common/`.
+- *(Legacy note)*: `machine/cfg` (chezmoi export via `/v1/export/dotfiles.tar`) is superseded by per-system sync; any pre-existing unlayered files remain visible and editable under **Unlayered / Legacy** in the Dotfiles tab with a one-click move to `common/`.

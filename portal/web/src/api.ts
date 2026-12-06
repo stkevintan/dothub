@@ -31,14 +31,14 @@ export class ApiError extends Error {
 
 async function get<T>(path: string, params: Record<string, string> = {}): Promise<T> {
   const qs = new URLSearchParams(params).toString();
-  const r = await fetch(`/ui/api${path}${qs ? "?" + qs : ""}`, { headers: { accept: "application/json" }, credentials: "same-origin" });
+  const r = await fetch(`/v1${path}${qs ? "?" + qs : ""}`, { headers: { accept: "application/json" }, credentials: "same-origin" });
   const j = (await r.json().catch(() => ({}))) as Record<string, unknown>;
   if (!r.ok) throw new ApiError((j.error as string) ?? String(r.status), r.status, j);
   return j as T;
 }
 
 async function send<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const r = await fetch(`/ui/api${path}`, {
+  const r = await fetch(`/v1${path}`, {
     method,
     credentials: "same-origin",
     headers: { "content-type": "application/json", accept: "application/json", "x-portal": "1" },

@@ -33,7 +33,7 @@ fetch() {
   code=$(curl -sS -o "$tmp/dotfiles.tar" -w '%{http_code}' \
     -H "CF-Access-Client-Id: $CF_ACCESS_CLIENT_ID" \
     -H "CF-Access-Client-Secret: $CF_ACCESS_CLIENT_SECRET" \
-    "$CFG_URL/ui/api/export/dotfiles.tar") || die "download failed"
+    "$CFG_URL/v1/export/dotfiles.tar") || die "download failed"
   [ "$code" = 200 ] || die "download failed (HTTP $code): check the token with 'cfg init'"
   mkdir -p "$tmp/new"
   tar -xf "$tmp/dotfiles.tar" -C "$tmp/new"
