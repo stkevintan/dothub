@@ -1,0 +1,581 @@
+//! sing-box 1.12+ JSON renderer with:
+//! - Full 6-protocol outbound rendering
+//! - On-demand binary `.srs` rule-set URLs (when `srs_enabled`) or `.json` source fallback
+//! - Whitelist & blacklist DNS auto-derivation
+//! - Non-invasive Rule / Global / Direct `clash_mode` injection (preserving custom & nested logical `clash_mode` rules)
+
+use crate::lists::url_pathname_lower;
+use crate::render::{
+    encode_path_segments, mirror_url, resolve_all_rule_sets, resolve_group_members,
+    validate_targets, RenderContext, ResolvedRuleSet,
+};
+use crate::schema::{ProxyNode, RuleDef, TlsConfig, Transport};
+use anyhow::{anyhow, bail, Result};
+use serde_json::{json, Map, Value};
+use std::collections::{BTreeMap, HashSet};
+
+fn render_tls(tls: &TlsConfig, reality: Option<&crate::schema::RealityConfig>) -> Value {
+    let mut o = Map::new();
+    o.insert("enabled".into(), json!(true));
+    if let Some(ref sni) = tls.sni {
+        o.insert("server_name".into(), json!(sni));
+    }
+    if tls.insecure == Some(true) {
+        o.insert("insecure".into(), json!(true));
+    }
+    if let Some(ref alpn) = tls.alpn {
+        if !alpn.is_empty() {
+            o.insert("alpn".into(), json!(alpn));
+        }
+    }
+    if let Some(ref fp) = tls.fingerprint {
+        o.insert(
+            "utls".into(),
+            json!({ "enabled": true, "fingerprint": fp }),
+        );
+    }
+    if let Some(r) = reality {
+        let mut ro = Map::new();
+        ro.insert("enabled".into(), json!(true));
+        ro.insert("public_key".into(), json!(r.public_key));
+        if let Some(ref sid) = r.short_id {
+            ro.insert("short_id".into(), json!(sid));
+        }
+        o.insert("reality".into(), Value::Object(ro));
+    }
+    Value::Object(o)
+}
+
+fn render_transport(tr: &Transport) -> Value {
+    match tr {
+        Transport::Ws { path, host } => {
+            let mut o = Map::new();
+            o.insert("type".into(), json!("ws"));
+            if let Some(p) = path {
+                o.insert("path".into(), json!(p));
+            }
+            if let Some(h) = host {
+                o.insert("headers".into(), json!({ "Host": h }));
+            }
+            Value::Object(o)
+        }
+        Transport::Grpc { service_name } => json!({
+            "type": "grpc",
+            "service_name": service_name
+        }),
+    }
+}
+
+fn render_outbound(node: &ProxyNode) -> Value {
+    let mut o = Map::new();
+    match node {
+        ProxyNode::Ss { name, server, port, udp, method, password } => {
+            o.insert("type".into(), json!("shadowsocks"));
+            o.insert("tag".into(), json!(name));
+            o.insert("server".into(), json!(server));
+            o.insert("server_port".into(), json!(port));
+            o.insert("method".into(), json!(method));
+            o.insert("password".into(), json!(password));
+            if *udp == Some(false) {
+                o.insert("network".into(), json!("tcp"));
+            }
+        }
+        ProxyNode::Vmess { name, server, port, udp, uuid, security, tls, transport } => {
+            o.insert("type".into(), json!("vmess"));
+            o.insert("tag".into(), json!(name));
+            o.insert("server".into(), json!(server));
+            o.insert("server_port".into(), json!(port));
+            o.insert("uuid".into(), json!(uuid));
+            o.insert("security".into(), json!(security.as_deref().unwrap_or("auto")));
+            o.insert("alter_id".into(), json!(0));
+            if *udp == Some(false) {
+                o.insert("network".into(), json!("tcp"));
+            }
+            if let Some(t) = tls {
+                o.insert("tls".into(), render_tls(t, None));
+            }
+            if let Some(tr) = transport {
+                o.insert("transport".into(), render_transport(tr));
+            }
+        }
+        ProxyNode::Vless { name, server, port, udp, uuid, flow, tls, reality, transport } => {
+            o.insert("type".into(), json!("vless"));
+            o.insert("tag".into(), json!(name));
+            o.insert("server".into(), json!(server));
+            o.insert("server_port".into(), json!(port));
+            o.insert("uuid".into(), json!(uuid));
+            if let Some(f) = flow {
+                o.insert("flow".into(), json!(f));
+            }
+            if *udp == Some(false) {
+                o.insert("network".into(), json!("tcp"));
+            }
+            if let Some(t) = tls {
+                o.insert("tls".into(), render_tls(t, reality.as_ref()));
+            }
+            if let Some(tr) = transport {
+                o.insert("transport".into(), render_transport(tr));
+            }
+        }
+        ProxyNode::Trojan { name, server, port, udp, password, tls, transport } => {
+            o.insert("type".into(), json!("trojan"));
+            o.insert("tag".into(), json!(name));
+            o.insert("server".into(), json!(server));
+            o.insert("server_port".into(), json!(port));
+            o.insert("password".into(), json!(password));
+            if *udp == Some(false) {
+                o.insert("network".into(), json!("tcp"));
+            }
+            if let Some(t) = tls {
+                o.insert("tls".into(), render_tls(t, None));
+            }
+            if let Some(tr) = transport {
+                o.insert("transport".into(), render_transport(tr));
+            }
+        }
+        ProxyNode::Hysteria2 { name, server, port, password, up_mbps, down_mbps, obfs, tls, .. } => {
+            o.insert("type".into(), json!("hysteria2"));
+            o.insert("tag".into(), json!(name));
+            o.insert("server".into(), json!(server));
+            o.insert("server_port".into(), json!(port));
+            o.insert("password".into(), json!(password));
+            if let Some(u) = up_mbps {
+                o.insert("up_mbps".into(), json!(u));
+            }
+            if let Some(d) = down_mbps {
+                o.insert("down_mbps".into(), json!(d));
+            }
+            if let Some(ob) = obfs {
+                o.insert("obfs".into(), json!({ "type": ob.kind, "password": ob.password }));
+            }
+            if let Some(t) = tls {
+                o.insert("tls".into(), render_tls(t, None));
+            }
+        }
+        ProxyNode::Tuic { name, server, port, uuid, password, congestion_control, tls, .. } => {
+            o.insert("type".into(), json!("tuic"));
+            o.insert("tag".into(), json!(name));
+            o.insert("server".into(), json!(server));
+            o.insert("server_port".into(), json!(port));
+            o.insert("uuid".into(), json!(uuid));
+            if let Some(p) = password {
+                o.insert("password".into(), json!(p));
+            }
+            if let Some(cc) = congestion_control {
+                o.insert("congestion_control".into(), json!(cc));
+            }
+            if let Some(t) = tls {
+                o.insert("tls".into(), render_tls(t, None));
+            }
+        }
+    }
+    Value::Object(o)
+}
+
+/// Recursively detect whether a sing-box route or DNS rule references `clash_mode`
+/// (either at top-level or nested inside a `{ type: "logical", rules: [...] }` rule).
+pub fn has_clash_mode(rule: &Value) -> bool {
+    let Some(obj) = rule.as_object() else {
+        return false;
+    };
+    if obj.contains_key("clash_mode") {
+        return true;
+    }
+    if let Some(arr) = obj.get("rules").and_then(|v| v.as_array()) {
+        return arr.iter().any(has_clash_mode);
+    }
+    false
+}
+
+fn is_ip_only_rule_set(name: &str, sets: &BTreeMap<String, ResolvedRuleSet>) -> bool {
+    matches!(
+        sets.get(name),
+        Some(ResolvedRuleSet::Remote { behavior: Some(b), .. }) if b == "ipcidr"
+    )
+}
+
+fn pick_dns_servers(dns: &Map<String, Value>) -> (String, String) {
+    let servers = dns
+        .get("servers")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let tags: HashSet<String> = servers
+        .iter()
+        .filter_map(|s| s.get("tag").and_then(|t| t.as_str()).map(String::from))
+        .collect();
+    let local = if tags.contains("local") {
+        "local".to_string()
+    } else {
+        servers
+            .iter()
+            .find(|s| s.get("detour").is_none())
+            .and_then(|s| s.get("tag").and_then(|t| t.as_str()))
+            .unwrap_or("local")
+            .to_string()
+    };
+    let remote = if tags.contains("remote") {
+        "remote".to_string()
+    } else {
+        servers
+            .iter()
+            .find(|s| s.get("tag").and_then(|t| t.as_str()) != Some(local.as_str()))
+            .and_then(|s| s.get("tag").and_then(|t| t.as_str()))
+            .unwrap_or(&local)
+            .to_string()
+    };
+    (local, remote)
+}
+
+/// Rewrite DNS rules for blacklist mode (`final: DIRECT`), keeping any base `clash_mode` DNS rules intact.
+fn blacklist_dns(
+    dns: &Map<String, Value>,
+    rules: &[RuleDef],
+    resolved_sets: &BTreeMap<String, ResolvedRuleSet>,
+) -> Map<String, Value> {
+    let (local, remote) = pick_dns_servers(dns);
+    let mut out_rules: Vec<Value> = dns
+        .get("rules")
+        .and_then(|v| v.as_array())
+        .map(|arr| arr.iter().filter(|r| has_clash_mode(r)).cloned().collect())
+        .unwrap_or_default();
+
+    for r in rules {
+        let mut cond = Map::new();
+        if let Some(ref d) = r.domain {
+            if !d.is_empty() {
+                cond.insert("domain".into(), json!(d));
+            }
+        }
+        if let Some(ref ds) = r.domain_suffix {
+            if !ds.is_empty() {
+                cond.insert("domain_suffix".into(), json!(ds));
+            }
+        }
+        if let Some(ref dk) = r.domain_keyword {
+            if !dk.is_empty() {
+                cond.insert("domain_keyword".into(), json!(dk));
+            }
+        }
+        if let Some(ref rs) = r.rule_set {
+            let domain_sets: Vec<&String> = rs
+                .iter()
+                .filter(|s| !is_ip_only_rule_set(s, resolved_sets))
+                .collect();
+            if !domain_sets.is_empty() {
+                cond.insert("rule_set".into(), json!(domain_sets));
+            }
+        }
+        if cond.is_empty() {
+            continue;
+        }
+        if r.target == "REJECT" {
+            cond.insert("action".into(), json!("predefined"));
+            cond.insert("rcode".into(), json!("REFUSED"));
+        } else if r.target == "DIRECT" {
+            cond.insert("server".into(), json!(local));
+        } else {
+            cond.insert("server".into(), json!(remote));
+        }
+        out_rules.push(Value::Object(cond));
+    }
+
+    let mut next = dns.clone();
+    next.insert("rules".into(), Value::Array(out_rules));
+    next.insert("final".into(), json!(local));
+    next
+}
+
+pub fn render_singbox(ctx: &RenderContext<'_>) -> Result<String> {
+    validate_targets(ctx.rules, ctx.nodes)?;
+    let resolved_sets = resolve_all_rule_sets(ctx)?;
+
+    let mut base: Map<String, Value> = serde_json::from_str::<Value>(ctx.base_singbox_json)
+        .map_err(|e| anyhow!("invalid base/singbox.json: {e}"))?
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+
+    let download_detour = ctx.rules.download_group();
+
+    // Outbounds: groups first, then proxy nodes, then built-in DIRECT
+    let group_names: HashSet<&str> = ctx.rules.groups.iter().map(|g| g.name.as_str()).collect();
+    let mut outbounds: Vec<Value> = Vec::new();
+    for g in &ctx.rules.groups {
+        let members = resolve_group_members(g, ctx.nodes, &group_names)?;
+        let mut go = Map::new();
+        go.insert("tag".into(), json!(g.name));
+        if g.kind == "select" {
+            go.insert("type".into(), json!("selector"));
+            go.insert("outbounds".into(), json!(members));
+        } else {
+            go.insert("type".into(), json!("urltest"));
+            go.insert("outbounds".into(), json!(members));
+            go.insert(
+                "url".into(),
+                json!(g.url.as_deref().unwrap_or("https://www.gstatic.com/generate_204")),
+            );
+            go.insert("interval".into(), json!(format!("{}s", g.interval.unwrap_or(300))));
+            go.insert("tolerance".into(), json!(g.tolerance.unwrap_or(50)));
+        }
+        outbounds.push(Value::Object(go));
+    }
+    for n in ctx.nodes {
+        outbounds.push(render_outbound(n));
+    }
+    outbounds.push(json!({ "type": "direct", "tag": "DIRECT" }));
+    base.insert("outbounds".into(), Value::Array(outbounds));
+
+    // Route rule_set entries
+    let mut sb_rule_sets: Vec<Value> = Vec::new();
+    for (name, rs) in &resolved_sets {
+        match rs {
+            ResolvedRuleSet::Local { list_name } => {
+                let Some(base_url) = ctx.list_base_url else {
+                    bail!("listBaseUrl is required to render local rule set \"{name}\"");
+                };
+                let (ext, fmt) = if ctx.srs_enabled { ("srs", "binary") } else { ("json", "source") };
+                let url = format!("{base_url}/{}.{ext}", encode_path_segments(list_name));
+                sb_rule_sets.push(json!({
+                    "tag": name,
+                    "type": "remote",
+                    "format": fmt,
+                    "url": url,
+                    "download_detour": "DIRECT",
+                    "update_interval": "1d"
+                }));
+            }
+            ResolvedRuleSet::Remote { singbox, .. } => {
+                if let Some(sb_url) = singbox {
+                    let url = mirror_url(sb_url, ctx.mirror_origin);
+                    let is_mirrored = url != *sb_url;
+                    let fmt = if url_pathname_lower(sb_url).ends_with(".srs") {
+                        "binary"
+                    } else {
+                        "source"
+                    };
+                    sb_rule_sets.push(json!({
+                        "tag": name,
+                        "type": "remote",
+                        "format": fmt,
+                        "url": url,
+                        "download_detour": if is_mirrored { "DIRECT" } else { download_detour.as_str() },
+                        "update_interval": "1d"
+                    }));
+                } else {
+                    // mihomo-only remote rule set -> on-demand compiled .srs (or .json fallback)
+                    let Some(base_url) = ctx.list_base_url else {
+                        bail!("listBaseUrl is required to auto-convert rule set \"{name}\" for sing-box");
+                    };
+                    let (ext, fmt) = if ctx.srs_enabled { ("srs", "binary") } else { ("json", "source") };
+                    let url = format!("{base_url}/{}.{ext}", encode_path_segments(name));
+                    sb_rule_sets.push(json!({
+                        "tag": name,
+                        "type": "remote",
+                        "format": fmt,
+                        "url": url,
+                        "download_detour": "DIRECT",
+                        "update_interval": "1d"
+                    }));
+                }
+            }
+        }
+    }
+
+    // Route rules
+    let base_route = base
+        .get("route")
+        .and_then(|v| v.as_object())
+        .cloned()
+        .unwrap_or_default();
+    let base_route_rules = base_route
+        .get("rules")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let has_route_clash_mode = base_route_rules.iter().any(has_clash_mode);
+
+    let mut route_rules = base_route_rules;
+    if !has_route_clash_mode {
+        route_rules.push(json!({ "clash_mode": "Direct", "outbound": "DIRECT" }));
+        route_rules.push(json!({ "clash_mode": "Global", "outbound": download_detour }));
+    }
+
+    for r in &ctx.rules.rules {
+        let mut entry = Map::new();
+        if let Some(ref d) = r.domain {
+            if !d.is_empty() {
+                entry.insert("domain".into(), json!(d));
+            }
+        }
+        if let Some(ref ds) = r.domain_suffix {
+            if !ds.is_empty() {
+                entry.insert("domain_suffix".into(), json!(ds));
+            }
+        }
+        if let Some(ref dk) = r.domain_keyword {
+            if !dk.is_empty() {
+                entry.insert("domain_keyword".into(), json!(dk));
+            }
+        }
+        if let Some(ref ip) = r.ip_cidr {
+            if !ip.is_empty() {
+                entry.insert("ip_cidr".into(), json!(ip));
+            }
+        }
+        if let Some(ref rs) = r.rule_set {
+            if !rs.is_empty() {
+                entry.insert("rule_set".into(), json!(rs));
+            }
+        }
+        if let Some(ref p) = r.process_name {
+            if !p.is_empty() {
+                entry.insert("process_name".into(), json!(p));
+            }
+        }
+        if r.target == "REJECT" {
+            entry.insert("action".into(), json!("reject"));
+        } else {
+            entry.insert("outbound".into(), json!(r.target));
+        }
+        route_rules.push(Value::Object(entry));
+    }
+
+    let mut route = base_route;
+    route.insert("rules".into(), Value::Array(route_rules));
+    if !sb_rule_sets.is_empty() {
+        route.insert("rule_set".into(), Value::Array(sb_rule_sets));
+    } else {
+        route.remove("rule_set");
+    }
+    route.insert("final".into(), json!(ctx.rules.final_target));
+    base.insert("route".into(), Value::Object(route));
+
+    // DNS: set remote detour to download_detour, handle blacklist mode, inject clash_mode DNS rules
+    if let Some(base_dns_obj) = base.get("dns").and_then(|v| v.as_object()).cloned() {
+        let orig_dns_rules = base_dns_obj
+            .get("rules")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let has_dns_clash_mode = orig_dns_rules.iter().any(has_clash_mode);
+
+        let mut dns = base_dns_obj;
+        if let Some(servers) = dns.get_mut("servers").and_then(|v| v.as_array_mut()) {
+            for s in servers.iter_mut() {
+                if let Some(so) = s.as_object_mut() {
+                    if so.get("detour").and_then(|v| v.as_str()) == Some("Proxy") {
+                        so.insert("detour".into(), json!(download_detour));
+                    }
+                }
+            }
+        }
+        if ctx.rules.final_target == "DIRECT" {
+            dns = blacklist_dns(&dns, &ctx.rules.rules, &resolved_sets);
+        }
+        if !has_dns_clash_mode {
+            let (local_dns, remote_dns) = pick_dns_servers(&dns);
+            let mut next_rules = vec![
+                json!({ "clash_mode": "Direct", "server": local_dns }),
+                json!({ "clash_mode": "Global", "server": remote_dns }),
+            ];
+            if let Some(existing) = dns.get("rules").and_then(|v| v.as_array()) {
+                next_rules.extend(existing.iter().cloned());
+            }
+            dns.insert("rules".into(), Value::Array(next_rules));
+        }
+        base.insert("dns".into(), Value::Object(dns));
+    }
+
+    // experimental.clash_api.default_mode = "Rule" (if not already configured)
+    let mut exp = base
+        .get("experimental")
+        .and_then(|v| v.as_object())
+        .cloned()
+        .unwrap_or_default();
+    let mut clash_api = exp
+        .get("clash_api")
+        .and_then(|v| v.as_object())
+        .cloned()
+        .unwrap_or_default();
+    if !clash_api.contains_key("default_mode") {
+        clash_api.insert("default_mode".into(), json!("Rule"));
+    }
+    exp.insert("clash_api".into(), Value::Object(clash_api));
+    base.insert("experimental".into(), Value::Object(exp));
+
+    Ok(serde_json::to_string_pretty(&Value::Object(base))? + "\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::default_bases::{DEFAULT_MIHOMO_BASE_YAML, DEFAULT_SINGBOX_BASE_JSON};
+    use crate::schema::RulesFile;
+
+    #[test]
+    fn renders_clash_mode_in_whitelist_and_blacklist_and_preserves_nested_logical() {
+        let nodes = vec![ProxyNode::Ss {
+            name: "HK-01".into(),
+            server: "1.2.3.4".into(),
+            port: 8388,
+            udp: None,
+            method: "aes-256-gcm".into(),
+            password: "pass".into(),
+        }];
+        let rules_yaml = r#"
+groups:
+  - name: Proxy
+    type: select
+    proxies: [$ALL]
+rules:
+  - domain_suffix: [google.com]
+    target: Proxy
+final: DIRECT
+"#;
+        let rules = RulesFile::parse_yaml(rules_yaml).unwrap();
+        let empty_rs = BTreeMap::new();
+        let empty_lists = BTreeMap::new();
+
+        // Default blacklist injects Direct/Global clash_mode + default_mode = Rule
+        let ctx = RenderContext {
+            nodes: &nodes,
+            rules: &rules,
+            base_mihomo_yaml: DEFAULT_MIHOMO_BASE_YAML,
+            base_singbox_json: DEFAULT_SINGBOX_BASE_JSON,
+            rule_sets: &empty_rs,
+            lists: &empty_lists,
+            list_base_url: Some("https://sub.example.com/tok/lists"),
+            mirror_origin: Some("https://sub.example.com"),
+            srs_enabled: true,
+        };
+        let rendered = render_singbox(&ctx).unwrap();
+        let doc: Value = serde_json::from_str(&rendered).unwrap();
+        assert_eq!(doc["experimental"]["clash_api"]["default_mode"], "Rule");
+        let route_rules = doc["route"]["rules"].as_array().unwrap();
+        assert!(route_rules.iter().any(|r| r["clash_mode"] == "Global" && r["outbound"] == "Proxy"));
+        assert!(route_rules.iter().any(|r| r["clash_mode"] == "Direct" && r["outbound"] == "DIRECT"));
+        let dns_rules = doc["dns"]["rules"].as_array().unwrap();
+        assert!(dns_rules.iter().any(|r| r["clash_mode"] == "Global" && r["server"] == "remote"));
+        assert!(dns_rules.iter().any(|r| r["clash_mode"] == "Direct" && r["server"] == "local"));
+
+        // Custom nested logical clash_mode in base is preserved and suppresses injection
+        let mut custom_base: Value = serde_json::from_str(DEFAULT_SINGBOX_BASE_JSON).unwrap();
+        custom_base["route"]["rules"] = json!([
+            { "type": "logical", "mode": "and", "rules": [{ "clash_mode": "Custom" }], "outbound": "DIRECT" }
+        ]);
+        custom_base["dns"]["rules"] = json!([
+            { "type": "logical", "mode": "and", "rules": [{ "clash_mode": "Custom" }], "server": "local" }
+        ]);
+        let custom_base_str = serde_json::to_string(&custom_base).unwrap();
+        let ctx2 = RenderContext {
+            base_singbox_json: &custom_base_str,
+            ..ctx
+        };
+        let rendered2 = render_singbox(&ctx2).unwrap();
+        let doc2: Value = serde_json::from_str(&rendered2).unwrap();
+        assert!(!doc2["route"]["rules"].as_array().unwrap().iter().any(|r| r.get("clash_mode").is_some()));
+        assert!(!doc2["dns"]["rules"].as_array().unwrap().iter().any(|r| r.get("clash_mode").is_some()));
+        assert!(doc2["dns"]["rules"].as_array().unwrap().iter().any(has_clash_mode));
+    }
+}

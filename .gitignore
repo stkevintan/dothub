@@ -4,3 +4,5 @@ out/
 .wrangler/
 .dev.vars
 portal/dist/
+target/
+data/

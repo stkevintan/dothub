@@ -1,36 +1,64 @@
 # sub-worker
 
-A personal proxy subscription & dotfiles portal on Cloudflare's free tier: **1 Cloudflare Worker + 1 D1 database**.
-One config renders live on every request to both **mihomo (Clash.Meta)** and **sing-box**;
-node credentials and subscription tokens are encrypted at rest in D1 (AES-256-GCM with `ENCRYPTION_KEY`).
+A self-hosted proxy subscription & dotfiles portal written in **Rust** (`axum` + `tokio` + `rusqlite`) with a React/Monaco Web UI, published as a single GHCR container image (`ghcr.io/stkevintan/sub-worker:latest`).
+
+One config renders live on every request to both **mihomo (Clash.Meta)** and **sing-box**; node credentials and subscription tokens are encrypted at rest in SQLite (AES-256-GCM `v1:` format, directly compatible with prior Cloudflare D1 exports).
 
 ```
-Portal UI (/ui/*, Cloudflare Access)
+Portal UI (/ui/*, password login + HttpOnly session cookie)
         │
         ▼
-  D1 (files + encrypted proxy_nodes + proxy_subscriptions)
+  SQLite (/data/sub-worker.db: files + encrypted proxy_nodes + proxy_subscriptions)
         │
-        ▼  (live render on request)
-  Single Worker (sub-worker)
-   ├─ GET /<token>/mihomo | /clash | /singbox
-   ├─ GET /<token>/lists/<name>.json | .list
-   ├─ GET /d/<token>/<system>/manifest.json | bundle.tar | install.sh | install.ps1
-   └─ GET /gh/<owner>/<repo>/<ref>/<path>
+        ▼  (live render + on-demand .srs compile + local verify)
+  sub-worker (Rust container with embedded sing-box & mihomo)
+   ├─ GET /<token>/mihomo | /singbox
+   ├─ GET /<token>/lists/<name>.srs | .json | .list
+   ├─ GET /dotfiles/<token>/manifest.json | bundle.tar | install.sh | install.ps1 | raw/*
+   ├─ GET /gh/<owner>/<repo>/<ref>/<path>  (disk-cached mirror)
+   └─ GET /healthz
 ```
 
-- **No Publish step, no Workers KV, no Bitwarden dependency**: edits to nodes, rules, or subscriptions
-  take effect immediately on the next client refresh.
-- **Live Preview & On-demand Check**: inspect rendered Mihomo / sing-box configs straight in the
-  portal (**Preview**), or trigger `verify-profile.yml` (**Check**) to verify a profile with real
-  `sing-box check` and `mihomo -t` binaries in GitHub Actions.
-- **Encrypted at rest**: `proxy_nodes.config_enc` and `proxy_subscriptions.token_enc` are encrypted
-  with AES-256-GCM before hitting D1, so nightly SQL backups (`backup.yml`) never contain plaintext
-  credentials.
+- **Native `.srs` compilation**: embedded `sing-box` compiles both local rule sets and single-source remote rule sets (e.g. Loyalsoldier `.txt`) to binary `.srs` on demand with disk caching (`CACHE_DIR`).
+- **Instant local config verification**: `/ui/api/check` runs embedded `sing-box check` and `mihomo -t` directly inside the container and returns results in seconds.
+- **Encrypted at rest**: `proxy_nodes.config_enc` and `proxy_subscriptions.token_enc` are encrypted with AES-256-GCM using `ENCRYPTION_KEY`.
 
-## Portal
+## Deployment (Docker Compose + Caddy)
 
-`https://sub.divcat.net/ui` is served directly by the same `sub-worker` Worker (via Cloudflare
-Workers Static Assets + `run_worker_first = true`), behind Cloudflare Access.
+```bash
+mkdir -p /opt/sub-worker/data
+# Create /opt/sub-worker/.env with ENCRYPTION_KEY, ADMIN_PASSWORD, SUB_BASE_URL
+docker compose pull && docker compose up -d
+```
+
+Reverse proxy with Caddy:
+
+```caddyfile
+sub.divcat.net {
+    reverse_proxy 127.0.0.1:8080
+}
+```
+
+### Environment variables
+
+| Variable | Required | Default | Description |
+| --- | --- | --- | --- |
+| `ENCRYPTION_KEY` | Yes | — | Base64-encoded 32-byte AES-256-GCM key |
+| `ADMIN_PASSWORD` | Yes | — | Portal `/ui` login password (empty disables auth for local dev) |
+| `ADMIN_EMAIL` | No | `admin@local` | Audit author recorded on portal edits |
+| `SUB_BASE_URL` | No | from request headers | Public origin used in rendered subscription & rule-set URLs |
+| `PORT` | No | `8080` | HTTP listen port |
+| `DATA_DIR` | No | `./data` | Directory for `sub-worker.db` and `cache/` |
+| `COOKIE_SECURE` | No | `true` | Set `Secure` flag on session cookies |
+
+## Local development
+
+```bash
+npm ci
+npm run build:portal
+cargo test --locked
+cargo run
+```
 
 - **Subscriptions**: create/manage per-device subscriptions, filter nodes by tag/name/regex, copy
   Mihomo/sing-box links, live **Preview**, rotate tokens, and run on-demand **Check**.

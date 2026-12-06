@@ -1,0 +1,104 @@
+//! sub-worker: self-hosted Rust proxy subscription & dotfiles portal.
+
+mod auth;
+mod config;
+mod crypto;
+mod db;
+mod default_bases;
+mod dotfiles;
+mod import;
+mod links;
+mod lists;
+mod mirror;
+mod render;
+mod routes;
+mod schema;
+mod srs;
+mod validate;
+mod verify;
+
+use crate::config::AppConfig;
+use crate::db::Db;
+use crate::routes::{build_router, AppState};
+use crate::srs::SrsCompiler;
+use crate::verify::Verifier;
+use anyhow::Result;
+use std::sync::Arc;
+use std::time::Duration;
+use tracing_subscriber::{fmt, EnvFilter};
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    fmt()
+        .with_env_filter(
+            EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| EnvFilter::new("sub_worker=info,tower_http=info")),
+        )
+        .init();
+
+    let config = Arc::new(AppConfig::from_env());
+    if config.admin_password.is_empty() && !config.auth_disabled {
+        anyhow::bail!(
+            "ADMIN_PASSWORD must be set (or set AUTH_DISABLED=1 explicitly for unauthenticated local dev)"
+        );
+    }
+    std::fs::create_dir_all(&config.cache_dir)?;
+
+    let db = Db::open(&config.database_path, config.encryption_key.clone())?;
+    let seeded = db.seed_from_dir(&config.sub_space, &config.defaults_dir)?;
+    if seeded > 0 {
+        tracing::info!(space = %config.sub_space, files = seeded, "seeded empty store from defaults/");
+    }
+    let srs = SrsCompiler::new(&config.singbox_bin, &config.cache_dir);
+    let verifier = Verifier::new(&config.singbox_bin, &config.mihomo_bin);
+    let http = reqwest::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .user_agent("sub-worker/2.0")
+        .build()?;
+
+    let counts = db.count_nodes_and_subs().unwrap_or_default();
+    tracing::info!(
+        bind = %config.bind,
+        db = %config.database_path.display(),
+        srs_available = srs.is_available(),
+        nodes = counts.get("nodes").copied().unwrap_or(0),
+        subscriptions = counts.get("subscriptions").copied().unwrap_or(0),
+        "starting sub-worker"
+    );
+
+    let state = AppState {
+        config: config.clone(),
+        db,
+        http,
+        srs,
+        verifier,
+    };
+
+    let app = build_router(state);
+    let listener = tokio::net::TcpListener::bind(&config.bind).await?;
+    tracing::info!("listening on http://{}", config.bind);
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal())
+        .await?;
+    Ok(())
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        if let Ok(mut sig) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            sig.recv().await;
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        _ = ctrl_c => {},
+        _ = terminate => {},
+    }
+    tracing::info!("shutdown signal received");
+}

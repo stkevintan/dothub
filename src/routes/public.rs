@@ -1,0 +1,554 @@
+//! Public (token-authenticated or mirror) endpoints:
+//! - `/<token>/mihomo`, `/<token>/singbox`, `/<token>/lists/<name>.(srs|json|list)`
+//! - `/gh/<upstream>`
+//! - `/dotfiles/<token>/(manifest|raw/*|install.sh|install.ps1)`
+
+use crate::dotfiles::{build_tar, manifest_etag, render_install_ps1, render_install_sh, resolve_dotfiles};
+use crate::lists::{
+    parse_clash_rule_set, parse_rule_set_file, parse_singbox_rule_set, RuleList, StoredRuleSet,
+};
+use crate::mirror::{content_type_for_path, fetch_cached, mirror_upstream};
+use crate::routes::AppState;
+use std::time::Duration;
+use axum::{
+    extract::{Path, Query, State},
+    http::{header, HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+    Json,
+};
+use serde::Deserialize;
+use serde_json::json;
+
+fn text_resp(status: StatusCode, content_type: &str, body: impl Into<Vec<u8>>, cache: &str) -> Response {
+    let mut headers = HeaderMap::new();
+    headers.insert(header::CONTENT_TYPE, content_type.parse().unwrap());
+    headers.insert(header::CACHE_CONTROL, cache.parse().unwrap());
+    headers.insert("x-content-type-options", "nosniff".parse().unwrap());
+    (status, headers, body.into()).into_response()
+}
+
+pub async fn mirror_gh(
+    State(state): State<AppState>,
+    Path(rest): Path<String>,
+) -> Response {
+    let Some(upstream) = mirror_upstream(&rest) else {
+        return text_resp(StatusCode::BAD_REQUEST, "text/plain; charset=utf-8", "invalid mirror path", "no-store");
+    };
+    let ct = content_type_for_path(&rest);
+    match fetch_cached(&state.http, &state.config.cache_dir, "mirror", &upstream, Duration::from_secs(3600)).await {
+        Ok(bytes) => text_resp(StatusCode::OK, ct, bytes, "public, max-age=3600"),
+        Err(e) => text_resp(
+            StatusCode::BAD_GATEWAY,
+            "text/plain; charset=utf-8",
+            format!("mirror fetch failed: {e}"),
+            "no-store",
+        ),
+    }
+}
+
+pub async fn sub_mihomo(
+    State(state): State<AppState>,
+    Path(token): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    serve_subscription(&state, &token, "mihomo", &headers)
+}
+
+pub async fn sub_singbox(
+    State(state): State<AppState>,
+    Path(token): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    serve_subscription(&state, &token, "singbox", &headers)
+}
+
+fn serve_subscription(state: &AppState, token: &str, target: &str, headers: &HeaderMap) -> Response {
+    let sub = match state.db.find_subscription_by_token(token) {
+        Ok(Some(s)) => s,
+        Ok(None) => return text_resp(StatusCode::NOT_FOUND, "text/plain; charset=utf-8", "not found", "no-store"),
+        Err(e) => {
+            tracing::error!("find_subscription_by_token failed: {e}");
+            return text_resp(StatusCode::INTERNAL_SERVER_ERROR, "text/plain; charset=utf-8", "internal error", "no-store");
+        }
+    };
+    let origin = state.origin_from_headers(headers);
+    let list_base = format!("{origin}/{token}/lists");
+    match state.render_for_subscription(&sub.name, target, Some(&list_base), Some(&origin)) {
+        Ok(body) => {
+            let ct = if target == "singbox" {
+                "application/json; charset=utf-8"
+            } else {
+                "text/yaml; charset=utf-8"
+            };
+            let mut resp_headers = HeaderMap::new();
+            resp_headers.insert(header::CONTENT_TYPE, ct.parse().unwrap());
+            resp_headers.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+            resp_headers.insert("profile-update-interval", "24".parse().unwrap());
+            (StatusCode::OK, resp_headers, body).into_response()
+        }
+        Err(e) => {
+            tracing::error!("render {target} for {} failed: {e}", sub.name);
+            text_resp(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "text/plain; charset=utf-8",
+                format!("render failed: {e}"),
+                "no-store",
+            )
+        }
+    }
+}
+
+/// Serve `/<token>/lists/<name>.(srs|json|list)` for local, inline, and single-source remote rule sets.
+pub async fn sub_list(
+    State(state): State<AppState>,
+    Path((token, rest)): Path<(String, String)>,
+) -> Response {
+    let sub = match state.db.find_subscription_by_token(&token) {
+        Ok(Some(s)) => s,
+        Ok(None) => return text_resp(StatusCode::NOT_FOUND, "text/plain; charset=utf-8", "not found", "no-store"),
+        Err(_) => return text_resp(StatusCode::INTERNAL_SERVER_ERROR, "text/plain; charset=utf-8", "internal error", "no-store"),
+    };
+
+    let (name, ext) = if let Some(n) = rest.strip_suffix(".srs") {
+        (n, "srs")
+    } else if let Some(n) = rest.strip_suffix(".json") {
+        (n, "json")
+    } else if let Some(n) = rest.strip_suffix(".list") {
+        (n, "list")
+    } else {
+        return text_resp(StatusCode::NOT_FOUND, "text/plain; charset=utf-8", "not found", "no-store");
+    };
+
+    let sub_space = &state.config.sub_space;
+    let load_stored = |target_name: &str| -> Option<Result<StoredRuleSet, anyhow::Error>> {
+        [
+            (format!("rule-sets/{target_name}.yaml"), "rule-sets", "yaml"),
+            (format!("rule-sets/{target_name}.json"), "rule-sets", "json"),
+            (format!("lists/{target_name}.yaml"), "lists", "yaml"),
+        ]
+        .into_iter()
+        .find_map(|(path, dir, fext)| {
+            state
+                .db
+                .get_file(sub_space, &path)
+                .ok()
+                .flatten()
+                .map(|f| parse_rule_set_file(target_name, &f.content, dir, fext))
+        })
+    };
+
+    // First check inline `rule_sets` in the subscription's routing YAML, then fall back to stored files.
+    let inline_entry = state
+        .load_sub_bundle(&sub.name, None)
+        .ok()
+        .and_then(|(_, rules, _, _, _, _)| rules.rule_sets.get(name).cloned());
+
+    let parsed = match inline_entry {
+        Some(crate::schema::InlineRuleSet::Remote {
+            mihomo,
+            singbox,
+            behavior,
+            ..
+        }) => StoredRuleSet::Remote(crate::lists::RemoteRuleSet {
+            behavior,
+            mihomo,
+            singbox,
+            format: None,
+        }),
+        Some(crate::schema::InlineRuleSet::List { list }) => match load_stored(&list) {
+            Some(Ok(p)) => p,
+            Some(Err(e)) => {
+                return text_resp(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "text/plain; charset=utf-8",
+                    format!("invalid rule set: {e}"),
+                    "no-store",
+                )
+            }
+            None => {
+                return text_resp(
+                    StatusCode::NOT_FOUND,
+                    "text/plain; charset=utf-8",
+                    "rule set not found",
+                    "no-store",
+                )
+            }
+        },
+        None => match load_stored(name) {
+            Some(Ok(p)) => p,
+            Some(Err(e)) => {
+                return text_resp(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "text/plain; charset=utf-8",
+                    format!("invalid rule set: {e}"),
+                    "no-store",
+                )
+            }
+            None => {
+                return text_resp(
+                    StatusCode::NOT_FOUND,
+                    "text/plain; charset=utf-8",
+                    "rule set not found",
+                    "no-store",
+                )
+            }
+        },
+    };
+
+    let rule_list: RuleList = match parsed {
+        StoredRuleSet::Local(rl) => rl,
+        StoredRuleSet::Remote(r) => {
+            if ext == "list" {
+                let Some(sb_url) = r.singbox.as_deref() else {
+                    return text_resp(StatusCode::BAD_REQUEST, "text/plain; charset=utf-8", "no singbox URL to convert", "no-store");
+                };
+                match fetch_cached(&state.http, &state.config.cache_dir, "mirror", sb_url, Duration::from_secs(3600)).await {
+                    Ok(bytes) => {
+                        let text = String::from_utf8_lossy(&bytes);
+                        match parse_singbox_rule_set(&text, false, name) {
+                            Ok(rl) => rl,
+                            Err(e) => return text_resp(StatusCode::BAD_GATEWAY, "text/plain; charset=utf-8", format!("convert failed: {e}"), "no-store"),
+                        }
+                    }
+                    Err(e) => return text_resp(StatusCode::BAD_GATEWAY, "text/plain; charset=utf-8", format!("upstream fetch failed: {e}"), "no-store"),
+                }
+            } else {
+                // .srs or .json from mihomo source
+                let Some(mh_url) = r.mihomo.as_deref() else {
+                    return text_resp(StatusCode::BAD_REQUEST, "text/plain; charset=utf-8", "no mihomo URL to convert", "no-store");
+                };
+                match fetch_cached(&state.http, &state.config.cache_dir, "mirror", mh_url, Duration::from_secs(3600)).await {
+                    Ok(bytes) => {
+                        let text = String::from_utf8_lossy(&bytes);
+                        match parse_clash_rule_set(&text, r.behavior.as_deref(), false, name) {
+                            Ok(rl) => rl,
+                            Err(e) => return text_resp(StatusCode::BAD_GATEWAY, "text/plain; charset=utf-8", format!("convert failed: {e}"), "no-store"),
+                        }
+                    }
+                    Err(e) => return text_resp(StatusCode::BAD_GATEWAY, "text/plain; charset=utf-8", format!("upstream fetch failed: {e}"), "no-store"),
+                }
+            }
+        }
+    };
+
+    match ext {
+        "list" => text_resp(
+            StatusCode::OK,
+            "text/plain; charset=utf-8",
+            rule_list.to_mihomo_text(),
+            "public, max-age=300",
+        ),
+        "json" => text_resp(
+            StatusCode::OK,
+            "application/json; charset=utf-8",
+            rule_list.to_singbox_json(false),
+            "public, max-age=300",
+        ),
+        "srs" => {
+            let src_json = rule_list.to_singbox_json(true);
+            match state.srs.compile_json(&src_json).await {
+                Ok(bytes) => text_resp(
+                    StatusCode::OK,
+                    "application/octet-stream",
+                    bytes,
+                    "public, max-age=3600",
+                ),
+                Err(e) => {
+                    tracing::error!("srs compile failed for {name}: {e}");
+                    text_resp(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "text/plain; charset=utf-8",
+                        format!("srs compile failed: {e}"),
+                        "no-store",
+                    )
+                }
+            }
+        }
+        _ => unreachable!(),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct DotfilesQuery {
+    pub format: Option<String>,
+}
+
+fn verify_dotfiles_system(
+    state: &AppState,
+    token: &str,
+    expected_system: Option<&str>,
+) -> Result<String, Response> {
+    let Some(system) = state.db.verify_dotfiles_token(token).ok().flatten() else {
+        return Err(text_resp(
+            StatusCode::NOT_FOUND,
+            "text/plain; charset=utf-8",
+            "not found",
+            "no-store",
+        ));
+    };
+    if let Some(exp) = expected_system {
+        if system != exp {
+            return Err(text_resp(
+                StatusCode::NOT_FOUND,
+                "text/plain; charset=utf-8",
+                "not found",
+                "no-store",
+            ));
+        }
+    }
+    Ok(system)
+}
+
+fn etag_matches(headers: &HeaderMap, etag: &str) -> bool {
+    fn norm(s: &str) -> &str {
+        let t = s.trim();
+        t.strip_prefix("W/").unwrap_or(t)
+    }
+    let Some(val) = headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()) else {
+        return false;
+    };
+    let target = norm(etag);
+    val.split(',').any(|part| {
+        let p = part.trim();
+        p == "*" || norm(p) == target
+    })
+}
+
+fn serve_dotfiles_manifest(
+    state: &AppState,
+    system: &str,
+    q: &DotfilesQuery,
+    headers: &HeaderMap,
+) -> Response {
+    let entries = match state.db.list_files("dotfiles", None) {
+        Ok(v) => v,
+        Err(_) => {
+            return text_resp(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "text/plain; charset=utf-8",
+                "internal error",
+                "no-store",
+            )
+        }
+    };
+    let files = resolve_dotfiles(&entries, system);
+    let etag = manifest_etag(&files);
+    if etag_matches(headers, &etag) {
+        return (StatusCode::NOT_MODIFIED, [(header::ETAG, etag)]).into_response();
+    }
+
+    if q.format.as_deref() == Some("tsv") {
+        let tsv = files
+            .iter()
+            .map(|f| format!("{}\t{}\t{}", f.target, f.source, f.sha256))
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+        let mut h = HeaderMap::new();
+        h.insert(header::CONTENT_TYPE, "text/tab-separated-values; charset=utf-8".parse().unwrap());
+        h.insert(header::ETAG, etag.parse().unwrap());
+        h.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+        return (StatusCode::OK, h, tsv).into_response();
+    }
+
+    let mut h = HeaderMap::new();
+    h.insert(header::ETAG, etag.parse().unwrap());
+    h.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+    (
+        StatusCode::OK,
+        h,
+        Json(json!({ "system": system, "files": files })),
+    )
+        .into_response()
+}
+
+fn serve_dotfiles_raw(state: &AppState, system: &str, path: &str) -> Response {
+    let entries = match state.db.list_files("dotfiles", None) {
+        Ok(v) => v,
+        Err(_) => {
+            return text_resp(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "text/plain; charset=utf-8",
+                "internal error",
+                "no-store",
+            )
+        }
+    };
+    let resolved = resolve_dotfiles(&entries, system);
+    if !resolved.iter().any(|f| f.source == path) {
+        return text_resp(StatusCode::NOT_FOUND, "text/plain; charset=utf-8", "not found", "no-store");
+    }
+    match state.db.get_file("dotfiles", path) {
+        Ok(Some(f)) => text_resp(StatusCode::OK, "text/plain; charset=utf-8", f.content, "no-store"),
+        Ok(None) => text_resp(StatusCode::NOT_FOUND, "text/plain; charset=utf-8", "not found", "no-store"),
+        Err(_) => text_resp(StatusCode::INTERNAL_SERVER_ERROR, "text/plain; charset=utf-8", "internal error", "no-store"),
+    }
+}
+
+fn serve_dotfiles_bundle(state: &AppState, system: &str, headers: &HeaderMap) -> Response {
+    let entries = match state.db.list_files("dotfiles", None) {
+        Ok(v) => v,
+        Err(_) => {
+            return text_resp(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "text/plain; charset=utf-8",
+                "internal error",
+                "no-store",
+            )
+        }
+    };
+    let resolved = resolve_dotfiles(&entries, system);
+    let etag = manifest_etag(&resolved);
+    if etag_matches(headers, &etag) {
+        return (StatusCode::NOT_MODIFIED, [(header::ETAG, etag)]).into_response();
+    }
+    let mut files = std::collections::BTreeMap::new();
+    for item in resolved {
+        if let Ok(Some(f)) = state.db.get_file("dotfiles", &item.source) {
+            files.insert(item.target, f.content);
+        }
+    }
+    match build_tar(&files) {
+        Ok(bytes) => {
+            let mut h = HeaderMap::new();
+            h.insert(header::CONTENT_TYPE, "application/x-tar".parse().unwrap());
+            h.insert(header::ETAG, etag.parse().unwrap());
+            h.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+            (StatusCode::OK, h, bytes).into_response()
+        }
+        Err(_) => text_resp(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "text/plain; charset=utf-8",
+            "tar error",
+            "no-store",
+        ),
+    }
+}
+
+pub async fn dotfiles_manifest(
+    State(state): State<AppState>,
+    Path(token): Path<String>,
+    Query(q): Query<DotfilesQuery>,
+    headers: HeaderMap,
+) -> Response {
+    let system = match verify_dotfiles_system(&state, &token, None) {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    serve_dotfiles_manifest(&state, &system, &q, &headers)
+}
+
+pub async fn dotfiles_raw(
+    State(state): State<AppState>,
+    Path((token, path)): Path<(String, String)>,
+) -> Response {
+    let system = match verify_dotfiles_system(&state, &token, None) {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    serve_dotfiles_raw(&state, &system, &path)
+}
+
+pub async fn dotfiles_install_sh(
+    State(state): State<AppState>,
+    Path(token): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let system = match verify_dotfiles_system(&state, &token, None) {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    let origin = state.origin_from_headers(&headers);
+    let body = render_install_sh(&origin, &token, &system);
+    text_resp(StatusCode::OK, "text/x-shellscript; charset=utf-8", body, "no-store")
+}
+
+pub async fn dotfiles_install_ps1(
+    State(state): State<AppState>,
+    Path(token): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let system = match verify_dotfiles_system(&state, &token, None) {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    let origin = state.origin_from_headers(&headers);
+    let body = render_install_ps1(&origin, &token, &system);
+    text_resp(StatusCode::OK, "text/plain; charset=utf-8", body, "no-store")
+}
+
+pub async fn dotfiles_bundle(
+    State(state): State<AppState>,
+    Path(token): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let system = match verify_dotfiles_system(&state, &token, None) {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    serve_dotfiles_bundle(&state, &system, &headers)
+}
+
+pub async fn legacy_dotfiles_manifest(
+    State(state): State<AppState>,
+    Path((token, system)): Path<(String, String)>,
+    Query(q): Query<DotfilesQuery>,
+    headers: HeaderMap,
+) -> Response {
+    let sys = match verify_dotfiles_system(&state, &token, Some(&system)) {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    serve_dotfiles_manifest(&state, &sys, &q, &headers)
+}
+
+pub async fn legacy_dotfiles_raw(
+    State(state): State<AppState>,
+    Path((token, system, path)): Path<(String, String, String)>,
+) -> Response {
+    let sys = match verify_dotfiles_system(&state, &token, Some(&system)) {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    serve_dotfiles_raw(&state, &sys, &path)
+}
+
+pub async fn legacy_dotfiles_install_sh(
+    State(state): State<AppState>,
+    Path((token, system)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let sys = match verify_dotfiles_system(&state, &token, Some(&system)) {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    let origin = state.origin_from_headers(&headers);
+    let body = render_install_sh(&origin, &token, &sys);
+    text_resp(StatusCode::OK, "text/x-shellscript; charset=utf-8", body, "no-store")
+}
+
+pub async fn legacy_dotfiles_install_ps1(
+    State(state): State<AppState>,
+    Path((token, system)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let sys = match verify_dotfiles_system(&state, &token, Some(&system)) {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    let origin = state.origin_from_headers(&headers);
+    let body = render_install_ps1(&origin, &token, &sys);
+    text_resp(StatusCode::OK, "text/plain; charset=utf-8", body, "no-store")
+}
+
+pub async fn legacy_dotfiles_bundle(
+    State(state): State<AppState>,
+    Path((token, system)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let sys = match verify_dotfiles_system(&state, &token, Some(&system)) {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    serve_dotfiles_bundle(&state, &sys, &headers)
+}
