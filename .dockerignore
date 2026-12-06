@@ -1,0 +1,11 @@
+.git
+target
+node_modules
+portal/dist
+data
+out
+.wrangler
+.cache
+*.db
+*.db-shm
+*.db-wal

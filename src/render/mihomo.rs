@@ -1,0 +1,312 @@
+//! mihomo / Clash Meta YAML renderer.
+
+use crate::lists::infer_mihomo_format;
+use crate::render::{
+    encode_path_segments, mirror_url, resolve_all_rule_sets, resolve_group_members,
+    validate_targets, RenderContext, ResolvedRuleSet,
+};
+use crate::schema::{ProxyNode, TlsConfig, Transport};
+use anyhow::{anyhow, bail, Result};
+use serde_json::{json, Map, Value};
+use std::collections::HashSet;
+
+fn apply_tls(obj: &mut Map<String, Value>, tls: &TlsConfig, sni_key: &str) {
+    if let Some(ref sni) = tls.sni {
+        obj.insert(sni_key.to_string(), json!(sni));
+    }
+    if tls.insecure == Some(true) {
+        obj.insert("skip-cert-verify".to_string(), json!(true));
+    }
+    if let Some(ref alpn) = tls.alpn {
+        if !alpn.is_empty() {
+            obj.insert("alpn".to_string(), json!(alpn));
+        }
+    }
+    if let Some(ref fp) = tls.fingerprint {
+        obj.insert("client-fingerprint".to_string(), json!(fp));
+    }
+}
+
+fn apply_transport(obj: &mut Map<String, Value>, transport: &Transport) {
+    match transport {
+        Transport::Ws { path, host } => {
+            obj.insert("network".to_string(), json!("ws"));
+            let mut ws = Map::new();
+            if let Some(p) = path {
+                ws.insert("path".to_string(), json!(p));
+            }
+            if let Some(h) = host {
+                ws.insert("headers".to_string(), json!({ "Host": h }));
+            }
+            if !ws.is_empty() {
+                obj.insert("ws-opts".to_string(), Value::Object(ws));
+            }
+        }
+        Transport::Grpc { service_name } => {
+            obj.insert("network".to_string(), json!("grpc"));
+            obj.insert(
+                "grpc-opts".to_string(),
+                json!({ "grpc-service-name": service_name }),
+            );
+        }
+    }
+}
+
+fn render_proxy(node: &ProxyNode) -> Value {
+    let mut o = Map::new();
+    match node {
+        ProxyNode::Ss { name, server, port, udp, method, password } => {
+            o.insert("name".into(), json!(name));
+            o.insert("type".into(), json!("ss"));
+            o.insert("server".into(), json!(server));
+            o.insert("port".into(), json!(port));
+            o.insert("cipher".into(), json!(method));
+            o.insert("password".into(), json!(password));
+            o.insert("udp".into(), json!(udp.unwrap_or(true)));
+        }
+        ProxyNode::Vmess { name, server, port, udp, uuid, security, tls, transport } => {
+            o.insert("name".into(), json!(name));
+            o.insert("type".into(), json!("vmess"));
+            o.insert("server".into(), json!(server));
+            o.insert("port".into(), json!(port));
+            o.insert("uuid".into(), json!(uuid));
+            o.insert("alterId".into(), json!(0));
+            o.insert("cipher".into(), json!(security.as_deref().unwrap_or("auto")));
+            o.insert("udp".into(), json!(udp.unwrap_or(true)));
+            if let Some(t) = tls {
+                o.insert("tls".into(), json!(true));
+                apply_tls(&mut o, t, "servername");
+            }
+            if let Some(tr) = transport {
+                apply_transport(&mut o, tr);
+            }
+        }
+        ProxyNode::Vless { name, server, port, udp, uuid, flow, tls, reality, transport } => {
+            o.insert("name".into(), json!(name));
+            o.insert("type".into(), json!("vless"));
+            o.insert("server".into(), json!(server));
+            o.insert("port".into(), json!(port));
+            o.insert("uuid".into(), json!(uuid));
+            o.insert("udp".into(), json!(udp.unwrap_or(true)));
+            if let Some(f) = flow {
+                o.insert("flow".into(), json!(f));
+            }
+            if let Some(t) = tls {
+                o.insert("tls".into(), json!(true));
+                apply_tls(&mut o, t, "servername");
+            }
+            if let Some(r) = reality {
+                let mut ro = Map::new();
+                ro.insert("public-key".into(), json!(r.public_key));
+                if let Some(ref sid) = r.short_id {
+                    ro.insert("short-id".into(), json!(sid));
+                }
+                o.insert("reality-opts".into(), Value::Object(ro));
+            }
+            if let Some(tr) = transport {
+                apply_transport(&mut o, tr);
+            }
+        }
+        ProxyNode::Trojan { name, server, port, udp, password, tls, transport } => {
+            o.insert("name".into(), json!(name));
+            o.insert("type".into(), json!("trojan"));
+            o.insert("server".into(), json!(server));
+            o.insert("port".into(), json!(port));
+            o.insert("password".into(), json!(password));
+            o.insert("udp".into(), json!(udp.unwrap_or(true)));
+            if let Some(t) = tls {
+                apply_tls(&mut o, t, "sni");
+            }
+            if let Some(tr) = transport {
+                apply_transport(&mut o, tr);
+            }
+        }
+        ProxyNode::Hysteria2 { name, server, port, password, up_mbps, down_mbps, obfs, tls, .. } => {
+            o.insert("name".into(), json!(name));
+            o.insert("type".into(), json!("hysteria2"));
+            o.insert("server".into(), json!(server));
+            o.insert("port".into(), json!(port));
+            o.insert("password".into(), json!(password));
+            if let Some(u) = up_mbps {
+                o.insert("up".into(), json!(format!("{u} Mbps")));
+            }
+            if let Some(d) = down_mbps {
+                o.insert("down".into(), json!(format!("{d} Mbps")));
+            }
+            if let Some(ob) = obfs {
+                o.insert("obfs".into(), json!(ob.kind));
+                o.insert("obfs-password".into(), json!(ob.password));
+            }
+            if let Some(t) = tls {
+                apply_tls(&mut o, t, "sni");
+            }
+        }
+        ProxyNode::Tuic { name, server, port, uuid, password, congestion_control, tls, .. } => {
+            o.insert("name".into(), json!(name));
+            o.insert("type".into(), json!("tuic"));
+            o.insert("server".into(), json!(server));
+            o.insert("port".into(), json!(port));
+            o.insert("uuid".into(), json!(uuid));
+            if let Some(p) = password {
+                o.insert("password".into(), json!(p));
+            }
+            if let Some(cc) = congestion_control {
+                o.insert("congestion-controller".into(), json!(cc));
+            }
+            if let Some(t) = tls {
+                apply_tls(&mut o, t, "sni");
+            }
+        }
+    }
+    Value::Object(o)
+}
+
+pub fn render_mihomo(ctx: &RenderContext<'_>) -> Result<String> {
+    validate_targets(ctx.rules, ctx.nodes)?;
+    let resolved_sets = resolve_all_rule_sets(ctx)?;
+
+    let mut base: Map<String, Value> = serde_yaml::from_str::<Value>(ctx.base_mihomo_yaml)
+        .map_err(|e| anyhow!("invalid base/mihomo.yaml: {e}"))?
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+
+    let proxies: Vec<Value> = ctx.nodes.iter().map(render_proxy).collect();
+    base.insert("proxies".into(), Value::Array(proxies));
+
+    let group_names: HashSet<&str> = ctx.rules.groups.iter().map(|g| g.name.as_str()).collect();
+    let mut proxy_groups = Vec::with_capacity(ctx.rules.groups.len());
+    for g in &ctx.rules.groups {
+        let members = resolve_group_members(g, ctx.nodes, &group_names)?;
+        let mut go = Map::new();
+        go.insert("name".into(), json!(g.name));
+        go.insert("type".into(), json!(g.kind));
+        go.insert("proxies".into(), json!(members));
+        if g.kind == "url-test" || g.kind == "fallback" {
+            go.insert(
+                "url".into(),
+                json!(g.url.as_deref().unwrap_or("https://www.gstatic.com/generate_204")),
+            );
+            go.insert("interval".into(), json!(g.interval.unwrap_or(300)));
+            if g.kind == "url-test" {
+                go.insert("tolerance".into(), json!(g.tolerance.unwrap_or(50)));
+            }
+        }
+        proxy_groups.push(Value::Object(go));
+    }
+    base.insert("proxy-groups".into(), Value::Array(proxy_groups));
+
+    // Rule providers
+    let mut providers = Map::new();
+    for (name, rs) in &resolved_sets {
+        match rs {
+            ResolvedRuleSet::Local { list_name } => {
+                let Some(base_url) = ctx.list_base_url else {
+                    bail!("listBaseUrl is required to render local rule set \"{name}\"");
+                };
+                let url = format!("{base_url}/{}.list", encode_path_segments(list_name));
+                providers.insert(
+                    name.clone(),
+                    json!({
+                        "type": "http",
+                        "behavior": "classical",
+                        "format": "text",
+                        "url": url,
+                        "interval": 86400
+                    }),
+                );
+            }
+            ResolvedRuleSet::Remote {
+                behavior,
+                format,
+                mihomo,
+                singbox: _,
+            } => {
+                if let Some(mh_url) = mihomo {
+                    let url = mirror_url(mh_url, ctx.mirror_origin);
+                    let fmt = format
+                        .as_deref()
+                        .unwrap_or_else(|| infer_mihomo_format(mh_url));
+                    providers.insert(
+                        name.clone(),
+                        json!({
+                            "type": "http",
+                            "behavior": behavior.as_deref().unwrap_or("classical"),
+                            "format": fmt,
+                            "url": url,
+                            "interval": 86400
+                        }),
+                    );
+                } else {
+                    // singbox-only remote rule set -> auto-convert on demand via /lists/<name>.list
+                    let Some(base_url) = ctx.list_base_url else {
+                        bail!("listBaseUrl is required to auto-convert rule set \"{name}\" for mihomo");
+                    };
+                    let url = format!("{base_url}/{}.list", encode_path_segments(name));
+                    providers.insert(
+                        name.clone(),
+                        json!({
+                            "type": "http",
+                            "behavior": "classical",
+                            "format": "text",
+                            "url": url,
+                            "interval": 86400
+                        }),
+                    );
+                }
+            }
+        }
+    }
+    if !providers.is_empty() {
+        base.insert("rule-providers".into(), Value::Object(providers));
+    } else {
+        base.remove("rule-providers");
+    }
+
+    // Rules
+    let mut rules_out: Vec<Value> = Vec::new();
+    for r in &ctx.rules.rules {
+        let nr = if r.no_resolve == Some(true) { ",no-resolve" } else { "" };
+        if let Some(ref domains) = r.domain {
+            for d in domains {
+                rules_out.push(json!(format!("DOMAIN,{d},{}", r.target)));
+            }
+        }
+        if let Some(ref suffixes) = r.domain_suffix {
+            for d in suffixes {
+                rules_out.push(json!(format!("DOMAIN-SUFFIX,{},{}", d.trim_start_matches('.'), r.target)));
+            }
+        }
+        if let Some(ref keywords) = r.domain_keyword {
+            for k in keywords {
+                rules_out.push(json!(format!("DOMAIN-KEYWORD,{k},{}", r.target)));
+            }
+        }
+        if let Some(ref cidrs) = r.ip_cidr {
+            for c in cidrs {
+                let kind = if c.contains(':') { "IP-CIDR6" } else { "IP-CIDR" };
+                rules_out.push(json!(format!("{kind},{c},{}{nr}", r.target)));
+            }
+        }
+        if let Some(ref sets) = r.rule_set {
+            for s in sets {
+                let is_ip = matches!(
+                    resolved_sets.get(s),
+                    Some(ResolvedRuleSet::Remote { behavior: Some(b), .. }) if b == "ipcidr"
+                );
+                let suffix = if is_ip || r.no_resolve == Some(true) { ",no-resolve" } else { "" };
+                rules_out.push(json!(format!("RULE-SET,{s},{}{suffix}", r.target)));
+            }
+        }
+        if let Some(ref procs) = r.process_name {
+            for p in procs {
+                rules_out.push(json!(format!("PROCESS-NAME,{p},{}", r.target)));
+            }
+        }
+    }
+    rules_out.push(json!(format!("MATCH,{}", ctx.rules.final_target)));
+    base.insert("rules".into(), Value::Array(rules_out));
+
+    let yaml = serde_yaml::to_string(&Value::Object(base))?;
+    Ok(yaml)
+}

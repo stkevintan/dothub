@@ -1,0 +1,116 @@
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SpaceConfig {
+    pub name: String,
+    pub paths: Vec<String>,
+    #[serde(default = "default_validate")]
+    pub validate: String,
+}
+
+fn default_validate() -> String {
+    "syntax".to_string()
+}
+
+#[derive(Debug, Clone)]
+pub struct AppConfig {
+    pub bind: String,
+    pub database_path: PathBuf,
+    pub cache_dir: PathBuf,
+    pub static_dir: PathBuf,
+    pub encryption_key: String,
+    pub admin_password: String,
+    pub admin_email: String,
+    pub sub_base_url: Option<String>,
+    pub sub_space: String,
+    pub spaces: Vec<SpaceConfig>,
+    pub export_spaces: Vec<String>,
+    pub singbox_bin: String,
+    pub mihomo_bin: String,
+    pub cookie_secure: bool,
+}
+
+impl AppConfig {
+    pub fn from_env() -> Self {
+        let port = std::env::var("PORT").unwrap_or_else(|_| "8080".to_string());
+        let bind = std::env::var("BIND").unwrap_or_else(|_| format!("0.0.0.0:{port}"));
+        let data_dir = PathBuf::from(std::env::var("DATA_DIR").unwrap_or_else(|_| "./data".to_string()));
+        let database_path = std::env::var("DATABASE_PATH")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| data_dir.join("sub-worker.db"));
+        let cache_dir = std::env::var("CACHE_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| data_dir.join("cache"));
+        let static_dir = std::env::var("STATIC_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| PathBuf::from("./portal/dist/ui"));
+        let encryption_key = std::env::var("ENCRYPTION_KEY").unwrap_or_default();
+        let admin_password = std::env::var("ADMIN_PASSWORD").unwrap_or_default();
+        let admin_email = std::env::var("ADMIN_EMAIL").unwrap_or_else(|_| "admin@local".to_string());
+        let sub_base_url = std::env::var("SUB_BASE_URL")
+            .ok()
+            .map(|s| s.trim().trim_end_matches('/').to_string())
+            .filter(|s| !s.is_empty());
+        let sub_space = std::env::var("SUB_SPACE").unwrap_or_else(|_| "proxy".to_string());
+
+        let default_spaces = vec![
+            SpaceConfig {
+                name: "proxy".to_string(),
+                paths: vec![
+                    "base/mihomo.yaml".to_string(),
+                    "base/singbox.json".to_string(),
+                    "rules/**".to_string(),
+                    "rule-sets/**".to_string(),
+                    "lists/**".to_string(),
+                ],
+                validate: "proxy".to_string(),
+            },
+            SpaceConfig {
+                name: "dotfiles".to_string(),
+                paths: vec!["**".to_string()],
+                validate: "syntax".to_string(),
+            },
+        ];
+
+        let spaces = std::env::var("SPACES")
+            .ok()
+            .and_then(|s| serde_json::from_str::<Vec<SpaceConfig>>(&s).ok())
+            .unwrap_or(default_spaces);
+
+        let export_spaces = std::env::var("EXPORT_SPACES")
+            .unwrap_or_else(|_| "dotfiles".to_string())
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+
+        let singbox_bin = std::env::var("SINGBOX_BIN").unwrap_or_else(|_| "sing-box".to_string());
+        let mihomo_bin = std::env::var("MIHOMO_BIN").unwrap_or_else(|_| "mihomo".to_string());
+        let cookie_secure = std::env::var("COOKIE_SECURE")
+            .map(|v| v != "0" && !v.eq_ignore_ascii_case("false"))
+            .unwrap_or_else(|_| {
+                sub_base_url
+                    .as_deref()
+                    .map(|u| u.starts_with("https://"))
+                    .unwrap_or(false)
+            });
+
+        Self {
+            bind,
+            database_path,
+            cache_dir,
+            static_dir,
+            encryption_key,
+            admin_password,
+            admin_email,
+            sub_base_url,
+            sub_space,
+            spaces,
+            export_spaces,
+            singbox_bin,
+            mihomo_bin,
+            cookie_secure,
+        }
+    }
+}

@@ -7,6 +7,8 @@ import {
   History,
   Link2,
   Loader2,
+  Lock,
+  LogOut,
   Moon,
   PanelLeft,
   Pencil,
@@ -23,7 +25,7 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast, Toaster } from "sonner";
-import { api, remotePreviewApi, type RemotePreviewResult, type Space, type StoredFile } from "./api.js";
+import { ApiError, api, remotePreviewApi, type RemotePreviewResult, type Space, type StoredFile } from "./api.js";
 import {
   describeRemoteFormat,
   extractRemoteSources,
@@ -98,6 +100,11 @@ function collectExpandKeys(nodes: ExplorerTreeNode[]): Record<string, boolean> {
 }
 
 export function App() {
+  const [authState, setAuthState] = useState<"checking" | "authed" | "login">("checking");
+  const [authRequired, setAuthRequired] = useState(false);
+  const [loginPassword, setLoginPassword] = useState("");
+  const [loginError, setLoginError] = useState<string>();
+  const [loginBusy, setLoginBusy] = useState(false);
   const [me, setMe] = useState("");
   const [spaces, setSpaces] = useState<Space[]>([]);
   const [section, setSection] = useState<Section>("proxy");
@@ -431,25 +438,71 @@ export function App() {
     }
   }
 
+  async function bootstrapSession() {
+    try {
+      const m = await api.me();
+      const sp = await api.spaces();
+      if (!mountedRef.current) return;
+      setMe(m.email);
+      setAuthRequired(Boolean(m.auth_required));
+      setSpaces(sp);
+      setAuthState("authed");
+      setError(undefined);
+    } catch (e) {
+      if (!mountedRef.current) return;
+      if (e instanceof ApiError && e.status === 401) {
+        setAuthRequired(true);
+        setAuthState("login");
+        return;
+      }
+      setAuthState("authed");
+      setError((e as Error).message);
+    }
+  }
+
+  async function handleLogin(e: React.FormEvent) {
+    e.preventDefault();
+    if (!loginPassword || loginBusy) return;
+    setLoginBusy(true);
+    setLoginError(undefined);
+    try {
+      await api.login(loginPassword);
+      setLoginPassword("");
+      await bootstrapSession();
+    } catch (err) {
+      setLoginError((err as Error).message || "Invalid password");
+    } finally {
+      setLoginBusy(false);
+    }
+  }
+
+  async function handleLogout() {
+    try {
+      await api.logout();
+    } catch {
+      // Ignore logout network error
+    }
+    setMe("");
+    setSpaces([]);
+    setFiles([]);
+    setSelected(undefined);
+    setDrafts({});
+    setAuthState("login");
+  }
+
   useEffect(() => {
     mountedRef.current = true;
-    Promise.all([api.me(), api.spaces()])
-      .then(([m, sp]) => {
-        if (!mountedRef.current) return;
-        setMe(m.email);
-        setSpaces(sp);
-      })
-      .catch((e) => setError((e as Error).message));
+    bootstrapSession();
     return () => {
       mountedRef.current = false;
     };
   }, []);
 
   useEffect(() => {
-    if (isFileSpace) {
+    if (authState === "authed" && isFileSpace) {
       loadSpaceFiles(section, undefined, { resetDrafts: true });
     }
-  }, [section]);
+  }, [authState, section]);
 
   function switchSection(next: Section) {
     if (next === section) return;
@@ -602,6 +655,59 @@ export function App() {
     ...extraSpaces.map((s) => ({ id: s.name, label: s.name, shortLabel: s.name, icon: FileCode2 })),
   ];
 
+  if (authState === "checking") {
+    return (
+      <div className="flex h-dvh items-center justify-center bg-background text-foreground">
+        <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
+      </div>
+    );
+  }
+
+  if (authState === "login") {
+    return (
+      <div className="flex h-dvh items-center justify-center bg-background px-4 text-foreground">
+        <form
+          onSubmit={handleLogin}
+          className="w-full max-w-sm space-y-4 rounded-xl border bg-card p-6 shadow-sm"
+        >
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-primary/10 text-primary">
+              <Lock className="h-4 w-4" />
+            </div>
+            <div>
+              <h1 className="text-base font-semibold tracking-tight">Config Portal</h1>
+              <p className="text-xs text-muted-foreground">Sign in with your admin password</p>
+            </div>
+          </div>
+          <div className="space-y-1.5">
+            <label htmlFor="portal-password" className="text-xs font-medium text-muted-foreground">
+              Password
+            </label>
+            <input
+              id="portal-password"
+              type="password"
+              autoFocus
+              autoComplete="current-password"
+              value={loginPassword}
+              onChange={(e) => setLoginPassword(e.target.value)}
+              placeholder="Enter admin password"
+              className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-xs outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            />
+          </div>
+          {loginError && (
+            <p className="text-xs text-destructive" role="alert">
+              {loginError}
+            </p>
+          )}
+          <Button type="submit" className="w-full" disabled={loginBusy || !loginPassword}>
+            {loginBusy && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+            Sign in
+          </Button>
+        </form>
+      </div>
+    );
+  }
+
   return (
     <TooltipProvider delayDuration={300}>
       <div className="flex h-dvh flex-col overflow-hidden bg-background text-foreground">
@@ -635,6 +741,17 @@ export function App() {
             >
               {dark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
             </Button>
+            {authRequired && (
+              <Button
+                variant="ghost"
+                size="icon"
+                onClick={handleLogout}
+                title="Sign out"
+                aria-label="Sign out"
+              >
+                <LogOut className="h-4 w-4" />
+              </Button>
+            )}
           </div>
         </header>
 

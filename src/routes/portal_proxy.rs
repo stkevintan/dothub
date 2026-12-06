@@ -1,0 +1,528 @@
+//! Portal proxy nodes and subscriptions API routes (`/ui/api/nodes*`, `/ui/api/subscriptions*`).
+
+use crate::import::parse_pasted;
+use crate::routes::{check_portal_auth, json_err, AppState};
+use crate::schema::{merge_node_secrets, select_nodes, NodeSelection, ProxyNode, RulesFile};
+use crate::validate::validate_rules_against_files;
+use axum::{
+    extract::{Path, Query, State},
+    http::{HeaderMap, Method, StatusCode},
+    response::{IntoResponse, Response},
+    Json,
+};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet};
+
+pub async fn list_nodes(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(r) = check_portal_auth(&state, &headers, &Method::GET) {
+        return r;
+    }
+    match state.db.list_nodes(false) {
+        Ok(nodes) => {
+            let items: Vec<_> = nodes.iter().map(|n| n.summary()).collect();
+            Json(json!({ "nodes": items })).into_response()
+        }
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct CreateNodeBody {
+    pub text: Option<String>,
+    pub paste: Option<String>,
+    pub name: Option<String>,
+    pub node: Option<ProxyNode>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    pub enabled: Option<bool>,
+}
+
+pub async fn create_nodes(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<CreateNodeBody>,
+) -> Response {
+    let user = match check_portal_auth(&state, &headers, &Method::POST) {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
+    let enabled = body.enabled.unwrap_or(true);
+    let mut parse_errors = Vec::new();
+    let to_create: Vec<ProxyNode> = if let Some(paste) = body.text.as_deref().or(body.paste.as_deref()) {
+        let (nodes, errors) = parse_pasted(paste, body.name.as_deref());
+        parse_errors = errors;
+        if !parse_errors.is_empty() && nodes.is_empty() {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": parse_errors.join("; "), "errors": parse_errors })),
+            )
+                .into_response();
+        }
+        nodes
+    } else if let Some(n) = body.node {
+        if let Err(e) = n.validate() {
+            return json_err(StatusCode::BAD_REQUEST, e.to_string());
+        }
+        vec![n]
+    } else {
+        return json_err(StatusCode::BAD_REQUEST, "text or node is required");
+    };
+
+    let mut added = Vec::new();
+    let mut errors = parse_errors;
+    for n in to_create {
+        match state.db.create_node(n, &body.tags, enabled, &user.email) {
+            Ok(sn) => added.push(sn.summary()),
+            Err(e) => errors.push(e.to_string()),
+        }
+    }
+    if added.is_empty() && !errors.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": errors.join("; "), "errors": errors })),
+        )
+            .into_response();
+    }
+    (
+        StatusCode::CREATED,
+        Json(json!({ "ok": true, "added": added, "errors": errors })),
+    )
+        .into_response()
+}
+
+pub async fn get_node(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    if let Err(r) = check_portal_auth(&state, &headers, &Method::GET) {
+        return r;
+    }
+    match state.db.get_node(&id) {
+        Ok(Some(sn)) => Json(json!({
+            "id": sn.id,
+            "name": sn.name,
+            "type": sn.kind,
+            "tags": sn.tags,
+            "enabled": sn.enabled,
+            "updated_at": sn.updated_at,
+            "updated_by": sn.updated_by,
+            "node": sn.node.redact(),
+        }))
+        .into_response(),
+        Ok(None) => json_err(StatusCode::NOT_FOUND, "not found"),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct UpdateNodeBody {
+    pub node: Value,
+    pub tags: Option<Vec<String>>,
+    pub enabled: Option<bool>,
+}
+
+pub async fn update_node(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<UpdateNodeBody>,
+) -> Response {
+    let user = match check_portal_auth(&state, &headers, &Method::PUT) {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
+    let cur = match state.db.get_node(&id) {
+        Ok(Some(n)) => n,
+        Ok(None) => return json_err(StatusCode::NOT_FOUND, "not found"),
+        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+    let merged = match merge_node_secrets(&cur.node, &body.node) {
+        Ok(n) => n,
+        Err(e) => return json_err(StatusCode::BAD_REQUEST, e.to_string()),
+    };
+    match state.db.update_node(&id, merged, body.tags.as_deref(), body.enabled, &user.email) {
+        Ok(Some(sn)) => Json(json!({ "ok": true, "node": sn.summary() })).into_response(),
+        Ok(None) => json_err(StatusCode::NOT_FOUND, "not found"),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct PatchNodeBody {
+    pub enabled: Option<bool>,
+    pub tags: Option<Vec<String>>,
+}
+
+pub async fn patch_node(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<PatchNodeBody>,
+) -> Response {
+    let user = match check_portal_auth(&state, &headers, &Method::PATCH) {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
+    match state
+        .db
+        .patch_node(&id, body.enabled, body.tags.as_deref(), &user.email)
+    {
+        Ok(Some(sn)) => Json(json!({ "ok": true, "node": sn.summary() })).into_response(),
+        Ok(None) => json_err(StatusCode::NOT_FOUND, "not found"),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e.to_string()),
+    }
+}
+
+pub async fn delete_node(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    if let Err(r) = check_portal_auth(&state, &headers, &Method::DELETE) {
+        return r;
+    }
+    match state.db.delete_node(&id) {
+        Ok(true) => Json(json!({ "ok": true })).into_response(),
+        Ok(false) => json_err(StatusCode::NOT_FOUND, "not found"),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Subscriptions
+// ---------------------------------------------------------------------------
+
+fn summarize_rules_yaml(yaml: &str) -> Option<Value> {
+    let rf = RulesFile::parse_yaml(yaml).ok()?;
+    let rule_count = rf.rules.len();
+    let final_target = rf.final_target.clone();
+    let mode = if final_target.eq_ignore_ascii_case("DIRECT") {
+        "blacklist"
+    } else {
+        "whitelist"
+    };
+    let custom_groups: Vec<String> = rf
+        .groups
+        .iter()
+        .map(|g| g.name.clone())
+        .filter(|g| !matches!(g.as_str(), "Proxy" | "DIRECT" | "REJECT"))
+        .collect();
+    Some(json!({
+        "mode": mode,
+        "final": final_target,
+        "ruleCount": rule_count,
+        "customGroups": custom_groups,
+    }))
+}
+
+pub async fn list_subscriptions(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(r) = check_portal_auth(&state, &headers, &Method::GET) {
+        return r;
+    }
+    let subs = match state.db.list_subscriptions() {
+        Ok(v) => v,
+        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+    let all_nodes = state.db.list_nodes(false).unwrap_or_default();
+    let enabled_nodes: Vec<_> = all_nodes.iter().filter(|n| n.enabled).collect();
+    let all_files = state.db.get_all_files(&state.config.sub_space).unwrap_or_default();
+
+    let mut rules_list: Vec<String> = Vec::new();
+    let mut rule_summaries: BTreeMap<String, Value> = BTreeMap::new();
+    let mut rule_sets: Vec<String> = Vec::new();
+    for (path, content) in &all_files {
+        if let Some(name) = path.strip_prefix("rules/").and_then(|s| s.strip_suffix(".yaml")) {
+            rules_list.push(name.to_string());
+            if let Some(summary) = summarize_rules_yaml(content) {
+                rule_summaries.insert(name.to_string(), summary);
+            }
+        } else if let Some(name) = path.strip_prefix("rule-sets/").and_then(|s| s.strip_suffix(".yaml")) {
+            rule_sets.push(name.to_string());
+        }
+    }
+    rules_list.sort();
+    rule_sets.sort();
+
+    let mut tags_set = BTreeSet::new();
+    let node_refs: Vec<Value> = all_nodes
+        .iter()
+        .map(|n| {
+            for t in &n.tags {
+                tags_set.insert(t.clone());
+            }
+            json!({
+                "name": n.name,
+                "tags": n.tags,
+                "enabled": n.enabled,
+            })
+        })
+        .collect();
+    let tags: Vec<String> = tags_set.into_iter().collect();
+
+    let origin = state.origin_from_headers(&headers);
+
+    let mut enriched = Vec::with_capacity(subs.len());
+    for s in subs {
+        let (matched, unknown) = match select_nodes(
+            &enabled_nodes,
+            s.nodes.as_ref(),
+            |n| n.name.as_str(),
+            |n| n.tags.as_slice(),
+        ) {
+            Ok((idxs, unk)) => (
+                idxs.into_iter().map(|i| enabled_nodes[i].name.clone()).collect::<Vec<_>>(),
+                unk,
+            ),
+            Err(_) => (Vec::new(), Vec::new()),
+        };
+
+        let routing_source = if s.routing_yaml.is_some() { "inline" } else { "preset" };
+        let routing_summary = s
+            .routing_yaml
+            .as_deref()
+            .and_then(summarize_rules_yaml)
+            .or_else(|| rule_summaries.get(&s.rules).cloned());
+
+        let tok = s.token.as_deref().unwrap_or("<token>");
+        enriched.push(json!({
+            "name": s.name,
+            "version": s.version,
+            "rules": s.rules,
+            "routingYaml": s.routing_yaml,
+            "routingSource": routing_source,
+            "routingSummary": routing_summary,
+            "nodes": s.nodes,
+            "matched": matched,
+            "unknown": unknown,
+            "links": {
+                "mihomo": format!("{origin}/{tok}/mihomo"),
+                "singbox": format!("{origin}/{tok}/singbox"),
+            },
+            "updated_at": s.updated_at,
+            "updated_by": s.updated_by,
+        }));
+    }
+
+    Json(json!({
+        "rules": rules_list,
+        "ruleSummaries": rule_summaries,
+        "ruleSets": rule_sets,
+        "nodes": node_refs,
+        "tags": tags,
+        "subscriptions": enriched,
+        "subBaseUrl": origin,
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateSubBody {
+    pub name: String,
+    pub rules: Option<String>,
+    #[serde(alias = "routing_yaml")]
+    pub routing_yaml: Option<String>,
+    pub nodes: Option<NodeSelection>,
+}
+
+pub async fn create_subscription(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<CreateSubBody>,
+) -> Response {
+    let user = match check_portal_auth(&state, &headers, &Method::POST) {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
+    let rules_name = body.rules.as_deref().unwrap_or("default");
+    if let Some(ref ry) = body.routing_yaml {
+        if !ry.trim().is_empty() {
+            let rf = match RulesFile::parse_yaml(ry) {
+                Ok(r) => r,
+                Err(e) => return json_err(StatusCode::BAD_REQUEST, e.to_string()),
+            };
+            let files = state.db.get_all_files(&state.config.sub_space).unwrap_or_default();
+            if let Err(e) = validate_rules_against_files(&rf, &files) {
+                return json_err(StatusCode::BAD_REQUEST, e.to_string());
+            }
+        }
+    }
+    match state.db.create_subscription(
+        &body.name,
+        rules_name,
+        body.routing_yaml.as_deref(),
+        body.nodes.as_ref(),
+        &user.email,
+    ) {
+        Ok((sub, token)) => {
+            let origin = state.origin_from_headers(&headers);
+            (
+                StatusCode::CREATED,
+                Json(json!({
+                    "ok": true,
+                    "version": sub.version,
+                    "subscription": sub,
+                    "token": token,
+                    "links": {
+                        "mihomo": format!("{origin}/{token}/mihomo"),
+                        "singbox": format!("{origin}/{token}/singbox"),
+                    }
+                })),
+            )
+                .into_response()
+        }
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateSubBody {
+    pub rules: Option<String>,
+    #[serde(default, alias = "routing_yaml")]
+    pub routing_yaml: Option<Value>,
+    #[serde(default)]
+    pub nodes: Option<Value>,
+    pub base_version: Option<i64>,
+}
+
+pub async fn update_subscription(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+    Json(body): Json<UpdateSubBody>,
+) -> Response {
+    let user = match check_portal_auth(&state, &headers, &Method::PUT) {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
+    if let Some(base_ver) = body.base_version {
+        if let Ok(Some(cur)) = state.db.get_subscription(&name) {
+            if cur.version != base_ver {
+                return json_err(
+                    StatusCode::CONFLICT,
+                    format!("version conflict: expected {base_ver}, current is {}", cur.version),
+                );
+            }
+        }
+    }
+    let routing_opt: Option<Option<String>> = match body.routing_yaml {
+        None => None,
+        Some(Value::Null) => Some(None),
+        Some(Value::String(s)) => {
+            if !s.trim().is_empty() {
+                let rf = match RulesFile::parse_yaml(&s) {
+                    Ok(r) => r,
+                    Err(e) => return json_err(StatusCode::BAD_REQUEST, e.to_string()),
+                };
+                let files = state.db.get_all_files(&state.config.sub_space).unwrap_or_default();
+                if let Err(e) = validate_rules_against_files(&rf, &files) {
+                    return json_err(StatusCode::BAD_REQUEST, e.to_string());
+                }
+            }
+            Some(Some(s))
+        }
+        Some(_) => return json_err(StatusCode::BAD_REQUEST, "routingYaml must be a string or null"),
+    };
+    let nodes_opt: Option<Option<NodeSelection>> = match body.nodes {
+        None => None,
+        Some(Value::Null) => Some(None),
+        Some(v) => match serde_json::from_value::<NodeSelection>(v) {
+            Ok(ns) => Some(Some(ns)),
+            Err(e) => return json_err(StatusCode::BAD_REQUEST, format!("invalid nodes selection: {e}")),
+        },
+    };
+    match state.db.update_subscription(
+        &name,
+        body.rules.as_deref(),
+        routing_opt.as_ref().map(|o| o.as_deref()),
+        nodes_opt.as_ref().map(|o| o.as_ref()),
+        &user.email,
+    ) {
+        Ok(Some(sub)) => Json(json!({ "ok": true, "version": sub.version, "subscription": sub })).into_response(),
+        Ok(None) => json_err(StatusCode::NOT_FOUND, "not found"),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e.to_string()),
+    }
+}
+
+pub async fn delete_subscription(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+) -> Response {
+    if let Err(r) = check_portal_auth(&state, &headers, &Method::DELETE) {
+        return r;
+    }
+    match state.db.delete_subscription(&name) {
+        Ok(true) => Json(json!({ "ok": true })).into_response(),
+        Ok(false) => json_err(StatusCode::NOT_FOUND, "not found"),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+pub async fn rotate_subscription_token(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+) -> Response {
+    let user = match check_portal_auth(&state, &headers, &Method::POST) {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
+    match state.db.rotate_subscription_token(&name, &user.email) {
+        Ok(Some((sub, token))) => {
+            let origin = state.origin_from_headers(&headers);
+            Json(json!({
+                "ok": true,
+                "subscription": sub,
+                "token": token,
+                "links": {
+                    "mihomo": format!("{origin}/{token}/mihomo"),
+                    "singbox": format!("{origin}/{token}/singbox"),
+                }
+            }))
+            .into_response()
+        }
+        Ok(None) => json_err(StatusCode::NOT_FOUND, "not found"),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+#[derive(Deserialize, Default)]
+pub struct PreviewQuery {
+    pub format: Option<String>,
+}
+
+pub async fn preview_subscription(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+    Query(q): Query<PreviewQuery>,
+) -> Response {
+    if let Err(r) = check_portal_auth(&state, &headers, &Method::GET) {
+        return r;
+    }
+    let origin = state.origin_from_headers(&headers);
+    let list_base = format!("{origin}/<token>/lists");
+    if let Some(fmt) = q.format.as_deref() {
+        let target = match fmt {
+            "mihomo" | "singbox" => fmt,
+            _ => return json_err(StatusCode::BAD_REQUEST, "format must be mihomo or singbox"),
+        };
+        return match state.render_for_subscription(&name, target, Some(&list_base), Some(&origin)) {
+            Ok(content) => Json(json!({ "name": name, "format": target, "content": content })).into_response(),
+            Err(e) => json_err(StatusCode::BAD_REQUEST, e.to_string()),
+        };
+    }
+    let mihomo = match state.render_for_subscription(&name, "mihomo", Some(&list_base), Some(&origin)) {
+        Ok(v) => v,
+        Err(e) => return json_err(StatusCode::BAD_REQUEST, e.to_string()),
+    };
+    let singbox = match state.render_for_subscription(&name, "singbox", Some(&list_base), Some(&origin)) {
+        Ok(v) => v,
+        Err(e) => return json_err(StatusCode::BAD_REQUEST, e.to_string()),
+    };
+    Json(json!({ "name": name, "mihomo": mihomo, "singbox": singbox })).into_response()
+}
