@@ -1,4 +1,4 @@
-//! Portal proxy nodes and subscriptions API routes (`/ui/api/nodes*`, `/ui/api/subscriptions*`).
+//! Portal proxy nodes and subscriptions API routes (`/v1/nodes*`, `/v1/subscriptions*`).
 
 use crate::import::parse_pasted;
 use crate::routes::{check_portal_auth, json_err, AppState};

@@ -89,13 +89,13 @@ pub fn issue_tx_cookie(tx: &OidcTx, config: &AppConfig) -> String {
     );
     let secure_attr = if config.cookie_secure { "; Secure" } else { "" };
     format!(
-        "{OIDC_TX_COOKIE_NAME}={token}; Path=/ui/auth; HttpOnly; SameSite=Lax; Max-Age={OIDC_TX_TTL_SECS}{secure_attr}"
+        "{OIDC_TX_COOKIE_NAME}={token}; Path=/auth; HttpOnly; SameSite=Lax; Max-Age={OIDC_TX_TTL_SECS}{secure_attr}"
     )
 }
 
 pub fn clear_tx_cookie(secure: bool) -> String {
     let secure_attr = if secure { "; Secure" } else { "" };
-    format!("{OIDC_TX_COOKIE_NAME}=; Path=/ui/auth; HttpOnly; SameSite=Lax; Max-Age=0{secure_attr}")
+    format!("{OIDC_TX_COOKIE_NAME}=; Path=/auth; HttpOnly; SameSite=Lax; Max-Age=0{secure_attr}")
 }
 
 pub fn verify_tx_cookie(headers: &HeaderMap, config: &AppConfig) -> Option<OidcTx> {

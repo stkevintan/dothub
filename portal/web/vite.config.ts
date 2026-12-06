@@ -5,7 +5,7 @@ import { defineConfig } from "vite";
 
 export default defineConfig({
   root: fileURLToPath(new URL(".", import.meta.url)),
-  base: "/ui/",
+  base: "/",
   plugins: [react(), tailwindcss()],
   resolve: {
     alias: [

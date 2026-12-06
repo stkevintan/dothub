@@ -313,9 +313,9 @@ async fn api_me(State(state): State<AppState>, headers: HeaderMap) -> Response {
 }
 
 fn redirect_ui_with_error(msg: &str, clear_tx: bool, secure: bool) -> Response {
-    let mut target = url::Url::parse("http://placeholder.local/ui/").unwrap();
+    let mut target = url::Url::parse("http://placeholder.local/").unwrap();
     target.query_pairs_mut().append_pair("auth_error", msg);
-    let loc = format!("/ui/?{}", target.query().unwrap_or_default());
+    let loc = format!("/?{}", target.query().unwrap_or_default());
     let mut headers = HeaderMap::new();
     headers.insert(header::LOCATION, loc.parse().unwrap());
     if clear_tx {
@@ -341,7 +341,7 @@ async fn oidc_login(State(state): State<AppState>, headers: HeaderMap) -> Respon
     let redirect_uri = oidc_cfg
         .redirect_uri
         .clone()
-        .unwrap_or_else(|| format!("{}/ui/auth/callback", state.origin_from_headers(&headers)));
+        .unwrap_or_else(|| format!("{}/auth/callback", state.origin_from_headers(&headers)));
     let tx = oidc::OidcTx {
         state: oidc::random_b64url(24),
         nonce: oidc::random_b64url(24),
@@ -444,7 +444,7 @@ async fn oidc_callback(
         header::SET_COOKIE,
         oidc::clear_tx_cookie(secure).parse().unwrap(),
     );
-    resp_headers.insert(header::LOCATION, "/ui/".parse().unwrap());
+    resp_headers.insert(header::LOCATION, "/".parse().unwrap());
     (StatusCode::FOUND, resp_headers).into_response()
 }
 
@@ -523,10 +523,10 @@ pub fn build_router(state: AppState) -> Router {
             get(portal_tools::get_checks).post(portal_tools::post_check),
         )
         .route("/remote-preview", post(portal_tools::post_remote_preview))
-        .route("/export/{space_tar}", get(portal_tools::export_space));
+        .route("/export/{space_tar}", get(portal_tools::export_space))
+        .fallback(|| async { (StatusCode::NOT_FOUND, Json(json!({ "error": "not found" }))) });
 
     Router::new()
-        .route("/", get(|| async { Redirect::temporary("/ui") }))
         .route("/healthz", get(healthz))
         .route("/gh/{*rest}", get(public::mirror_gh))
         .route("/d/{token}/{system}/manifest.json", get(public::legacy_dotfiles_manifest))
@@ -543,10 +543,12 @@ pub fn build_router(state: AppState) -> Router {
         .route("/{token}/mihomo", get(public::sub_mihomo))
         .route("/{token}/singbox", get(public::sub_singbox))
         .route("/{token}/lists/{*rest}", get(public::sub_list))
-        .route("/ui/auth/login", get(oidc_login))
-        .route("/ui/auth/callback", get(oidc_callback))
-        .nest("/ui/api", api)
-        .nest_service("/ui", spa)
+        .route("/auth/login", get(oidc_login))
+        .route("/auth/callback", get(oidc_callback))
+        .route("/ui", get(|| async { Redirect::temporary("/") }))
+        .route("/ui/{*rest}", get(|| async { Redirect::temporary("/") }))
+        .nest("/v1", api)
+        .fallback_service(spa)
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }
@@ -620,6 +622,8 @@ mod tests {
     #[tokio::test]
     async fn full_portal_and_subscription_http_flow() {
         let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("portal")).unwrap();
+        std::fs::write(tmp.path().join("portal/index.html"), "<!doctype html><title>DotHub</title>").unwrap();
         let state = test_state(tmp.path());
         let app = build_router(state.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -629,19 +633,35 @@ mod tests {
         });
         let base = format!("http://{addr}");
         let client = reqwest::Client::builder().build().unwrap();
+        let no_redirect = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
 
-        // 1. Healthz works without auth
+        // 1. Healthz works without auth; / serves SPA; /ui redirects to /; unknown /v1/* returns JSON 404
         let r = client.get(format!("{base}/healthz")).send().await.unwrap();
         assert_eq!(r.status(), 200);
         assert_eq!(r.text().await.unwrap(), "ok");
 
-        // 2. /ui/api/me returns 401 before login
-        let r = client.get(format!("{base}/ui/api/me")).send().await.unwrap();
+        let r = client.get(format!("{base}/")).send().await.unwrap();
+        assert_eq!(r.status(), 200);
+        assert!(r.text().await.unwrap().contains("DotHub"));
+
+        let r = no_redirect.get(format!("{base}/ui")).send().await.unwrap();
+        assert_eq!(r.status(), 307);
+        assert_eq!(r.headers().get(reqwest::header::LOCATION).unwrap().to_str().unwrap(), "/");
+
+        let r = client.get(format!("{base}/v1/nonexistent")).send().await.unwrap();
+        assert_eq!(r.status(), 404);
+        assert_eq!(read_json(r).await["error"], "not found");
+
+        // 2. /v1/me returns 401 before login
+        let r = client.get(format!("{base}/v1/me")).send().await.unwrap();
         assert_eq!(r.status(), 401);
 
         // 3. Wrong password returns 401, right password sets session cookie
         let r = with_json(
-            client.post(format!("{base}/ui/api/login")),
+            client.post(format!("{base}/v1/login")),
             json!({ "password": "wrong" }),
         )
         .send()
@@ -650,7 +670,7 @@ mod tests {
         assert_eq!(r.status(), 401);
 
         let r = with_json(
-            client.post(format!("{base}/ui/api/login")),
+            client.post(format!("{base}/v1/login")),
             json!({ "password": "secret-password" }),
         )
         .send()
@@ -668,9 +688,9 @@ mod tests {
             .unwrap()
             .to_string();
 
-        // 4. /ui/api/me and /ui/api/spaces succeed with cookie
+        // 4. /v1/me and /v1/spaces succeed with cookie
         let r = client
-            .get(format!("{base}/ui/api/me"))
+            .get(format!("{base}/v1/me"))
             .header("Cookie", &cookie)
             .send()
             .await
@@ -681,7 +701,7 @@ mod tests {
 
         let spaces = read_json(
             client
-                .get(format!("{base}/ui/api/spaces"))
+                .get(format!("{base}/v1/spaces"))
                 .header("Cookie", &cookie)
                 .send()
                 .await
@@ -694,7 +714,7 @@ mod tests {
         // 5. PUT rule-set + routing file (requires X-Portal: 1)
         let r = with_json(
             client
-                .put(format!("{base}/ui/api/files?space=sub&path=rule-sets/my-local.yaml"))
+                .put(format!("{base}/v1/files?space=sub&path=rule-sets/my-local.yaml"))
                 .header("Cookie", &cookie),
             json!({ "content": "domain_suffix:\n  - example.com\n" }),
         )
@@ -705,7 +725,7 @@ mod tests {
 
         let r = with_json(
             client
-                .put(format!("{base}/ui/api/files?space=sub&path=rule-sets/my-local.yaml"))
+                .put(format!("{base}/v1/files?space=sub&path=rule-sets/my-local.yaml"))
                 .header("Cookie", &cookie)
                 .header("X-Portal", "1"),
             json!({ "content": "domain_suffix:\n  - example.com\n" }),
@@ -717,7 +737,7 @@ mod tests {
 
         let r = with_json(
             client
-                .put(format!("{base}/ui/api/files?space=sub&path=rules/default.yaml"))
+                .put(format!("{base}/v1/files?space=sub&path=rules/default.yaml"))
                 .header("Cookie", &cookie)
                 .header("X-Portal", "1"),
             json!({ "content": "groups:\n  - name: Proxy\n    type: select\nrules:\n  - rule_set: [my-local]\n    target: Proxy\nfinal: DIRECT\n" }),
@@ -730,7 +750,7 @@ mod tests {
         // 6. Add a node + create subscription
         let r = with_json(
             client
-                .post(format!("{base}/ui/api/nodes"))
+                .post(format!("{base}/v1/nodes"))
                 .header("Cookie", &cookie)
                 .header("X-Portal", "1"),
             json!({
@@ -746,7 +766,7 @@ mod tests {
         let sub_resp = read_json(
             with_json(
                 client
-                    .post(format!("{base}/ui/api/subscriptions"))
+                    .post(format!("{base}/v1/subscriptions"))
                     .header("Cookie", &cookie)
                     .header("X-Portal", "1"),
                 json!({ "name": "phone", "rules": "default" }),
@@ -795,7 +815,7 @@ mod tests {
         // 8. Dotfiles token + manifest.json
         let r = with_json(
             client
-                .put(format!("{base}/ui/api/files?space=dotfiles&path=common/.bashrc"))
+                .put(format!("{base}/v1/files?space=dotfiles&path=common/.bashrc"))
                 .header("Cookie", &cookie)
                 .header("X-Portal", "1"),
             json!({ "content": "export EDITOR=vim\n" }),
@@ -808,7 +828,7 @@ mod tests {
         let dt_resp = read_json(
             with_json(
                 client
-                    .post(format!("{base}/ui/api/dotfiles/tokens"))
+                    .post(format!("{base}/v1/dotfiles/tokens"))
                     .header("Cookie", &cookie)
                     .header("X-Portal", "1"),
                 json!({ "name": "devbox", "system": "linux" }),
@@ -833,7 +853,7 @@ mod tests {
         // 9. Space paths enforcement: sub space rejects foo.yaml (403)
         let r = with_json(
             client
-                .put(format!("{base}/ui/api/files?space=sub&path=foo.yaml"))
+                .put(format!("{base}/v1/files?space=sub&path=foo.yaml"))
                 .header("Cookie", &cookie)
                 .header("X-Portal", "1"),
             json!({ "content": "nope" }),
@@ -934,7 +954,7 @@ mod tests {
         let inline_sub = read_json(
             with_json(
                 client
-                    .post(format!("{base}/ui/api/subscriptions"))
+                    .post(format!("{base}/v1/subscriptions"))
                     .header("Cookie", &cookie)
                     .header("X-Portal", "1"),
                 json!({
@@ -990,7 +1010,7 @@ mod tests {
 
         let client = reqwest::Client::new();
         let r = client
-            .get(format!("http://{addr}/ui/api/spaces"))
+            .get(format!("http://{addr}/v1/spaces"))
             .send()
             .await
             .unwrap();
@@ -1120,17 +1140,17 @@ mod tests {
             .build()
             .unwrap();
 
-        // 1. /ui/api/me returns 401 with OIDC metadata
-        let r = client.get(format!("{base}/ui/api/me")).send().await.unwrap();
+        // 1. /v1/me returns 401 with OIDC metadata
+        let r = client.get(format!("{base}/v1/me")).send().await.unwrap();
         assert_eq!(r.status(), 401);
         let me_401 = read_json(r).await;
         assert_eq!(me_401["oidc_enabled"], true);
         assert_eq!(me_401["password_enabled"], false);
         assert_eq!(me_401["oidc_label"], "Logto (Microsoft)");
 
-        // 2. /ui/auth/login redirects to mock IdP and sets sw_oidc_tx
+        // 2. /auth/login redirects to mock IdP and sets sw_oidc_tx
         let login_resp = client
-            .get(format!("{base}/ui/auth/login"))
+            .get(format!("{base}/auth/login"))
             .header("Host", addr.to_string())
             .header("X-Forwarded-Proto", "http")
             .send()
@@ -1164,9 +1184,9 @@ mod tests {
         let cb_state = params.get("state").unwrap().clone();
         *mock_nonce.lock().unwrap() = params.get("nonce").unwrap().clone();
 
-        // 3. Callback with allowed email issues sw_session cookie and redirects to /ui/
+        // 3. Callback with allowed email issues sw_session cookie and redirects to /
         let cb_resp = client
-            .get(format!("{base}/ui/auth/callback?code=good-code&state={cb_state}"))
+            .get(format!("{base}/auth/callback?code=good-code&state={cb_state}"))
             .header("Cookie", &tx_cookie)
             .send()
             .await
@@ -1174,7 +1194,7 @@ mod tests {
         assert_eq!(cb_resp.status(), 302);
         assert_eq!(
             cb_resp.headers().get(reqwest::header::LOCATION).unwrap().to_str().unwrap(),
-            "/ui/"
+            "/"
         );
         let session_cookie = cb_resp
             .headers()
@@ -1188,9 +1208,9 @@ mod tests {
             .unwrap()
             .to_string();
 
-        // 4. /ui/api/me succeeds with sw_session cookie
+        // 4. /v1/me succeeds with sw_session cookie
         let me_ok = client
-            .get(format!("{base}/ui/api/me"))
+            .get(format!("{base}/v1/me"))
             .header("Cookie", &session_cookie)
             .send()
             .await
@@ -1202,7 +1222,7 @@ mod tests {
         // 5. Callback with disallowed email redirects with auth_error and sets no sw_session
         *mock_email.lock().unwrap() = "intruder@outlook.com".to_string();
         let denied_resp = client
-            .get(format!("{base}/ui/auth/callback?code=good-code&state={cb_state}"))
+            .get(format!("{base}/auth/callback?code=good-code&state={cb_state}"))
             .header("Cookie", &tx_cookie)
             .send()
             .await
@@ -1214,7 +1234,7 @@ mod tests {
             .unwrap()
             .to_str()
             .unwrap();
-        assert!(denied_loc.starts_with("/ui/?auth_error="), "got {denied_loc}");
+        assert!(denied_loc.starts_with("/?auth_error="), "got {denied_loc}");
         assert!(
             !denied_resp
                 .headers()

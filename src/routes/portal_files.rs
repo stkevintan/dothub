@@ -1,4 +1,4 @@
-//! Portal file tree, history, and client-defaults API routes (`/ui/api/spaces`, `/files`, `/folders`, `/history`, `/client-defaults`).
+//! Portal file tree, history, and client-defaults API routes (`/v1/spaces`, `/files`, `/folders`, `/history`, `/client-defaults`).
 
 use crate::config::SpaceConfig;
 use crate::db::is_valid_path;
