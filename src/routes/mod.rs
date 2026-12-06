@@ -10,13 +10,14 @@ use crate::config::AppConfig;
 use crate::db::Db;
 use crate::default_bases::{DEFAULT_MIHOMO_BASE_YAML, DEFAULT_SINGBOX_BASE_JSON};
 use crate::lists::{collect_rule_sets, RuleSetEntry};
+use crate::oidc::{self, OidcDiscoveryCache};
 use crate::render::{mihomo::render_mihomo, singbox::render_singbox, RenderContext};
 use crate::schema::{select_nodes, ProxyNode, RulesFile};
 use crate::srs::SrsCompiler;
 use crate::verify::Verifier;
 use anyhow::{anyhow, bail, Result};
 use axum::{
-    extract::State,
+    extract::{Query, State},
     http::{header, HeaderMap, Method, StatusCode},
     response::{IntoResponse, Redirect, Response},
     routing::{get, post},
@@ -40,6 +41,7 @@ pub struct AppState {
     pub http: reqwest::Client,
     pub srs: SrsCompiler,
     pub verifier: Verifier,
+    pub oidc_cache: OidcDiscoveryCache,
 }
 
 type SubBundle = (
@@ -218,7 +220,9 @@ pub fn check_portal_auth(
     }
     match auth::authenticate_request(
         headers,
+        &state.config.session_secret,
         &state.config.admin_password,
+        state.config.oidc.as_ref(),
         state.config.auth_disabled,
         &state.config.encryption_key,
         &state.config.admin_email,
@@ -242,6 +246,10 @@ async fn api_login(
     }
     let cookie = auth::issue_session_cookie(
         &state.config.admin_email,
+        auth::SessionKind::Password,
+        None,
+        false,
+        &state.config.session_secret,
         &state.config.admin_password,
         &state.config.encryption_key,
         state.config.cookie_secure,
@@ -269,20 +277,170 @@ async fn api_logout(State(state): State<AppState>) -> Response {
 
 async fn api_me(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let auth_required = !state.config.auth_disabled;
+    let password_enabled = !state.config.admin_password.is_empty();
+    let oidc_enabled = state.config.oidc.is_some();
+    let oidc_label = state.config.oidc.as_ref().map(|c| c.label.as_str());
     match auth::authenticate_request(
         &headers,
+        &state.config.session_secret,
         &state.config.admin_password,
+        state.config.oidc.as_ref(),
         state.config.auth_disabled,
         &state.config.encryption_key,
         &state.config.admin_email,
     ) {
-        Some(email) => Json(json!({ "email": email, "user": email, "auth_required": auth_required })).into_response(),
+        Some(email) => Json(json!({
+            "email": email,
+            "user": email,
+            "auth_required": auth_required,
+            "password_enabled": password_enabled,
+            "oidc_enabled": oidc_enabled,
+            "oidc_label": oidc_label,
+        }))
+        .into_response(),
         None => (
             StatusCode::UNAUTHORIZED,
-            Json(json!({ "error": "unauthorized", "auth_required": auth_required })),
+            Json(json!({
+                "error": "unauthorized",
+                "auth_required": auth_required,
+                "password_enabled": password_enabled,
+                "oidc_enabled": oidc_enabled,
+                "oidc_label": oidc_label,
+            })),
         )
             .into_response(),
     }
+}
+
+fn redirect_ui_with_error(msg: &str, clear_tx: bool, secure: bool) -> Response {
+    let mut target = url::Url::parse("http://placeholder.local/ui/").unwrap();
+    target.query_pairs_mut().append_pair("auth_error", msg);
+    let loc = format!("/ui/?{}", target.query().unwrap_or_default());
+    let mut headers = HeaderMap::new();
+    headers.insert(header::LOCATION, loc.parse().unwrap());
+    if clear_tx {
+        headers.append(
+            header::SET_COOKIE,
+            oidc::clear_tx_cookie(secure).parse().unwrap(),
+        );
+    }
+    (StatusCode::FOUND, headers).into_response()
+}
+
+async fn oidc_login(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let Some(ref oidc_cfg) = state.config.oidc else {
+        return redirect_ui_with_error("OIDC login is not configured", false, state.config.cookie_secure);
+    };
+    let discovery = match state.oidc_cache.get_or_fetch(&state.http, &oidc_cfg.issuer).await {
+        Ok(d) => d,
+        Err(e) => {
+            tracing::warn!(error = %e, "OIDC discovery failed");
+            return redirect_ui_with_error("OIDC provider unavailable", false, state.config.cookie_secure);
+        }
+    };
+    let redirect_uri = oidc_cfg
+        .redirect_uri
+        .clone()
+        .unwrap_or_else(|| format!("{}/ui/auth/callback", state.origin_from_headers(&headers)));
+    let tx = oidc::OidcTx {
+        state: oidc::random_b64url(24),
+        nonce: oidc::random_b64url(24),
+        code_verifier: oidc::random_b64url(32),
+        redirect_uri,
+        exp: chrono::Utc::now().timestamp() + oidc::OIDC_TX_TTL_SECS,
+    };
+    let auth_url = match oidc::build_authorize_url(&discovery, oidc_cfg, &tx) {
+        Ok(u) => u,
+        Err(e) => {
+            tracing::warn!(error = %e, "failed to build OIDC authorize URL");
+            return redirect_ui_with_error("OIDC authorize URL error", false, state.config.cookie_secure);
+        }
+    };
+    let mut resp_headers = HeaderMap::new();
+    resp_headers.insert(
+        header::SET_COOKIE,
+        oidc::issue_tx_cookie(&tx, &state.config).parse().unwrap(),
+    );
+    resp_headers.insert(header::LOCATION, auth_url.parse().unwrap());
+    (StatusCode::FOUND, resp_headers).into_response()
+}
+
+#[derive(serde::Deserialize)]
+struct OidcCallbackQuery {
+    #[serde(default)]
+    code: Option<String>,
+    #[serde(default)]
+    state: Option<String>,
+    #[serde(default)]
+    error: Option<String>,
+    #[serde(default)]
+    error_description: Option<String>,
+}
+
+async fn oidc_callback(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<OidcCallbackQuery>,
+) -> Response {
+    let secure = state.config.cookie_secure;
+    let Some(ref oidc_cfg) = state.config.oidc else {
+        return redirect_ui_with_error("OIDC login is not configured", true, secure);
+    };
+    if let Some(err) = q.error {
+        let msg = q
+            .error_description
+            .filter(|s| !s.is_empty())
+            .unwrap_or(err);
+        return redirect_ui_with_error(&msg, true, secure);
+    }
+    let Some(tx) = oidc::verify_tx_cookie(&headers, &state.config) else {
+        return redirect_ui_with_error("Login session expired; please try again", true, secure);
+    };
+    let (Some(code), Some(cb_state)) = (q.code, q.state) else {
+        return redirect_ui_with_error("Missing authorization code or state", true, secure);
+    };
+    if !oidc::constant_time_str_eq(&cb_state, &tx.state) {
+        return redirect_ui_with_error("Invalid OAuth state; please try again", true, secure);
+    }
+    let discovery = match state.oidc_cache.get_or_fetch(&state.http, &oidc_cfg.issuer).await {
+        Ok(d) => d,
+        Err(e) => {
+            tracing::warn!(error = %e, "OIDC discovery failed in callback");
+            return redirect_ui_with_error("OIDC provider unavailable", true, secure);
+        }
+    };
+    let user = match oidc::exchange_code_and_fetch_user(&state.http, &discovery, oidc_cfg, &tx, &code).await {
+        Ok(u) => u,
+        Err(e) => {
+            tracing::warn!(error = %e, "OIDC code exchange failed");
+            return redirect_ui_with_error("OIDC sign-in failed", true, secure);
+        }
+    };
+    let identity = match oidc::authorize_user(oidc_cfg, &user) {
+        Ok(id) => id,
+        Err(e) => {
+            tracing::warn!(sub = %user.sub, email = ?user.email, "OIDC user rejected by allowlist");
+            return redirect_ui_with_error(&e.to_string(), true, secure);
+        }
+    };
+    let session_cookie = auth::issue_session_cookie(
+        &identity,
+        auth::SessionKind::Oidc,
+        Some(&user.sub),
+        user.email_verified == Some(true),
+        &state.config.session_secret,
+        &state.config.admin_password,
+        &state.config.encryption_key,
+        secure,
+    );
+    let mut resp_headers = HeaderMap::new();
+    resp_headers.append(header::SET_COOKIE, session_cookie.parse().unwrap());
+    resp_headers.append(
+        header::SET_COOKIE,
+        oidc::clear_tx_cookie(secure).parse().unwrap(),
+    );
+    resp_headers.insert(header::LOCATION, "/ui/".parse().unwrap());
+    (StatusCode::FOUND, resp_headers).into_response()
 }
 
 async fn healthz() -> &'static str {
@@ -380,6 +538,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/{token}/mihomo", get(public::sub_mihomo))
         .route("/{token}/singbox", get(public::sub_singbox))
         .route("/{token}/lists/{*rest}", get(public::sub_list))
+        .route("/ui/auth/login", get(oidc_login))
+        .route("/ui/auth/callback", get(oidc_callback))
         .nest("/ui/api", api)
         .nest_service("/ui", spa)
         .layer(TraceLayer::new_for_http())
@@ -404,9 +564,12 @@ mod tests {
             static_dir: tmp.join("portal"),
             defaults_dir: tmp.join("defaults"),
             encryption_key: enc_key,
+            session_secret: String::new(),
             admin_password: "secret-password".to_string(),
             auth_disabled: false,
             admin_email: "admin@test.local".to_string(),
+            oidc: None,
+            oidc_error: None,
             sub_base_url: None,
             sub_space: "sub".to_string(),
             spaces: vec![
@@ -435,6 +598,7 @@ mod tests {
             srs,
             verifier,
             http,
+            oidc_cache: OidcDiscoveryCache::default(),
         }
     }
 
@@ -843,5 +1007,215 @@ mod tests {
         // Second call is a no-op because space is non-empty
         let n2 = db.seed_from_dir("proxy", &defaults).unwrap();
         assert_eq!(n2, 0);
+    }
+
+    #[tokio::test]
+    async fn oidc_login_and_callback_flow() {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+        use std::sync::Mutex;
+
+        // Shared state between test and mock IdP
+        let mock_nonce = Arc::new(Mutex::new(String::new()));
+        let mock_email = Arc::new(Mutex::new("kevin@outlook.com".to_string()));
+        let mock_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mock_addr = mock_listener.local_addr().unwrap();
+        let issuer = format!("http://{mock_addr}/oidc");
+
+        let disc_issuer = issuer.clone();
+        let tok_issuer = issuer.clone();
+        let tok_nonce = mock_nonce.clone();
+        let ui_email = mock_email.clone();
+
+        let mock_idp = Router::new()
+            .route(
+                "/oidc/.well-known/openid-configuration",
+                get(move || {
+                    let iss = disc_issuer.clone();
+                    async move {
+                        Json(json!({
+                            "issuer": iss,
+                            "authorization_endpoint": format!("{iss}/auth"),
+                            "token_endpoint": format!("{iss}/token"),
+                            "userinfo_endpoint": format!("{iss}/me"),
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/oidc/token",
+                post(move |body: String| {
+                    let iss = tok_issuer.clone();
+                    let nonce = tok_nonce.lock().unwrap().clone();
+                    async move {
+                        assert!(body.contains("code_verifier="), "PKCE verifier missing: {body}");
+                        let hdr = URL_SAFE_NO_PAD.encode(br#"{"alg":"none"}"#);
+                        let payload = URL_SAFE_NO_PAD.encode(
+                            serde_json::to_vec(&json!({
+                                "iss": iss,
+                                "sub": "ms-user-1",
+                                "aud": "sub-worker-app",
+                                "nonce": nonce,
+                            }))
+                            .unwrap(),
+                        );
+                        Json(json!({
+                            "access_token": "mock-at-123",
+                            "id_token": format!("{hdr}.{payload}.sig"),
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/oidc/me",
+                get(move |headers: HeaderMap| {
+                    let email = ui_email.lock().unwrap().clone();
+                    async move {
+                        assert_eq!(
+                            headers
+                                .get(header::AUTHORIZATION)
+                                .and_then(|v| v.to_str().ok()),
+                            Some("Bearer mock-at-123")
+                        );
+                        Json(json!({
+                            "sub": "ms-user-1",
+                            "email": email,
+                            "email_verified": true,
+                        }))
+                    }
+                }),
+            );
+        tokio::spawn(async move { axum::serve(mock_listener, mock_idp).await.unwrap() });
+
+        let tmp = tempfile::tempdir().unwrap();
+        let mut state = test_state(tmp.path());
+        let mut cfg = (*state.config).clone();
+        cfg.admin_password = String::new();
+        cfg.oidc = Some(crate::config::OidcConfig {
+            issuer: issuer.clone(),
+            client_id: "sub-worker-app".into(),
+            client_secret: "secret-123".into(),
+            redirect_uri: None,
+            allowed_emails: vec!["kevin@outlook.com".into()],
+            allowed_subs: vec![],
+            direct_sign_in: Some("social:azuread".into()),
+            label: "Logto (Microsoft)".into(),
+        });
+        state.config = Arc::new(cfg);
+
+        let app = build_router(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base = format!("http://{addr}");
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+
+        // 1. /ui/api/me returns 401 with OIDC metadata
+        let r = client.get(format!("{base}/ui/api/me")).send().await.unwrap();
+        assert_eq!(r.status(), 401);
+        let me_401 = read_json(r).await;
+        assert_eq!(me_401["oidc_enabled"], true);
+        assert_eq!(me_401["password_enabled"], false);
+        assert_eq!(me_401["oidc_label"], "Logto (Microsoft)");
+
+        // 2. /ui/auth/login redirects to mock IdP and sets sw_oidc_tx
+        let login_resp = client
+            .get(format!("{base}/ui/auth/login"))
+            .header("Host", addr.to_string())
+            .header("X-Forwarded-Proto", "http")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(login_resp.status(), 302);
+        let loc = login_resp
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+        let tx_cookie = login_resp
+            .headers()
+            .get(reqwest::header::SET_COOKIE)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+        let auth_url = url::Url::parse(&loc).unwrap();
+        let params: std::collections::HashMap<String, String> = auth_url
+            .query_pairs()
+            .map(|(k, v)| (k.into_owned(), v.into_owned()))
+            .collect();
+        assert_eq!(params.get("direct_sign_in").map(String::as_str), Some("social:azuread"));
+        assert_eq!(params.get("code_challenge_method").map(String::as_str), Some("S256"));
+        let cb_state = params.get("state").unwrap().clone();
+        *mock_nonce.lock().unwrap() = params.get("nonce").unwrap().clone();
+
+        // 3. Callback with allowed email issues sw_session cookie and redirects to /ui/
+        let cb_resp = client
+            .get(format!("{base}/ui/auth/callback?code=good-code&state={cb_state}"))
+            .header("Cookie", &tx_cookie)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(cb_resp.status(), 302);
+        assert_eq!(
+            cb_resp.headers().get(reqwest::header::LOCATION).unwrap().to_str().unwrap(),
+            "/ui/"
+        );
+        let session_cookie = cb_resp
+            .headers()
+            .get_all(reqwest::header::SET_COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .find(|s| s.starts_with("sw_session="))
+            .expect("sw_session cookie should be set")
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+
+        // 4. /ui/api/me succeeds with sw_session cookie
+        let me_ok = client
+            .get(format!("{base}/ui/api/me"))
+            .header("Cookie", &session_cookie)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(me_ok.status(), 200);
+        let me_json = read_json(me_ok).await;
+        assert_eq!(me_json["email"], "kevin@outlook.com");
+
+        // 5. Callback with disallowed email redirects with auth_error and sets no sw_session
+        *mock_email.lock().unwrap() = "intruder@outlook.com".to_string();
+        let denied_resp = client
+            .get(format!("{base}/ui/auth/callback?code=good-code&state={cb_state}"))
+            .header("Cookie", &tx_cookie)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(denied_resp.status(), 302);
+        let denied_loc = denied_resp
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .unwrap()
+            .to_str()
+            .unwrap();
+        assert!(denied_loc.starts_with("/ui/?auth_error="), "got {denied_loc}");
+        assert!(
+            !denied_resp
+                .headers()
+                .get_all(reqwest::header::SET_COOKIE)
+                .iter()
+                .filter_map(|v| v.to_str().ok())
+                .any(|s| s.starts_with("sw_session=")),
+            "disallowed user must not receive sw_session"
+        );
     }
 }

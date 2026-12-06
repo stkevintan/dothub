@@ -102,8 +102,21 @@ function collectExpandKeys(nodes: ExplorerTreeNode[]): Record<string, boolean> {
 export function App() {
   const [authState, setAuthState] = useState<"checking" | "authed" | "login">("checking");
   const [authRequired, setAuthRequired] = useState(false);
+  const [passwordEnabled, setPasswordEnabled] = useState(true);
+  const [oidcEnabled, setOidcEnabled] = useState(false);
+  const [oidcLabel, setOidcLabel] = useState("Logto");
   const [loginPassword, setLoginPassword] = useState("");
-  const [loginError, setLoginError] = useState<string>();
+  const [loginError, setLoginError] = useState<string | undefined>(() => {
+    const params = new URLSearchParams(window.location.search);
+    const err = params.get("auth_error");
+    if (err) {
+      params.delete("auth_error");
+      const next = params.toString();
+      window.history.replaceState(null, "", `${window.location.pathname}${next ? `?${next}` : ""}${window.location.hash}`);
+      return err;
+    }
+    return undefined;
+  });
   const [loginBusy, setLoginBusy] = useState(false);
   const [me, setMe] = useState("");
   const [spaces, setSpaces] = useState<Space[]>([]);
@@ -452,6 +465,11 @@ export function App() {
       if (!mountedRef.current) return;
       if (e instanceof ApiError && e.status === 401) {
         setAuthRequired(true);
+        setPasswordEnabled(e.body.password_enabled !== false);
+        setOidcEnabled(Boolean(e.body.oidc_enabled));
+        if (typeof e.body.oidc_label === "string" && e.body.oidc_label) {
+          setOidcLabel(e.body.oidc_label);
+        }
         setAuthState("login");
         return;
       }
@@ -666,44 +684,75 @@ export function App() {
   if (authState === "login") {
     return (
       <div className="flex h-dvh items-center justify-center bg-background px-4 text-foreground">
-        <form
-          onSubmit={handleLogin}
-          className="w-full max-w-sm space-y-4 rounded-xl border bg-card p-6 shadow-sm"
-        >
+        <div className="w-full max-w-sm space-y-4 rounded-xl border bg-card p-6 shadow-sm">
           <div className="flex items-center gap-2.5">
             <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-primary/10 text-primary">
               <Lock className="h-4 w-4" />
             </div>
             <div>
               <h1 className="text-base font-semibold tracking-tight">Config Portal</h1>
-              <p className="text-xs text-muted-foreground">Sign in with your admin password</p>
+              <p className="text-xs text-muted-foreground">
+                {oidcEnabled && !passwordEnabled
+                  ? `Sign in with ${oidcLabel}`
+                  : "Sign in to continue"}
+              </p>
             </div>
           </div>
-          <div className="space-y-1.5">
-            <label htmlFor="portal-password" className="text-xs font-medium text-muted-foreground">
-              Password
-            </label>
-            <input
-              id="portal-password"
-              type="password"
-              autoFocus
-              autoComplete="current-password"
-              value={loginPassword}
-              onChange={(e) => setLoginPassword(e.target.value)}
-              placeholder="Enter admin password"
-              className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-xs outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            />
-          </div>
+          {oidcEnabled && (
+            <Button
+              type="button"
+              className="w-full"
+              onClick={() => {
+                window.location.href = "/ui/auth/login";
+              }}
+            >
+              Sign in with {oidcLabel}
+            </Button>
+          )}
+          {oidcEnabled && passwordEnabled && (
+            <div className="relative">
+              <div className="absolute inset-0 flex items-center">
+                <span className="w-full border-t" />
+              </div>
+              <div className="relative flex justify-center text-[10px] uppercase">
+                <span className="bg-card px-2 text-muted-foreground">or</span>
+              </div>
+            </div>
+          )}
+          {passwordEnabled && (
+            <form onSubmit={handleLogin} className="space-y-4">
+              <div className="space-y-1.5">
+                <label htmlFor="portal-password" className="text-xs font-medium text-muted-foreground">
+                  Password
+                </label>
+                <input
+                  id="portal-password"
+                  type="password"
+                  autoFocus={!oidcEnabled}
+                  autoComplete="current-password"
+                  value={loginPassword}
+                  onChange={(e) => setLoginPassword(e.target.value)}
+                  placeholder="Enter admin password"
+                  className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-xs outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                />
+              </div>
+              <Button
+                type="submit"
+                variant={oidcEnabled ? "outline" : "default"}
+                className="w-full"
+                disabled={loginBusy || !loginPassword}
+              >
+                {loginBusy && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                Sign in with password
+              </Button>
+            </form>
+          )}
           {loginError && (
             <p className="text-xs text-destructive" role="alert">
               {loginError}
             </p>
           )}
-          <Button type="submit" className="w-full" disabled={loginBusy || !loginPassword}>
-            {loginBusy && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-            Sign in
-          </Button>
-        </form>
+        </div>
       </div>
     );
   }
