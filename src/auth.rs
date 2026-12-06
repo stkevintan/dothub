@@ -32,8 +32,8 @@ struct SessionPayload {
     kind: SessionKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sub: Option<String>,
-    #[serde(default)]
-    email_verified: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    email_verified: Option<bool>,
     exp: i64,
 }
 
@@ -96,7 +96,7 @@ pub fn issue_session_cookie(
     email: &str,
     kind: SessionKind,
     sub: Option<&str>,
-    email_verified: bool,
+    email_verified: Option<bool>,
     session_secret: &str,
     admin_password: &str,
     encryption_key: &str,
@@ -185,7 +185,9 @@ pub fn authenticate_request(
                 .sub
                 .as_deref()
                 .is_some_and(|s| oidc_cfg.allowed_subs.iter().any(|allowed| allowed == s));
-            let email_allowed = (payload.email_verified || oidc_cfg.trust_unverified_email)
+            let email_ok = payload.email_verified == Some(true)
+                || (oidc_cfg.trust_unverified_email && payload.email_verified != Some(false));
+            let email_allowed = email_ok
                 && oidc_cfg
                     .allowed_emails
                     .iter()
@@ -211,6 +213,7 @@ mod tests {
             redirect_uri: None,
             allowed_emails: emails.iter().map(|s| s.to_string()).collect(),
             allowed_subs: subs.iter().map(|s| s.to_string()).collect(),
+            allowed_tenants: vec![],
             trust_unverified_email: false,
             direct_sign_in: None,
             label: "Logto".into(),
@@ -223,7 +226,7 @@ mod tests {
             "alice@example.com",
             SessionKind::Password,
             None,
-            false,
+            None,
             "",
             "secret-pass",
             "enc-key-1234567890",
@@ -244,7 +247,7 @@ mod tests {
             "bob@outlook.com",
             SessionKind::Oidc,
             Some("sub-1"),
-            true,
+            Some(true),
             "sess-sec",
             "",
             "enc-key-1234567890",
@@ -269,7 +272,7 @@ mod tests {
             "bob@outlook.com",
             SessionKind::Oidc,
             Some("sub-1"),
-            true,
+            Some(true),
             "sess-sec",
             "secret-pass",
             "enc-key-1234567890",
@@ -284,12 +287,34 @@ mod tests {
             authenticate_request(&oidc_with_pass_headers, "sess-sec", "secret-pass", None, false, "enc-key-1234567890", "admin@local").is_none()
         );
 
+        // Explicit email_verified=false is still rejected when trust_unverified_email=true once sub is removed
+        let mut trust_oidc = sample_oidc(&["bob@outlook.com"], &[]);
+        trust_oidc.trust_unverified_email = true;
+        let explicit_false_cookie = issue_session_cookie(
+            "bob@outlook.com",
+            SessionKind::Oidc,
+            Some("sub-removed"),
+            Some(false),
+            "sess-sec",
+            "",
+            "enc-key-1234567890",
+            false,
+        );
+        let mut explicit_false_headers = HeaderMap::new();
+        explicit_false_headers.insert(
+            header::COOKIE,
+            HeaderValue::from_str(explicit_false_cookie.split(';').next().unwrap()).unwrap(),
+        );
+        assert!(
+            authenticate_request(&explicit_false_headers, "sess-sec", "", Some(&trust_oidc), false, "enc-key-1234567890", "admin@local").is_none()
+        );
+
         // Sub-based allowlist works without verified email, and revokes when sub is removed
         let sub_cookie = issue_session_cookie(
             "sub-99",
             SessionKind::Oidc,
             Some("sub-99"),
-            false,
+            None,
             "sess-sec",
             "",
             "enc-key-1234567890",

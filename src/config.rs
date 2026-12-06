@@ -21,6 +21,7 @@ pub struct OidcConfig {
     pub redirect_uri: Option<String>,
     pub allowed_emails: Vec<String>,
     pub allowed_subs: Vec<String>,
+    pub allowed_tenants: Vec<String>,
     pub trust_unverified_email: bool,
     pub direct_sign_in: Option<String>,
     pub label: String,
@@ -99,6 +100,12 @@ impl AppConfig {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .collect();
+        let oidc_allowed_tenants: Vec<String> = std::env::var("OIDC_ALLOWED_TENANTS")
+            .unwrap_or_default()
+            .split(',')
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect();
         let oidc_trust_unverified_email = std::env::var("OIDC_TRUST_UNVERIFIED_EMAIL")
             .map(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
             .unwrap_or(false);
@@ -131,6 +138,7 @@ impl AppConfig {
                             redirect_uri: oidc_redirect_uri,
                             allowed_emails: oidc_allowed_emails,
                             allowed_subs: oidc_allowed_subs,
+                            allowed_tenants: oidc_allowed_tenants,
                             trust_unverified_email: oidc_trust_unverified_email,
                             direct_sign_in: oidc_direct_sign_in,
                             label: oidc_label,
