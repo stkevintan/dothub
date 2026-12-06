@@ -1033,17 +1033,52 @@ impl Db {
         Ok(changed > 0)
     }
 
+    /// Returns the token's `system` (e.g. "linux", "macos", "windows") if valid.
     pub fn verify_dotfiles_token(&self, token: &str) -> Result<Option<String>> {
         let hash = sha256_hex(token);
         let conn = self.conn.lock().unwrap();
-        let name: Option<String> = conn
+        let system: Option<String> = conn
             .query_row(
-                "SELECT name FROM dotfiles_tokens WHERE token_hash = ?1",
+                "SELECT system FROM dotfiles_tokens WHERE token_hash = ?1",
                 params![hash],
                 |r| r.get(0),
             )
             .optional()?;
-        Ok(name)
+        Ok(system)
+    }
+
+    /// Seed an empty space from a local directory (e.g. `defaults/`). No-op if any file exists.
+    pub fn seed_from_dir(&self, space: &str, dir: &std::path::Path) -> Result<usize> {
+        if !dir.is_dir() {
+            return Ok(0);
+        }
+        if !self.list_files(space, None)?.is_empty() {
+            return Ok(0);
+        }
+        let mut files = Vec::new();
+        fn walk(root: &std::path::Path, cur: &std::path::Path, out: &mut Vec<(String, String)>) -> Result<()> {
+            let mut entries: Vec<_> = std::fs::read_dir(cur)?.collect::<std::io::Result<Vec<_>>>()?;
+            entries.sort_by_key(|e| e.file_name());
+            for entry in entries {
+                let path = entry.path();
+                if path.is_dir() {
+                    walk(root, &path, out)?;
+                } else if path.is_file() {
+                    let rel = path
+                        .strip_prefix(root)?
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    let content = std::fs::read_to_string(&path)?;
+                    out.push((rel, content));
+                }
+            }
+            Ok(())
+        }
+        walk(dir, dir, &mut files)?;
+        for (rel, content) in &files {
+            self.put_file(space, rel, content, "seed", Some("initial seed from defaults/"))?;
+        }
+        Ok(files.len())
     }
 
     pub fn count_nodes_and_subs(&self) -> Result<HashMap<&'static str, usize>> {
@@ -1092,6 +1127,6 @@ mod tests {
         let (dt, dtok) = db.create_dotfiles_token("macbook", "macos", "admin").unwrap();
         assert_eq!(dt.name, "macbook");
         assert_eq!(dt.system, "macos");
-        assert_eq!(db.verify_dotfiles_token(&dtok).unwrap().as_deref(), Some("macbook"));
+        assert_eq!(db.verify_dotfiles_token(&dtok).unwrap().as_deref(), Some("macos"));
     }
 }

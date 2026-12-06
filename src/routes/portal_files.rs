@@ -1,5 +1,6 @@
 //! Portal file tree, history, and client-defaults API routes (`/ui/api/spaces`, `/files`, `/folders`, `/history`, `/client-defaults`).
 
+use crate::config::SpaceConfig;
 use crate::db::is_valid_path;
 use crate::default_bases::{DEFAULT_MIHOMO_BASE_YAML, DEFAULT_SINGBOX_BASE_JSON};
 use crate::routes::{check_portal_auth, json_err, AppState};
@@ -14,11 +15,39 @@ use serde::Deserialize;
 use serde_json::json;
 use std::collections::BTreeMap;
 
-fn check_space(state: &AppState, space: &str) -> Result<(), Response> {
-    if state.config.spaces.iter().any(|s| s.name == space) {
+fn check_space<'a>(state: &'a AppState, space: &str) -> Result<&'a SpaceConfig, Response> {
+    state
+        .config
+        .spaces
+        .iter()
+        .find(|s| s.name == space)
+        .ok_or_else(|| json_err(StatusCode::BAD_REQUEST, format!("unknown space \"{space}\"")))
+}
+
+/// Check whether `path` is allowed by `cfg.paths`.
+/// Supports `""` / `"**"` (anything), `"dir/**"` or `"dir/"` (prefix), and exact paths.
+pub(crate) fn editable(cfg: &SpaceConfig, path: &str) -> bool {
+    cfg.paths.iter().any(|rule| {
+        if rule.is_empty() || rule == "**" {
+            true
+        } else if let Some(prefix) = rule.strip_suffix("/**") {
+            path.starts_with(&format!("{prefix}/"))
+        } else if rule.ends_with('/') {
+            path.starts_with(rule)
+        } else {
+            path == rule
+        }
+    })
+}
+
+fn check_editable(cfg: &SpaceConfig, path: &str) -> Result<(), Response> {
+    if editable(cfg, path) {
         Ok(())
     } else {
-        Err(json_err(StatusCode::BAD_REQUEST, format!("unknown space \"{space}\"")))
+        Err(json_err(
+            StatusCode::FORBIDDEN,
+            format!("path \"{path}\" is not editable in space \"{}\"", cfg.name),
+        ))
     }
 }
 
@@ -81,14 +110,18 @@ pub async fn put_file(
         Err(r) => return r,
     };
     let space = q.space.unwrap_or_else(|| state.config.sub_space.clone());
-    if let Err(r) = check_space(&state, &space) {
-        return r;
-    }
+    let space_cfg = match check_space(&state, &space) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
     let Some(path) = q.path.filter(|s| !s.is_empty()) else {
         return json_err(StatusCode::BAD_REQUEST, "path is required");
     };
     if !is_valid_path(&path) {
         return json_err(StatusCode::BAD_REQUEST, "invalid path");
+    }
+    if let Err(r) = check_editable(space_cfg, &path) {
+        return r;
     }
     if let Some(base_ver) = body.base_version {
         let cur_ver = state.db.get_file(&space, &path).ok().flatten().map(|f| f.version).unwrap_or(0);
@@ -128,12 +161,16 @@ pub async fn delete_file(
         Err(r) => return r,
     };
     let space = q.space.unwrap_or_else(|| state.config.sub_space.clone());
-    if let Err(r) = check_space(&state, &space) {
-        return r;
-    }
+    let space_cfg = match check_space(&state, &space) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
     let Some(path) = q.path.filter(|s| !s.is_empty()) else {
         return json_err(StatusCode::BAD_REQUEST, "path is required");
     };
+    if let Err(r) = check_editable(space_cfg, &path) {
+        return r;
+    }
     if let Some(base_ver) = body.and_then(|b| b.base_version) {
         let cur_ver = state.db.get_file(&space, &path).ok().flatten().map(|f| f.version).unwrap_or(0);
         if cur_ver != base_ver {
@@ -181,12 +218,19 @@ pub async fn rename_file(
         Err(r) => return r,
     };
     let space = q.space.or(body.space).unwrap_or_else(|| state.config.sub_space.clone());
-    if let Err(r) = check_space(&state, &space) {
-        return r;
-    }
+    let space_cfg = match check_space(&state, &space) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
     let (Some(from), Some(to)) = (body.from, body.to) else {
         return json_err(StatusCode::BAD_REQUEST, "from and to are required");
     };
+    if let Err(r) = check_editable(space_cfg, &from) {
+        return r;
+    }
+    if let Err(r) = check_editable(space_cfg, &to) {
+        return r;
+    }
     let cur = match state.db.get_file(&space, &from) {
         Ok(Some(f)) => f,
         Ok(None) => return json_err(StatusCode::NOT_FOUND, "not found"),
@@ -231,9 +275,10 @@ pub async fn rename_folder(
         Err(r) => return r,
     };
     let space = q.space.or(body.space).unwrap_or_else(|| state.config.sub_space.clone());
-    if let Err(r) = check_space(&state, &space) {
-        return r;
-    }
+    let space_cfg = match check_space(&state, &space) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
     let from = body
         .from_dir
         .or(body.from)
@@ -265,6 +310,12 @@ pub async fn rename_folder(
         let dest = format!("{to}/{rest}");
         if !is_valid_path(&dest) {
             return json_err(StatusCode::BAD_REQUEST, format!("invalid target path {dest}"));
+        }
+        if let Err(r) = check_editable(space_cfg, &e.path) {
+            return r;
+        }
+        if let Err(r) = check_editable(space_cfg, &dest) {
+            return r;
         }
         removed.push(e.path.clone());
         added.insert(dest.clone(), e.content);
@@ -299,9 +350,10 @@ pub async fn delete_folder(
         Err(r) => return r,
     };
     let space = q.space.or(body.space).unwrap_or_else(|| state.config.sub_space.clone());
-    if let Err(r) = check_space(&state, &space) {
-        return r;
-    }
+    let space_cfg = match check_space(&state, &space) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
     let raw = body.dir.or(body.prefix).unwrap_or_default();
     let clean = raw.trim_matches('/');
     if clean.is_empty() {
@@ -312,6 +364,11 @@ pub async fn delete_folder(
         Ok(v) => v,
         Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     };
+    for e in &entries {
+        if let Err(r) = check_editable(space_cfg, &e.path) {
+            return r;
+        }
+    }
     let paths: Vec<String> = entries.into_iter().map(|e| e.path).collect();
     if let Err(e) = validate_sub_mutations(
         &state.db,

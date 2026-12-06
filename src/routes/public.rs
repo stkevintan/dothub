@@ -98,16 +98,16 @@ fn serve_subscription(state: &AppState, token: &str, target: &str, headers: &Hea
     }
 }
 
-/// Serve `/<token>/lists/<name>.(srs|json|list)` for both local rule sets and single-source remote rule sets.
+/// Serve `/<token>/lists/<name>.(srs|json|list)` for local, inline, and single-source remote rule sets.
 pub async fn sub_list(
     State(state): State<AppState>,
     Path((token, rest)): Path<(String, String)>,
 ) -> Response {
-    match state.db.find_subscription_by_token(&token) {
-        Ok(Some(_)) => {}
+    let sub = match state.db.find_subscription_by_token(&token) {
+        Ok(Some(s)) => s,
         Ok(None) => return text_resp(StatusCode::NOT_FOUND, "text/plain; charset=utf-8", "not found", "no-store"),
         Err(_) => return text_resp(StatusCode::INTERNAL_SERVER_ERROR, "text/plain; charset=utf-8", "internal error", "no-store"),
-    }
+    };
 
     let (name, ext) = if let Some(n) = rest.strip_suffix(".srs") {
         (n, "srs")
@@ -119,37 +119,80 @@ pub async fn sub_list(
         return text_resp(StatusCode::NOT_FOUND, "text/plain; charset=utf-8", "not found", "no-store");
     };
 
-    // Look up in rule-sets/<name>.yaml, rule-sets/<name>.json, or legacy lists/<name>.yaml
     let sub_space = &state.config.sub_space;
-    let found = [
-        (format!("rule-sets/{name}.yaml"), "rule-sets", "yaml"),
-        (format!("rule-sets/{name}.json"), "rule-sets", "json"),
-        (format!("lists/{name}.yaml"), "lists", "yaml"),
-    ]
-    .into_iter()
-    .find_map(|(path, dir, fext)| {
-        state
-            .db
-            .get_file(sub_space, &path)
-            .ok()
-            .flatten()
-            .map(|f| (f.content, dir, fext))
-    });
-
-    let Some((content, dir, fext)) = found else {
-        return text_resp(StatusCode::NOT_FOUND, "text/plain; charset=utf-8", "rule set not found", "no-store");
+    let load_stored = |target_name: &str| -> Option<Result<StoredRuleSet, anyhow::Error>> {
+        [
+            (format!("rule-sets/{target_name}.yaml"), "rule-sets", "yaml"),
+            (format!("rule-sets/{target_name}.json"), "rule-sets", "json"),
+            (format!("lists/{target_name}.yaml"), "lists", "yaml"),
+        ]
+        .into_iter()
+        .find_map(|(path, dir, fext)| {
+            state
+                .db
+                .get_file(sub_space, &path)
+                .ok()
+                .flatten()
+                .map(|f| parse_rule_set_file(target_name, &f.content, dir, fext))
+        })
     };
 
-    let parsed = match parse_rule_set_file(name, &content, dir, fext) {
-        Ok(p) => p,
-        Err(e) => {
-            return text_resp(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "text/plain; charset=utf-8",
-                format!("invalid rule set: {e}"),
-                "no-store",
-            )
-        }
+    // First check inline `rule_sets` in the subscription's routing YAML, then fall back to stored files.
+    let inline_entry = state
+        .load_sub_bundle(&sub.name, None)
+        .ok()
+        .and_then(|(_, rules, _, _, _, _)| rules.rule_sets.get(name).cloned());
+
+    let parsed = match inline_entry {
+        Some(crate::schema::InlineRuleSet::Remote {
+            mihomo,
+            singbox,
+            behavior,
+            ..
+        }) => StoredRuleSet::Remote(crate::lists::RemoteRuleSet {
+            behavior,
+            mihomo,
+            singbox,
+            format: None,
+        }),
+        Some(crate::schema::InlineRuleSet::List { list }) => match load_stored(&list) {
+            Some(Ok(p)) => p,
+            Some(Err(e)) => {
+                return text_resp(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "text/plain; charset=utf-8",
+                    format!("invalid rule set: {e}"),
+                    "no-store",
+                )
+            }
+            None => {
+                return text_resp(
+                    StatusCode::NOT_FOUND,
+                    "text/plain; charset=utf-8",
+                    "rule set not found",
+                    "no-store",
+                )
+            }
+        },
+        None => match load_stored(name) {
+            Some(Ok(p)) => p,
+            Some(Err(e)) => {
+                return text_resp(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "text/plain; charset=utf-8",
+                    format!("invalid rule set: {e}"),
+                    "no-store",
+                )
+            }
+            None => {
+                return text_resp(
+                    StatusCode::NOT_FOUND,
+                    "text/plain; charset=utf-8",
+                    "rule set not found",
+                    "no-store",
+                )
+            }
+        },
     };
 
     let rule_list: RuleList = match parsed {
@@ -227,25 +270,53 @@ pub async fn sub_list(
 
 #[derive(Deserialize)]
 pub struct DotfilesQuery {
-    pub os: Option<String>,
-    pub host: Option<String>,
     pub format: Option<String>,
 }
 
-pub async fn dotfiles_manifest(
-    State(state): State<AppState>,
-    Path(token): Path<String>,
-    Query(q): Query<DotfilesQuery>,
-    headers: HeaderMap,
-) -> Response {
-    if state.db.verify_dotfiles_token(&token).ok().flatten().is_none() {
-        return text_resp(StatusCode::NOT_FOUND, "text/plain; charset=utf-8", "not found", "no-store");
+fn verify_dotfiles_system(
+    state: &AppState,
+    token: &str,
+    expected_system: Option<&str>,
+) -> Result<String, Response> {
+    let Some(system) = state.db.verify_dotfiles_token(token).ok().flatten() else {
+        return Err(text_resp(
+            StatusCode::NOT_FOUND,
+            "text/plain; charset=utf-8",
+            "not found",
+            "no-store",
+        ));
+    };
+    if let Some(exp) = expected_system {
+        if system != exp {
+            return Err(text_resp(
+                StatusCode::NOT_FOUND,
+                "text/plain; charset=utf-8",
+                "not found",
+                "no-store",
+            ));
+        }
     }
+    Ok(system)
+}
+
+fn serve_dotfiles_manifest(
+    state: &AppState,
+    system: &str,
+    q: &DotfilesQuery,
+    headers: &HeaderMap,
+) -> Response {
     let entries = match state.db.list_files("dotfiles", None) {
         Ok(v) => v,
-        Err(_) => return text_resp(StatusCode::INTERNAL_SERVER_ERROR, "text/plain; charset=utf-8", "internal error", "no-store"),
+        Err(_) => {
+            return text_resp(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "text/plain; charset=utf-8",
+                "internal error",
+                "no-store",
+            )
+        }
     };
-    let files = resolve_dotfiles(&entries, q.os.as_deref(), q.host.as_deref());
+    let files = resolve_dotfiles(&entries, system);
     let etag = manifest_etag(&files);
     if headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()) == Some(etag.as_str()) {
         return (StatusCode::NOT_MODIFIED, [(header::ETAG, etag)]).into_response();
@@ -271,61 +342,12 @@ pub async fn dotfiles_manifest(
     (
         StatusCode::OK,
         h,
-        Json(json!({ "os": q.os, "host": q.host, "files": files })),
+        Json(json!({ "system": system, "files": files })),
     )
         .into_response()
 }
 
-pub async fn dotfiles_raw(
-    State(state): State<AppState>,
-    Path((token, path)): Path<(String, String)>,
-) -> Response {
-    if state.db.verify_dotfiles_token(&token).ok().flatten().is_none() {
-        return text_resp(StatusCode::NOT_FOUND, "text/plain; charset=utf-8", "not found", "no-store");
-    }
-    match state.db.get_file("dotfiles", &path) {
-        Ok(Some(f)) => text_resp(StatusCode::OK, "text/plain; charset=utf-8", f.content, "no-store"),
-        Ok(None) => text_resp(StatusCode::NOT_FOUND, "text/plain; charset=utf-8", "not found", "no-store"),
-        Err(_) => text_resp(StatusCode::INTERNAL_SERVER_ERROR, "text/plain; charset=utf-8", "internal error", "no-store"),
-    }
-}
-
-pub async fn dotfiles_install_sh(
-    State(state): State<AppState>,
-    Path(token): Path<String>,
-    Query(q): Query<DotfilesQuery>,
-    headers: HeaderMap,
-) -> Response {
-    if state.db.verify_dotfiles_token(&token).ok().flatten().is_none() {
-        return text_resp(StatusCode::NOT_FOUND, "text/plain; charset=utf-8", "not found", "no-store");
-    }
-    let origin = state.origin_from_headers(&headers);
-    let body = render_install_sh(&origin, &token, q.os.as_deref(), q.host.as_deref());
-    text_resp(StatusCode::OK, "text/x-shellscript; charset=utf-8", body, "no-store")
-}
-
-pub async fn dotfiles_install_ps1(
-    State(state): State<AppState>,
-    Path(token): Path<String>,
-    Query(q): Query<DotfilesQuery>,
-    headers: HeaderMap,
-) -> Response {
-    if state.db.verify_dotfiles_token(&token).ok().flatten().is_none() {
-        return text_resp(StatusCode::NOT_FOUND, "text/plain; charset=utf-8", "not found", "no-store");
-    }
-    let origin = state.origin_from_headers(&headers);
-    let body = render_install_ps1(&origin, &token, q.os.as_deref(), q.host.as_deref());
-    text_resp(StatusCode::OK, "text/plain; charset=utf-8", body, "no-store")
-}
-
-pub async fn dotfiles_bundle(
-    State(state): State<AppState>,
-    Path(token): Path<String>,
-    Query(q): Query<DotfilesQuery>,
-) -> Response {
-    if state.db.verify_dotfiles_token(&token).ok().flatten().is_none() {
-        return text_resp(StatusCode::NOT_FOUND, "text/plain; charset=utf-8", "not found", "no-store");
-    }
+fn serve_dotfiles_raw(state: &AppState, system: &str, path: &str) -> Response {
     let entries = match state.db.list_files("dotfiles", None) {
         Ok(v) => v,
         Err(_) => {
@@ -337,7 +359,30 @@ pub async fn dotfiles_bundle(
             )
         }
     };
-    let resolved = resolve_dotfiles(&entries, q.os.as_deref(), q.host.as_deref());
+    let resolved = resolve_dotfiles(&entries, system);
+    if !resolved.iter().any(|f| f.source == path) {
+        return text_resp(StatusCode::NOT_FOUND, "text/plain; charset=utf-8", "not found", "no-store");
+    }
+    match state.db.get_file("dotfiles", path) {
+        Ok(Some(f)) => text_resp(StatusCode::OK, "text/plain; charset=utf-8", f.content, "no-store"),
+        Ok(None) => text_resp(StatusCode::NOT_FOUND, "text/plain; charset=utf-8", "not found", "no-store"),
+        Err(_) => text_resp(StatusCode::INTERNAL_SERVER_ERROR, "text/plain; charset=utf-8", "internal error", "no-store"),
+    }
+}
+
+fn serve_dotfiles_bundle(state: &AppState, system: &str) -> Response {
+    let entries = match state.db.list_files("dotfiles", None) {
+        Ok(v) => v,
+        Err(_) => {
+            return text_resp(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "text/plain; charset=utf-8",
+                "internal error",
+                "no-store",
+            )
+        }
+    };
+    let resolved = resolve_dotfiles(&entries, system);
     let mut files = std::collections::BTreeMap::new();
     for item in resolved {
         if let Ok(Some(f)) = state.db.get_file("dotfiles", &item.source) {
@@ -358,4 +403,130 @@ pub async fn dotfiles_bundle(
             "no-store",
         ),
     }
+}
+
+pub async fn dotfiles_manifest(
+    State(state): State<AppState>,
+    Path(token): Path<String>,
+    Query(q): Query<DotfilesQuery>,
+    headers: HeaderMap,
+) -> Response {
+    let system = match verify_dotfiles_system(&state, &token, None) {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    serve_dotfiles_manifest(&state, &system, &q, &headers)
+}
+
+pub async fn dotfiles_raw(
+    State(state): State<AppState>,
+    Path((token, path)): Path<(String, String)>,
+) -> Response {
+    let system = match verify_dotfiles_system(&state, &token, None) {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    serve_dotfiles_raw(&state, &system, &path)
+}
+
+pub async fn dotfiles_install_sh(
+    State(state): State<AppState>,
+    Path(token): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let system = match verify_dotfiles_system(&state, &token, None) {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    let origin = state.origin_from_headers(&headers);
+    let body = render_install_sh(&origin, &token, &system);
+    text_resp(StatusCode::OK, "text/x-shellscript; charset=utf-8", body, "no-store")
+}
+
+pub async fn dotfiles_install_ps1(
+    State(state): State<AppState>,
+    Path(token): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let system = match verify_dotfiles_system(&state, &token, None) {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    let origin = state.origin_from_headers(&headers);
+    let body = render_install_ps1(&origin, &token, &system);
+    text_resp(StatusCode::OK, "text/plain; charset=utf-8", body, "no-store")
+}
+
+pub async fn dotfiles_bundle(
+    State(state): State<AppState>,
+    Path(token): Path<String>,
+) -> Response {
+    let system = match verify_dotfiles_system(&state, &token, None) {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    serve_dotfiles_bundle(&state, &system)
+}
+
+pub async fn legacy_dotfiles_manifest(
+    State(state): State<AppState>,
+    Path((token, system)): Path<(String, String)>,
+    Query(q): Query<DotfilesQuery>,
+    headers: HeaderMap,
+) -> Response {
+    let sys = match verify_dotfiles_system(&state, &token, Some(&system)) {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    serve_dotfiles_manifest(&state, &sys, &q, &headers)
+}
+
+pub async fn legacy_dotfiles_raw(
+    State(state): State<AppState>,
+    Path((token, system, path)): Path<(String, String, String)>,
+) -> Response {
+    let sys = match verify_dotfiles_system(&state, &token, Some(&system)) {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    serve_dotfiles_raw(&state, &sys, &path)
+}
+
+pub async fn legacy_dotfiles_install_sh(
+    State(state): State<AppState>,
+    Path((token, system)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let sys = match verify_dotfiles_system(&state, &token, Some(&system)) {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    let origin = state.origin_from_headers(&headers);
+    let body = render_install_sh(&origin, &token, &sys);
+    text_resp(StatusCode::OK, "text/x-shellscript; charset=utf-8", body, "no-store")
+}
+
+pub async fn legacy_dotfiles_install_ps1(
+    State(state): State<AppState>,
+    Path((token, system)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let sys = match verify_dotfiles_system(&state, &token, Some(&system)) {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    let origin = state.origin_from_headers(&headers);
+    let body = render_install_ps1(&origin, &token, &sys);
+    text_resp(StatusCode::OK, "text/plain; charset=utf-8", body, "no-store")
+}
+
+pub async fn legacy_dotfiles_bundle(
+    State(state): State<AppState>,
+    Path((token, system)): Path<(String, String)>,
+) -> Response {
+    let sys = match verify_dotfiles_system(&state, &token, Some(&system)) {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    serve_dotfiles_bundle(&state, &sys)
 }

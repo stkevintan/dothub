@@ -219,6 +219,7 @@ pub fn check_portal_auth(
     match auth::authenticate_request(
         headers,
         &state.config.admin_password,
+        state.config.auth_disabled,
         &state.config.encryption_key,
         &state.config.admin_email,
     ) {
@@ -267,10 +268,11 @@ async fn api_logout(State(state): State<AppState>) -> Response {
 }
 
 async fn api_me(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    let auth_required = !state.config.admin_password.is_empty();
+    let auth_required = !state.config.auth_disabled;
     match auth::authenticate_request(
         &headers,
         &state.config.admin_password,
+        state.config.auth_disabled,
         &state.config.encryption_key,
         &state.config.admin_email,
     ) {
@@ -364,6 +366,11 @@ pub fn build_router(state: AppState) -> Router {
         .route("/", get(|| async { Redirect::temporary("/ui") }))
         .route("/healthz", get(healthz))
         .route("/gh/{*rest}", get(public::mirror_gh))
+        .route("/d/{token}/{system}/manifest.json", get(public::legacy_dotfiles_manifest))
+        .route("/d/{token}/{system}/bundle.tar", get(public::legacy_dotfiles_bundle))
+        .route("/d/{token}/{system}/install.sh", get(public::legacy_dotfiles_install_sh))
+        .route("/d/{token}/{system}/install.ps1", get(public::legacy_dotfiles_install_ps1))
+        .route("/d/{token}/{system}/raw/{*path}", get(public::legacy_dotfiles_raw))
         .route("/dotfiles/{token}/manifest", get(public::dotfiles_manifest))
         .route("/dotfiles/{token}/manifest.json", get(public::dotfiles_manifest))
         .route("/dotfiles/{token}/bundle.tar", get(public::dotfiles_bundle))
@@ -395,8 +402,10 @@ mod tests {
             database_path: tmp.join("test.sqlite"),
             cache_dir: tmp.join("cache"),
             static_dir: tmp.join("portal"),
+            defaults_dir: tmp.join("defaults"),
             encryption_key: enc_key,
             admin_password: "secret-password".to_string(),
+            auth_disabled: false,
             admin_email: "admin@test.local".to_string(),
             sub_base_url: None,
             sub_space: "sub".to_string(),
@@ -443,7 +452,7 @@ mod tests {
     async fn full_portal_and_subscription_http_flow() {
         let tmp = tempfile::tempdir().unwrap();
         let state = test_state(tmp.path());
-        let app = build_router(state);
+        let app = build_router(state.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move {
@@ -651,5 +660,173 @@ mod tests {
         )
         .await;
         assert_eq!(manifest["files"].as_array().unwrap().len(), 1);
+
+        // 9. Space paths enforcement: sub space rejects foo.yaml (403)
+        let r = with_json(
+            client
+                .put(format!("{base}/ui/api/files?space=sub&path=foo.yaml"))
+                .header("Cookie", &cookie)
+                .header("X-Portal", "1"),
+            json!({ "content": "nope" }),
+        )
+        .send()
+        .await
+        .unwrap();
+        assert_eq!(r.status(), 403);
+
+        // 10. Dotfiles legacy /d/{token}/{system}/... & system isolation
+        state
+            .db
+            .put_file("dotfiles", "linux/.zshrc", "export LINUX=1\n", "test", None)
+            .unwrap();
+        state
+            .db
+            .put_file("dotfiles", "macos/.zprofile", "export MACOS=1\n", "test", None)
+            .unwrap();
+
+        let leg = read_json(
+            client
+                .get(format!("{base}/d/{dtok}/linux/manifest.json"))
+                .send()
+                .await
+                .unwrap(),
+        )
+        .await;
+        let targets: Vec<&str> = leg["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["target"].as_str().unwrap())
+            .collect();
+        assert!(targets.contains(&".bashrc"));
+        assert!(targets.contains(&".zshrc"));
+        assert!(!targets.contains(&".zprofile"));
+
+        let bundle = client
+            .get(format!("{base}/d/{dtok}/linux/bundle.tar"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bundle.status(), 200);
+        let bundle_bytes = bundle.bytes().await.unwrap();
+        let bundle_str = String::from_utf8_lossy(&bundle_bytes);
+        assert!(bundle_str.contains(".bashrc"));
+        assert!(bundle_str.contains(".zshrc"));
+        assert!(!bundle_str.contains(".zprofile"));
+
+        // Wrong system on legacy route -> 404
+        let wrong_sys = client
+            .get(format!("{base}/d/{dtok}/macos/manifest.json"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(wrong_sys.status(), 404);
+
+        // Raw endpoint rejects files outside token's system -> 404, allows own -> 200
+        let cross_raw = client
+            .get(format!("{base}/dotfiles/{dtok}/raw/macos/.zprofile"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(cross_raw.status(), 404);
+        let own_raw = client
+            .get(format!("{base}/dotfiles/{dtok}/raw/linux/.zshrc"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(own_raw.status(), 200);
+        assert_eq!(own_raw.text().await.unwrap(), "export LINUX=1\n");
+
+        // 11. Inline mihomo-only remote rule set -> rendered sing-box URL returns 200
+        let mock_app = Router::new().route(
+            "/mh.yaml",
+            get(|| async { "payload:\n  - '+.inline-test.example'\n" }),
+        );
+        let mock_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mock_addr = mock_listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(mock_listener, mock_app).await.unwrap() });
+        let mh_url = format!("http://{mock_addr}/mh.yaml");
+
+        let inline_sub = read_json(
+            with_json(
+                client
+                    .post(format!("{base}/ui/api/subscriptions"))
+                    .header("Cookie", &cookie)
+                    .header("X-Portal", "1"),
+                json!({
+                    "name": "inline-test",
+                    "rules": "default",
+                    "routing_yaml": format!(
+                        "groups:\n  - name: Proxy\n    type: select\nrule_sets:\n  inline-mh:\n    behavior: domain\n    mihomo: \"{mh_url}\"\nrules:\n  - rule_set: [inline-mh]\n    target: Proxy\nfinal: Proxy\n"
+                    )
+                }),
+            )
+            .send()
+            .await
+            .unwrap(),
+        )
+        .await;
+        let inline_tok = inline_sub["token"].as_str().unwrap().to_string();
+        let sb_inline = read_json(
+            client
+                .get(format!("{base}/{inline_tok}/singbox"))
+                .header("Host", addr.to_string())
+                .header("X-Forwarded-Proto", "http")
+                .send()
+                .await
+                .unwrap(),
+        )
+        .await;
+        let rs_url = sb_inline["route"]["rule_set"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["tag"] == "inline-mh")
+            .unwrap()["url"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let fetched = client.get(&rs_url).send().await.unwrap();
+        assert_eq!(fetched.status(), 200, "inline rule set URL {rs_url} failed");
+    }
+
+    #[tokio::test]
+    async fn empty_admin_password_fails_closed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut state = test_state(tmp.path());
+        let mut cfg = (*state.config).clone();
+        cfg.admin_password = String::new();
+        cfg.auth_disabled = false;
+        state.config = Arc::new(cfg);
+
+        let app = build_router(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let client = reqwest::Client::new();
+        let r = client
+            .get(format!("http://{addr}/ui/api/spaces"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 401);
+    }
+
+    #[test]
+    fn seed_from_defaults_dir_is_idempotent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Db::open(&tmp.path().join("seed.sqlite"), "k".into()).unwrap();
+        let defaults = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("defaults");
+        let n1 = db.seed_from_dir("proxy", &defaults).unwrap();
+        assert!(n1 > 0);
+        assert!(db.get_file("proxy", "rules/default.yaml").unwrap().is_some());
+        assert!(db
+            .get_file("proxy", "rule-sets/geosite-cn.yaml")
+            .unwrap()
+            .is_some());
+        // Second call is a no-op because space is non-empty
+        let n2 = db.seed_from_dir("proxy", &defaults).unwrap();
+        assert_eq!(n2, 0);
     }
 }

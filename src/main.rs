@@ -37,9 +37,18 @@ async fn main() -> Result<()> {
         .init();
 
     let config = Arc::new(AppConfig::from_env());
+    if config.admin_password.is_empty() && !config.auth_disabled {
+        anyhow::bail!(
+            "ADMIN_PASSWORD must be set (or set AUTH_DISABLED=1 explicitly for unauthenticated local dev)"
+        );
+    }
     std::fs::create_dir_all(&config.cache_dir)?;
 
     let db = Db::open(&config.database_path, config.encryption_key.clone())?;
+    let seeded = db.seed_from_dir(&config.sub_space, &config.defaults_dir)?;
+    if seeded > 0 {
+        tracing::info!(space = %config.sub_space, files = seeded, "seeded empty store from defaults/");
+    }
     let srs = SrsCompiler::new(&config.singbox_bin, &config.cache_dir);
     let verifier = Verifier::new(&config.singbox_bin, &config.mihomo_bin);
     let http = reqwest::Client::builder()

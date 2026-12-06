@@ -70,11 +70,15 @@ pub fn clear_session_cookie(secure: bool) -> String {
 pub fn authenticate_request(
     headers: &HeaderMap,
     admin_password: &str,
+    auth_disabled: bool,
     encryption_key: &str,
     default_email: &str,
 ) -> Option<String> {
-    if admin_password.is_empty() {
+    if auth_disabled {
         return Some(default_email.to_string());
+    }
+    if admin_password.is_empty() {
+        return None;
     }
     if let Some(auth) = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()) {
         if let Some(tok) = auth.strip_prefix("Bearer ").map(str::trim) {
@@ -113,8 +117,14 @@ mod tests {
         let pair = cookie.split(';').next().unwrap();
         let mut headers = HeaderMap::new();
         headers.insert(header::COOKIE, HeaderValue::from_str(pair).unwrap());
-        let who = authenticate_request(&headers, "secret-pass", "enc-key-1234567890", "admin@local");
+        let who = authenticate_request(&headers, "secret-pass", false, "enc-key-1234567890", "admin@local");
         assert_eq!(who.as_deref(), Some("alice@example.com"));
-        assert!(authenticate_request(&headers, "other-pass", "enc-key-1234567890", "admin@local").is_none());
+        assert!(authenticate_request(&headers, "other-pass", false, "enc-key-1234567890", "admin@local").is_none());
+        // Fail closed when admin_password is empty and auth_disabled is false
+        assert!(authenticate_request(&HeaderMap::new(), "", false, "enc-key-1234567890", "admin@local").is_none());
+        assert_eq!(
+            authenticate_request(&HeaderMap::new(), "", true, "enc-key-1234567890", "admin@local").as_deref(),
+            Some("admin@local")
+        );
     }
 }

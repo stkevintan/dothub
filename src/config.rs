@@ -19,8 +19,10 @@ pub struct AppConfig {
     pub database_path: PathBuf,
     pub cache_dir: PathBuf,
     pub static_dir: PathBuf,
+    pub defaults_dir: PathBuf,
     pub encryption_key: String,
     pub admin_password: String,
+    pub auth_disabled: bool,
     pub admin_email: String,
     pub sub_base_url: Option<String>,
     pub sub_space: String,
@@ -45,8 +47,14 @@ impl AppConfig {
         let static_dir = std::env::var("STATIC_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(|_| PathBuf::from("./portal/dist/ui"));
+        let defaults_dir = std::env::var("DEFAULTS_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| PathBuf::from("./defaults"));
         let encryption_key = std::env::var("ENCRYPTION_KEY").unwrap_or_default();
         let admin_password = std::env::var("ADMIN_PASSWORD").unwrap_or_default();
+        let auth_disabled = std::env::var("AUTH_DISABLED")
+            .map(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+            .unwrap_or(false);
         let admin_email = std::env::var("ADMIN_EMAIL").unwrap_or_else(|_| "admin@local".to_string());
         let sub_base_url = std::env::var("SUB_BASE_URL")
             .ok()
@@ -101,8 +109,10 @@ impl AppConfig {
             database_path,
             cache_dir,
             static_dir,
+            defaults_dir,
             encryption_key,
             admin_password,
+            auth_disabled,
             admin_email,
             sub_base_url,
             sub_space,

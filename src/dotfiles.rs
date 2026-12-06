@@ -25,21 +25,18 @@ pub fn is_safe_target(p: &str) -> bool {
     if p.is_empty() || p.starts_with('/') || p.ends_with('/') || p.contains('\\') || p.contains('\0') {
         return false;
     }
+    if p == ".config/dotfiles-sync" || p.starts_with(".config/dotfiles-sync/") {
+        return false;
+    }
     !p.split('/').any(|s| s.is_empty() || s == "." || s == "..")
 }
 
-/// Resolve layered dotfiles: `common/` < `os/<os>/` < `hosts/<host>/`.
-pub fn resolve_dotfiles(
-    entries: &[FileEntry],
-    os: Option<&str>,
-    host: Option<&str>,
-) -> Vec<ResolvedDotfile> {
+/// Resolve layered dotfiles for a token's `system`: `common/` < `<system>/` < `os/<system>/`.
+pub fn resolve_dotfiles(entries: &[FileEntry], system: &str) -> Vec<ResolvedDotfile> {
     let mut prefixes = vec!["common/".to_string()];
-    if let Some(o) = os.filter(|s| is_valid_segment(s)) {
-        prefixes.push(format!("os/{o}/"));
-    }
-    if let Some(h) = host.filter(|s| is_valid_segment(s)) {
-        prefixes.push(format!("hosts/{h}/"));
+    if is_valid_segment(system) && system != "common" {
+        prefixes.push(format!("{system}/"));
+        prefixes.push(format!("os/{system}/"));
     }
 
     let mut resolved: BTreeMap<String, ResolvedDotfile> = BTreeMap::new();
@@ -84,29 +81,14 @@ fn ps_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "''"))
 }
 
-pub fn render_install_sh(origin: &str, token: &str, os: Option<&str>, host: Option<&str>) -> String {
+pub fn render_install_sh(origin: &str, token: &str, system: &str) -> String {
     let mut lines = vec![
         "#!/usr/bin/env sh".to_string(),
         "set -eu".to_string(),
-        format!("BASE={}", sh_quote(&format!("{origin}/dotfiles/{token}"))),
-        format!("OS={}", sh_quote(os.unwrap_or(""))),
-        format!("HOST={}", sh_quote(host.unwrap_or(""))),
-        r#"if [ -z "$OS" ]; then
-  case "$(uname -s 2>/dev/null || true)" in
-    Darwin) OS=macos ;;
-    Linux) OS=linux ;;
-    MINGW*|MSYS*|CYGWIN*) OS=windows ;;
-  esac
-fi
-if [ -z "$HOST" ]; then
-  HOST="$(hostname -s 2>/dev/null || hostname 2>/dev/null || true)"
-fi
-Q="format=tsv"
-[ -n "$OS" ] && Q="$Q&os=$OS"
-[ -n "$HOST" ] && Q="$Q&host=$HOST"
-TMP="$(mktemp)"
+        format!("BASE={}", sh_quote(&format!("{origin}/d/{token}/{system}"))),
+        r#"TMP="$(mktemp)"
 trap 'rm -f "$TMP"' EXIT
-curl -fsSL "$BASE/manifest?$Q" -o "$TMP"
+curl -fsSL "$BASE/manifest.json?format=tsv" -o "$TMP"
 while IFS="$(printf '\t')" read -r TARGET SOURCE SHA; do
   [ -z "$TARGET" ] && continue
   DEST="$HOME/$TARGET"
@@ -127,16 +109,11 @@ echo "dotfiles synced.""#.to_string(),
     lines.join("\n")
 }
 
-pub fn render_install_ps1(origin: &str, token: &str, os: Option<&str>, host: Option<&str>) -> String {
+pub fn render_install_ps1(origin: &str, token: &str, system: &str) -> String {
     format!(
         r#"$ErrorActionPreference = 'Stop'
 $Base = {base}
-$Os = {os}
-$HostName = {host}
-if (-not $Os) {{ $Os = 'windows' }}
-if (-not $HostName) {{ $HostName = $env:COMPUTERNAME }}
-$Query = "format=json&os=$([uri]::EscapeDataString($Os))&host=$([uri]::EscapeDataString($HostName))"
-$Manifest = Invoke-RestMethod -Uri "$Base/manifest?$Query"
+$Manifest = Invoke-RestMethod -Uri "$Base/manifest.json"
 foreach ($Item in $Manifest.files) {{
   $Dest = Join-Path $HOME $Item.target
   $Dir = Split-Path -Parent $Dest
@@ -151,9 +128,7 @@ foreach ($Item in $Manifest.files) {{
 }}
 Write-Host "dotfiles synced."
 "#,
-        base = ps_quote(&format!("{origin}/dotfiles/{token}")),
-        os = ps_quote(os.unwrap_or("windows")),
-        host = ps_quote(host.unwrap_or("")),
+        base = ps_quote(&format!("{origin}/d/{token}/{system}")),
     )
 }
 

@@ -57,10 +57,12 @@ RUN useradd -r -u 10001 -m -d /app subworker \
 WORKDIR /app
 COPY --from=rust-builder --chown=subworker:subworker /app/target/release/sub-worker /usr/local/bin/sub-worker
 COPY --from=portal-builder --chown=subworker:subworker /app/portal/dist/ui /app/portal/dist/ui
+COPY --chown=subworker:subworker defaults /app/defaults
 
 ENV PORT=8080 \
     DATA_DIR=/data \
     STATIC_DIR=/app/portal/dist/ui \
+    DEFAULTS_DIR=/app/defaults \
     SINGBOX_BIN=/usr/local/bin/sing-box \
     MIHOMO_BIN=/usr/local/bin/mihomo \
     RUST_LOG=sub_worker=info,tower_http=info

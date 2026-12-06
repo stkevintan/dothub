@@ -45,10 +45,10 @@ pub async fn list_dotfiles_tokens(State(state): State<AppState>, headers: Header
                         "token_prefix": t.token_prefix,
                         "updated_at": t.updated_at,
                         "updated_by": t.updated_by,
-                        "installSh": format!("{origin}/dotfiles/{tok}/install.sh"),
-                        "installPs1": format!("{origin}/dotfiles/{tok}/install.ps1"),
-                        "bundleUrl": format!("{origin}/dotfiles/{tok}/bundle.tar"),
-                        "manifestUrl": format!("{origin}/dotfiles/{tok}/manifest.json"),
+                        "installSh": format!("{origin}/d/{tok}/{}/install.sh", t.system),
+                        "installPs1": format!("{origin}/d/{tok}/{}/install.ps1", t.system),
+                        "bundleUrl": format!("{origin}/d/{tok}/{}/bundle.tar", t.system),
+                        "manifestUrl": format!("{origin}/d/{tok}/{}/manifest.json", t.system),
                     })
                 })
                 .collect();
