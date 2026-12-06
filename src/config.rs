@@ -88,6 +88,14 @@ impl AppConfig {
             .ok()
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
+        if let Some(ref uri) = oidc_redirect_uri {
+            if uri.contains("/ui/auth/") {
+                tracing::warn!(
+                    redirect_uri = %uri,
+                    "OIDC_REDIRECT_URI points to legacy /ui/auth/ path; update it and your IdP redirect URI to /auth/callback"
+                );
+            }
+        }
         let oidc_allowed_emails: Vec<String> = std::env::var("OIDC_ALLOWED_EMAILS")
             .unwrap_or_default()
             .split(',')

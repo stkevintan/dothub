@@ -17,7 +17,7 @@ use crate::srs::SrsCompiler;
 use crate::verify::Verifier;
 use anyhow::{anyhow, bail, Result};
 use axum::{
-    extract::{Query, State},
+    extract::{Query, RawQuery, State},
     http::{header, HeaderMap, Method, StatusCode},
     response::{IntoResponse, Redirect, Response},
     routing::{get, post},
@@ -31,7 +31,7 @@ pub struct AuthUser {
 }
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use tower_http::services::{ServeDir, ServeFile};
+use tower_http::services::ServeDir;
 use tower_http::trace::TraceLayer;
 
 #[derive(Clone)]
@@ -448,14 +448,21 @@ async fn oidc_callback(
     (StatusCode::FOUND, resp_headers).into_response()
 }
 
+async fn legacy_oidc_callback_redirect(RawQuery(raw): RawQuery) -> Redirect {
+    let target = match raw {
+        Some(q) if !q.is_empty() => format!("/auth/callback?{q}"),
+        _ => "/auth/callback".to_string(),
+    };
+    Redirect::temporary(&target)
+}
+
 async fn healthz() -> &'static str {
     "ok"
 }
 
 pub fn build_router(state: AppState) -> Router {
     let static_dir = state.config.static_dir.clone();
-    let index_file = static_dir.join("index.html");
-    let spa = ServeDir::new(&static_dir).fallback(ServeFile::new(index_file));
+    let spa = ServeDir::new(&static_dir);
 
     let api = Router::new()
         .route("/login", post(api_login))
@@ -545,6 +552,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/{token}/lists/{*rest}", get(public::sub_list))
         .route("/auth/login", get(oidc_login))
         .route("/auth/callback", get(oidc_callback))
+        .route("/ui/auth/callback", get(legacy_oidc_callback_redirect))
         .route("/ui", get(|| async { Redirect::temporary("/") }))
         .route("/ui/{*rest}", get(|| async { Redirect::temporary("/") }))
         .nest("/v1", api)
@@ -654,6 +662,9 @@ mod tests {
         let r = client.get(format!("{base}/v1/nonexistent")).send().await.unwrap();
         assert_eq!(r.status(), 404);
         assert_eq!(read_json(r).await["error"], "not found");
+
+        let r = client.get(format!("{base}/does-not-exist/clash")).send().await.unwrap();
+        assert_eq!(r.status(), 404);
 
         // 2. /v1/me returns 401 before login
         let r = client.get(format!("{base}/v1/me")).send().await.unwrap();
@@ -1184,7 +1195,19 @@ mod tests {
         let cb_state = params.get("state").unwrap().clone();
         *mock_nonce.lock().unwrap() = params.get("nonce").unwrap().clone();
 
-        // 3. Callback with allowed email issues sw_session cookie and redirects to /
+        // 3. Legacy /ui/auth/callback redirects to /auth/callback preserving query string
+        let legacy_cb = client
+            .get(format!("{base}/ui/auth/callback?code=x&state=y"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(legacy_cb.status(), 307);
+        assert_eq!(
+            legacy_cb.headers().get(reqwest::header::LOCATION).unwrap().to_str().unwrap(),
+            "/auth/callback?code=x&state=y"
+        );
+
+        // 4. Callback with allowed email issues sw_session cookie and redirects to /
         let cb_resp = client
             .get(format!("{base}/auth/callback?code=good-code&state={cb_state}"))
             .header("Cookie", &tx_cookie)

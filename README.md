@@ -82,6 +82,8 @@ cargo run
 | `portal/` | Portal API (`portal/worker/`) and React + shadcn/ui SPA (`portal/web/`) |
 | `scripts/migrate-warden-to-d1.ts` | One-time idempotent migration from Bitwarden `node-*` / `sub-token-*` + legacy D1 `subscriptions/*.yaml` into encrypted D1 tables |
 
+- **OIDC login**: register `https://<your-domain>/auth/callback` as the Redirect URI in your identity provider (legacy `/ui/auth/callback` redirects to `/auth/callback` preserving query parameters, and `/ui` redirects to `/`).
+
 ## Commands
 
 ```sh
