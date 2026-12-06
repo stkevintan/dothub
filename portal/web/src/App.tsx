@@ -7,7 +7,6 @@ import {
   History,
   Link2,
   Loader2,
-  Lock,
   LogOut,
   Moon,
   PanelLeft,
@@ -38,6 +37,7 @@ import {
 } from "./remote-preview.js";
 import { schemaForPath } from "./schemas.js";
 import { CodeEditor } from "./components/CodeEditor.js";
+import { DotHubLogo } from "./components/DotHubLogo.js";
 import { DotfilesView } from "./components/DotfilesView.js";
 import { HistoryDialog } from "./components/HistoryDialog.js";
 import { InlineRenameInput } from "./components/InlineRenameInput.js";
@@ -686,11 +686,9 @@ export function App() {
       <div className="flex h-dvh items-center justify-center bg-background px-4 text-foreground">
         <div className="w-full max-w-sm space-y-4 rounded-xl border bg-card p-6 shadow-sm">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-primary/10 text-primary">
-              <Lock className="h-4 w-4" />
-            </div>
+            <DotHubLogo className="h-9 w-9 shrink-0" />
             <div>
-              <h1 className="text-base font-semibold tracking-tight">Config Portal</h1>
+              <h1 className="text-base font-semibold tracking-tight">DotHub</h1>
               <p className="text-xs text-muted-foreground">
                 {oidcEnabled && !passwordEnabled
                   ? `Sign in with ${oidcLabel}`
@@ -774,7 +772,8 @@ export function App() {
                 <PanelLeft className="h-4 w-4" />
               </Button>
             )}
-            <span className="truncate text-sm font-semibold tracking-tight">Config Portal</span>
+            <DotHubLogo className="h-5 w-5 shrink-0" />
+            <span className="truncate text-sm font-semibold tracking-tight">DotHub</span>
             <Badge variant="secondary" className="font-mono text-[10px]">
               {section}
             </Badge>
