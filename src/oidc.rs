@@ -167,11 +167,19 @@ struct IdTokenClaims {
     #[serde(default)]
     iss: Option<String>,
     #[serde(default)]
+    tid: Option<String>,
+    #[serde(default)]
     sub: Option<String>,
     #[serde(default)]
     nonce: Option<String>,
     #[serde(default)]
     aud: Option<serde_json::Value>,
+    #[serde(default)]
+    email: Option<String>,
+    #[serde(default)]
+    preferred_username: Option<String>,
+    #[serde(default)]
+    email_verified: Option<bool>,
 }
 
 fn verify_id_token_claims(
@@ -180,7 +188,7 @@ fn verify_id_token_claims(
     expected_client_id: &str,
     expected_nonce: &str,
     expected_sub: &str,
-) -> Result<()> {
+) -> Result<IdTokenClaims> {
     let mut parts = id_token.split('.');
     let _header = parts.next().ok_or_else(|| anyhow!("malformed id_token"))?;
     let payload_b64 = parts.next().ok_or_else(|| anyhow!("malformed id_token"))?;
@@ -190,8 +198,19 @@ fn verify_id_token_claims(
     let claims: IdTokenClaims =
         serde_json::from_slice(&payload_bytes).context("parsing id_token claims")?;
 
+    let resolved_issuer = if expected_issuer.contains("{tenantid}") {
+        let tid = claims
+            .tid
+            .as_deref()
+            .filter(|t| !t.is_empty() && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
+            .ok_or_else(|| anyhow!("id_token missing valid tid for templated issuer"))?;
+        expected_issuer.replace("{tenantid}", tid)
+    } else {
+        expected_issuer.to_string()
+    };
+
     if let Some(ref iss) = claims.iss {
-        if iss.trim_end_matches('/') != expected_issuer.trim_end_matches('/') {
+        if iss.trim_end_matches('/') != resolved_issuer.trim_end_matches('/') {
             bail!("id_token issuer mismatch");
         }
     }
@@ -217,7 +236,7 @@ fn verify_id_token_claims(
             bail!("id_token audience mismatch");
         }
     }
-    Ok(())
+    Ok(claims)
 }
 
 pub async fn exchange_code_and_fetch_user(
@@ -271,16 +290,24 @@ pub async fn exchange_code_and_fetch_user(
         .bytes()
         .await
         .context("reading OIDC userinfo")?;
-    let user: UserInfo = serde_json::from_slice(&ui_bytes).context("parsing OIDC userinfo")?;
+    let mut user: UserInfo = serde_json::from_slice(&ui_bytes).context("parsing OIDC userinfo")?;
 
     if let Some(ref id_token) = tokens.id_token {
-        verify_id_token_claims(
+        let claims = verify_id_token_claims(
             id_token,
             &discovery.issuer,
             &oidc.client_id,
             &tx.nonce,
             &user.sub,
         )?;
+        if user.email.is_none() {
+            user.email = claims
+                .email
+                .or_else(|| claims.preferred_username.filter(|u| u.contains('@')));
+        }
+        if user.email_verified.is_none() {
+            user.email_verified = claims.email_verified;
+        }
     }
 
     Ok(user)
@@ -294,9 +321,9 @@ pub fn authorize_user(oidc: &OidcConfig, user: &UserInfo) -> Result<String> {
     }
     if let Some(ref email) = user.email {
         let normalized = email.trim().to_ascii_lowercase();
-        if user.email_verified == Some(true)
-            && oidc.allowed_emails.iter().any(|allowed| allowed == &normalized)
-        {
+        let email_ok = user.email_verified == Some(true)
+            || (oidc.trust_unverified_email && user.email_verified != Some(false));
+        if email_ok && oidc.allowed_emails.iter().any(|allowed| allowed == &normalized) {
             return Ok(normalized);
         }
     }
@@ -326,6 +353,7 @@ mod tests {
             redirect_uri: None,
             allowed_emails: vec!["alice@outlook.com".into()],
             allowed_subs: vec!["sub-42".into()],
+            trust_unverified_email: false,
             direct_sign_in: None,
             label: "Logto".into(),
         };
@@ -352,7 +380,7 @@ mod tests {
         );
         assert!(unverified.is_err());
 
-        // Missing email_verified claim is also rejected (fail closed)
+        // Missing email_verified claim is rejected by default (fail closed)
         let missing_verified = authorize_user(
             &cfg,
             &UserInfo {
@@ -362,6 +390,32 @@ mod tests {
             },
         );
         assert!(missing_verified.is_err());
+
+        // Opt-in trust_unverified_email accepts missing email_verified (e.g. Microsoft Entra/MSA)
+        // while still rejecting explicit email_verified: false
+        let mut ms_cfg = cfg.clone();
+        ms_cfg.trust_unverified_email = true;
+        assert_eq!(
+            authorize_user(
+                &ms_cfg,
+                &UserInfo {
+                    sub: "other".into(),
+                    email: Some("Alice@Outlook.com".into()),
+                    email_verified: None,
+                },
+            )
+            .unwrap(),
+            "alice@outlook.com"
+        );
+        assert!(authorize_user(
+            &ms_cfg,
+            &UserInfo {
+                sub: "other".into(),
+                email: Some("alice@outlook.com".into()),
+                email_verified: Some(false),
+            },
+        )
+        .is_err());
 
         // Allowed sub passes even without email
         let by_sub = authorize_user(

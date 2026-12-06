@@ -185,7 +185,7 @@ pub fn authenticate_request(
                 .sub
                 .as_deref()
                 .is_some_and(|s| oidc_cfg.allowed_subs.iter().any(|allowed| allowed == s));
-            let email_allowed = payload.email_verified
+            let email_allowed = (payload.email_verified || oidc_cfg.trust_unverified_email)
                 && oidc_cfg
                     .allowed_emails
                     .iter()
@@ -211,6 +211,7 @@ mod tests {
             redirect_uri: None,
             allowed_emails: emails.iter().map(|s| s.to_string()).collect(),
             allowed_subs: subs.iter().map(|s| s.to_string()).collect(),
+            trust_unverified_email: false,
             direct_sign_in: None,
             label: "Logto".into(),
         }

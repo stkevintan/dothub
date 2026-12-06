@@ -1097,6 +1097,7 @@ mod tests {
             redirect_uri: None,
             allowed_emails: vec!["kevin@outlook.com".into()],
             allowed_subs: vec![],
+            trust_unverified_email: false,
             direct_sign_in: Some("social:azuread".into()),
             label: "Logto (Microsoft)".into(),
         });
