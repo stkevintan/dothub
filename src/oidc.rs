@@ -160,6 +160,8 @@ pub struct UserInfo {
     pub email: Option<String>,
     #[serde(default)]
     pub email_verified: Option<bool>,
+    #[serde(skip)]
+    pub untrusted_multi_tenant: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -167,11 +169,19 @@ struct IdTokenClaims {
     #[serde(default)]
     iss: Option<String>,
     #[serde(default)]
+    tid: Option<String>,
+    #[serde(default)]
     sub: Option<String>,
     #[serde(default)]
     nonce: Option<String>,
     #[serde(default)]
     aud: Option<serde_json::Value>,
+    #[serde(default)]
+    email: Option<String>,
+    #[serde(default)]
+    preferred_username: Option<String>,
+    #[serde(default)]
+    email_verified: Option<bool>,
 }
 
 fn verify_id_token_claims(
@@ -180,7 +190,8 @@ fn verify_id_token_claims(
     expected_client_id: &str,
     expected_nonce: &str,
     expected_sub: &str,
-) -> Result<()> {
+    allowed_tenants: &[String],
+) -> Result<(IdTokenClaims, bool)> {
     let mut parts = id_token.split('.');
     let _header = parts.next().ok_or_else(|| anyhow!("malformed id_token"))?;
     let payload_b64 = parts.next().ok_or_else(|| anyhow!("malformed id_token"))?;
@@ -190,8 +201,23 @@ fn verify_id_token_claims(
     let claims: IdTokenClaims =
         serde_json::from_slice(&payload_bytes).context("parsing id_token claims")?;
 
+    let (resolved_issuer, untrusted_multi_tenant) = if expected_issuer.contains("{tenantid}") {
+        let tid = claims
+            .tid
+            .as_deref()
+            .filter(|t| !t.is_empty() && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
+            .ok_or_else(|| anyhow!("id_token missing valid tid for templated issuer"))?;
+        let tid_lower = tid.to_ascii_lowercase();
+        if !allowed_tenants.is_empty() && !allowed_tenants.iter().any(|t| t == &tid_lower) {
+            bail!("id_token tenant is not in OIDC_ALLOWED_TENANTS");
+        }
+        (expected_issuer.replace("{tenantid}", tid), allowed_tenants.is_empty())
+    } else {
+        (expected_issuer.to_string(), false)
+    };
+
     if let Some(ref iss) = claims.iss {
-        if iss.trim_end_matches('/') != expected_issuer.trim_end_matches('/') {
+        if iss.trim_end_matches('/') != resolved_issuer.trim_end_matches('/') {
             bail!("id_token issuer mismatch");
         }
     }
@@ -217,7 +243,7 @@ fn verify_id_token_claims(
             bail!("id_token audience mismatch");
         }
     }
-    Ok(())
+    Ok((claims, untrusted_multi_tenant))
 }
 
 pub async fn exchange_code_and_fetch_user(
@@ -271,16 +297,28 @@ pub async fn exchange_code_and_fetch_user(
         .bytes()
         .await
         .context("reading OIDC userinfo")?;
-    let user: UserInfo = serde_json::from_slice(&ui_bytes).context("parsing OIDC userinfo")?;
+    let mut user: UserInfo = serde_json::from_slice(&ui_bytes).context("parsing OIDC userinfo")?;
 
     if let Some(ref id_token) = tokens.id_token {
-        verify_id_token_claims(
+        let (claims, untrusted_multi_tenant) = verify_id_token_claims(
             id_token,
             &discovery.issuer,
             &oidc.client_id,
             &tx.nonce,
             &user.sub,
+            &oidc.allowed_tenants,
         )?;
+        user.untrusted_multi_tenant = untrusted_multi_tenant;
+        if user.email.is_none() {
+            user.email = claims
+                .email
+                .or_else(|| claims.preferred_username.filter(|u| u.contains('@')));
+        }
+        if user.email_verified.is_none() {
+            user.email_verified = claims.email_verified;
+        }
+    } else if discovery.issuer.contains("{tenantid}") {
+        bail!("id_token required to resolve tenant for templated issuer");
     }
 
     Ok(user)
@@ -294,9 +332,10 @@ pub fn authorize_user(oidc: &OidcConfig, user: &UserInfo) -> Result<String> {
     }
     if let Some(ref email) = user.email {
         let normalized = email.trim().to_ascii_lowercase();
-        if user.email_verified == Some(true)
-            && oidc.allowed_emails.iter().any(|allowed| allowed == &normalized)
-        {
+        let can_trust_unverified = oidc.trust_unverified_email && !user.untrusted_multi_tenant;
+        let email_ok = user.email_verified == Some(true)
+            || (can_trust_unverified && user.email_verified != Some(false));
+        if email_ok && oidc.allowed_emails.iter().any(|allowed| allowed == &normalized) {
             return Ok(normalized);
         }
     }
@@ -326,6 +365,8 @@ mod tests {
             redirect_uri: None,
             allowed_emails: vec!["alice@outlook.com".into()],
             allowed_subs: vec!["sub-42".into()],
+            allowed_tenants: vec![],
+            trust_unverified_email: false,
             direct_sign_in: None,
             label: "Logto".into(),
         };
@@ -337,6 +378,7 @@ mod tests {
                 sub: "other".into(),
                 email: Some("Alice@Outlook.com".into()),
                 email_verified: Some(true),
+                untrusted_multi_tenant: false,
             },
         );
         assert_eq!(ok.unwrap(), "alice@outlook.com");
@@ -348,20 +390,60 @@ mod tests {
                 sub: "other".into(),
                 email: Some("alice@outlook.com".into()),
                 email_verified: Some(false),
+                untrusted_multi_tenant: false,
             },
         );
         assert!(unverified.is_err());
 
-        // Missing email_verified claim is also rejected (fail closed)
+        // Missing email_verified claim is rejected by default (fail closed)
         let missing_verified = authorize_user(
             &cfg,
             &UserInfo {
                 sub: "other".into(),
                 email: Some("alice@outlook.com".into()),
                 email_verified: None,
+                untrusted_multi_tenant: false,
             },
         );
         assert!(missing_verified.is_err());
+
+        // Opt-in trust_unverified_email accepts missing email_verified on single-tenant / allowlisted tenant
+        // while still rejecting explicit email_verified: false and untrusted multi-tenant issuers (nOAuth)
+        let mut ms_cfg = cfg.clone();
+        ms_cfg.trust_unverified_email = true;
+        assert_eq!(
+            authorize_user(
+                &ms_cfg,
+                &UserInfo {
+                    sub: "other".into(),
+                    email: Some("Alice@Outlook.com".into()),
+                    email_verified: None,
+                    untrusted_multi_tenant: false,
+                },
+            )
+            .unwrap(),
+            "alice@outlook.com"
+        );
+        assert!(authorize_user(
+            &ms_cfg,
+            &UserInfo {
+                sub: "other".into(),
+                email: Some("alice@outlook.com".into()),
+                email_verified: None,
+                untrusted_multi_tenant: true,
+            },
+        )
+        .is_err());
+        assert!(authorize_user(
+            &ms_cfg,
+            &UserInfo {
+                sub: "other".into(),
+                email: Some("alice@outlook.com".into()),
+                email_verified: Some(false),
+                untrusted_multi_tenant: false,
+            },
+        )
+        .is_err());
 
         // Allowed sub passes even without email
         let by_sub = authorize_user(
@@ -370,6 +452,7 @@ mod tests {
                 sub: "sub-42".into(),
                 email: None,
                 email_verified: None,
+                untrusted_multi_tenant: true,
             },
         );
         assert_eq!(by_sub.unwrap(), "sub-42");
@@ -381,8 +464,72 @@ mod tests {
                 sub: "stranger".into(),
                 email: Some("stranger@outlook.com".into()),
                 email_verified: Some(true),
+                untrusted_multi_tenant: false,
             },
         );
         assert!(denied.is_err());
+    }
+
+    #[test]
+    fn templated_issuer_enforces_allowed_tenants_and_flags_untrusted() {
+        let now = chrono::Utc::now().timestamp();
+        let make_jwt = |iss: &str, tid: Option<&str>| {
+            let hdr = URL_SAFE_NO_PAD.encode(r#"{"alg":"RS256"}"#);
+            let mut payload = serde_json::json!({
+                "iss": iss,
+                "aud": "cid",
+                "nonce": "n1",
+                "exp": now + 300,
+                "sub": "u1",
+                "email": "alice@outlook.com",
+            });
+            if let Some(t) = tid {
+                payload["tid"] = serde_json::json!(t);
+            }
+            let body = URL_SAFE_NO_PAD.encode(payload.to_string());
+            format!("{hdr}.{body}.sig")
+        };
+
+        let templated = "https://login.microsoftonline.com/{tenantid}/v2.0";
+        let consumer_tid = "9188040d-6c67-4c5b-b112-36a304b66dad";
+        let consumer_iss = format!("https://login.microsoftonline.com/{consumer_tid}/v2.0");
+        let jwt = make_jwt(&consumer_iss, Some(consumer_tid));
+
+        // Without allowed_tenants, templated issuer succeeds for claim verification but flags untrusted_multi_tenant=true
+        let (_, untrusted) =
+            verify_id_token_claims(&jwt, templated, "cid", "n1", "u1", &[]).unwrap();
+        assert!(untrusted);
+
+        // With matching allowed_tenants, untrusted_multi_tenant=false
+        let (_, untrusted) = verify_id_token_claims(
+            &jwt,
+            templated,
+            "cid",
+            "n1",
+            "u1",
+            &[consumer_tid.to_string()],
+        )
+        .unwrap();
+        assert!(!untrusted);
+
+        // Unknown tid is rejected when allowed_tenants is non-empty
+        let attacker_jwt = make_jwt(
+            "https://login.microsoftonline.com/attacker-tenant-id/v2.0",
+            Some("attacker-tenant-id"),
+        );
+        assert!(verify_id_token_claims(
+            &attacker_jwt,
+            templated,
+            "cid",
+            "n1",
+            "u1",
+            &[consumer_tid.to_string()],
+        )
+        .is_err());
+
+        // Fixed /consumers issuer (non-templated) is never untrusted_multi_tenant
+        let (_, untrusted) =
+            verify_id_token_claims(&jwt, &consumer_iss, "cid", "n1", "u1", &[]).unwrap();
+        assert!(!untrusted);
     }
 }

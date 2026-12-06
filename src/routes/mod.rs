@@ -248,7 +248,7 @@ async fn api_login(
         &state.config.admin_email,
         auth::SessionKind::Password,
         None,
-        false,
+        None,
         &state.config.session_secret,
         &state.config.admin_password,
         &state.config.encryption_key,
@@ -423,11 +423,16 @@ async fn oidc_callback(
             return redirect_ui_with_error(&e.to_string(), true, secure);
         }
     };
+    let session_email_verified = if user.untrusted_multi_tenant && user.email_verified != Some(true) {
+        Some(false)
+    } else {
+        user.email_verified
+    };
     let session_cookie = auth::issue_session_cookie(
         &identity,
         auth::SessionKind::Oidc,
         Some(&user.sub),
-        user.email_verified == Some(true),
+        session_email_verified,
         &state.config.session_secret,
         &state.config.admin_password,
         &state.config.encryption_key,
@@ -1097,6 +1102,8 @@ mod tests {
             redirect_uri: None,
             allowed_emails: vec!["kevin@outlook.com".into()],
             allowed_subs: vec![],
+            allowed_tenants: vec![],
+            trust_unverified_email: false,
             direct_sign_in: Some("social:azuread".into()),
             label: "Logto (Microsoft)".into(),
         });

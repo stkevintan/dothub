@@ -10,7 +10,7 @@ services:
     environment:
       PORT: "8080"
       DATA_DIR: /data
-      SUB_BASE_URL: ${SUB_BASE_URL:-https://sub.divcat.net}
+      SUB_BASE_URL: ${SUB_BASE_URL:-https://dothub.flyfly.top}
       ENCRYPTION_KEY: ${ENCRYPTION_KEY:?set ENCRYPTION_KEY}
       SESSION_SECRET: ${SESSION_SECRET:-}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
@@ -21,7 +21,9 @@ services:
       OIDC_REDIRECT_URI: ${OIDC_REDIRECT_URI:-}
       OIDC_ALLOWED_EMAILS: ${OIDC_ALLOWED_EMAILS:-}
       OIDC_ALLOWED_SUBS: ${OIDC_ALLOWED_SUBS:-}
+      OIDC_ALLOWED_TENANTS: ${OIDC_ALLOWED_TENANTS:-}
+      OIDC_TRUST_UNVERIFIED_EMAIL: ${OIDC_TRUST_UNVERIFIED_EMAIL:-}
       OIDC_DIRECT_SIGN_IN: ${OIDC_DIRECT_SIGN_IN:-}
-      OIDC_LABEL: ${OIDC_LABEL:-Logto}
+      OIDC_LABEL: ${OIDC_LABEL:-SSO}
       COOKIE_SECURE: ${COOKIE_SECURE:-true}
       RUST_LOG: ${RUST_LOG:-sub_worker=info,tower_http=info}
