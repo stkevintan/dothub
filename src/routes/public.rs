@@ -299,6 +299,21 @@ fn verify_dotfiles_system(
     Ok(system)
 }
 
+fn etag_matches(headers: &HeaderMap, etag: &str) -> bool {
+    fn norm(s: &str) -> &str {
+        let t = s.trim();
+        t.strip_prefix("W/").unwrap_or(t)
+    }
+    let Some(val) = headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()) else {
+        return false;
+    };
+    let target = norm(etag);
+    val.split(',').any(|part| {
+        let p = part.trim();
+        p == "*" || norm(p) == target
+    })
+}
+
 fn serve_dotfiles_manifest(
     state: &AppState,
     system: &str,
@@ -318,7 +333,7 @@ fn serve_dotfiles_manifest(
     };
     let files = resolve_dotfiles(&entries, system);
     let etag = manifest_etag(&files);
-    if headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()) == Some(etag.as_str()) {
+    if etag_matches(headers, &etag) {
         return (StatusCode::NOT_MODIFIED, [(header::ETAG, etag)]).into_response();
     }
 
@@ -370,7 +385,7 @@ fn serve_dotfiles_raw(state: &AppState, system: &str, path: &str) -> Response {
     }
 }
 
-fn serve_dotfiles_bundle(state: &AppState, system: &str) -> Response {
+fn serve_dotfiles_bundle(state: &AppState, system: &str, headers: &HeaderMap) -> Response {
     let entries = match state.db.list_files("dotfiles", None) {
         Ok(v) => v,
         Err(_) => {
@@ -383,6 +398,10 @@ fn serve_dotfiles_bundle(state: &AppState, system: &str) -> Response {
         }
     };
     let resolved = resolve_dotfiles(&entries, system);
+    let etag = manifest_etag(&resolved);
+    if etag_matches(headers, &etag) {
+        return (StatusCode::NOT_MODIFIED, [(header::ETAG, etag)]).into_response();
+    }
     let mut files = std::collections::BTreeMap::new();
     for item in resolved {
         if let Ok(Some(f)) = state.db.get_file("dotfiles", &item.source) {
@@ -393,6 +412,7 @@ fn serve_dotfiles_bundle(state: &AppState, system: &str) -> Response {
         Ok(bytes) => {
             let mut h = HeaderMap::new();
             h.insert(header::CONTENT_TYPE, "application/x-tar".parse().unwrap());
+            h.insert(header::ETAG, etag.parse().unwrap());
             h.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
             (StatusCode::OK, h, bytes).into_response()
         }
@@ -460,12 +480,13 @@ pub async fn dotfiles_install_ps1(
 pub async fn dotfiles_bundle(
     State(state): State<AppState>,
     Path(token): Path<String>,
+    headers: HeaderMap,
 ) -> Response {
     let system = match verify_dotfiles_system(&state, &token, None) {
         Ok(s) => s,
         Err(r) => return r,
     };
-    serve_dotfiles_bundle(&state, &system)
+    serve_dotfiles_bundle(&state, &system, &headers)
 }
 
 pub async fn legacy_dotfiles_manifest(
@@ -523,10 +544,11 @@ pub async fn legacy_dotfiles_install_ps1(
 pub async fn legacy_dotfiles_bundle(
     State(state): State<AppState>,
     Path((token, system)): Path<(String, String)>,
+    headers: HeaderMap,
 ) -> Response {
     let sys = match verify_dotfiles_system(&state, &token, Some(&system)) {
         Ok(s) => s,
         Err(r) => return r,
     };
-    serve_dotfiles_bundle(&state, &sys)
+    serve_dotfiles_bundle(&state, &sys, &headers)
 }

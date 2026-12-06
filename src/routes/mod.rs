@@ -708,11 +708,26 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(bundle.status(), 200);
+        let bundle_etag = bundle
+            .headers()
+            .get(reqwest::header::ETAG)
+            .expect("bundle.tar should return ETag")
+            .to_str()
+            .unwrap()
+            .to_string();
         let bundle_bytes = bundle.bytes().await.unwrap();
         let bundle_str = String::from_utf8_lossy(&bundle_bytes);
         assert!(bundle_str.contains(".bashrc"));
         assert!(bundle_str.contains(".zshrc"));
         assert!(!bundle_str.contains(".zprofile"));
+
+        let bundle_304 = client
+            .get(format!("{base}/d/{dtok}/linux/bundle.tar"))
+            .header(reqwest::header::IF_NONE_MATCH, &bundle_etag)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bundle_304.status(), 304);
 
         // Wrong system on legacy route -> 404
         let wrong_sys = client
