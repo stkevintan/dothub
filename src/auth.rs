@@ -1,6 +1,7 @@
 //! Built-in admin password authentication with HMAC-SHA256 signed HttpOnly session cookies.
 //! Cookie value format: `<base64url(payload_json)>.<base64url(hmac_sha256)>`
 
+use crate::config::OidcConfig;
 use axum::http::{header, HeaderMap};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use hmac::{Hmac, Mac};
@@ -13,9 +14,26 @@ type HmacSha256 = Hmac<Sha256>;
 pub const SESSION_COOKIE_NAME: &str = "sw_session";
 pub const SESSION_TTL_SECS: i64 = 30 * 24 * 3600; // 30 days
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SessionKind {
+    Password,
+    Oidc,
+}
+
+fn default_session_kind() -> SessionKind {
+    SessionKind::Password
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct SessionPayload {
     email: String,
+    #[serde(default = "default_session_kind")]
+    kind: SessionKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sub: Option<String>,
+    #[serde(default)]
+    email_verified: bool,
     exp: i64,
 }
 
@@ -73,8 +91,12 @@ pub fn verify_password(candidate: &str, expected: &str) -> bool {
     bool::from(a.ct_eq(&b))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn issue_session_cookie(
     email: &str,
+    kind: SessionKind,
+    sub: Option<&str>,
+    email_verified: bool,
     session_secret: &str,
     admin_password: &str,
     encryption_key: &str,
@@ -83,6 +105,9 @@ pub fn issue_session_cookie(
     let now = chrono::Utc::now().timestamp();
     let payload = SessionPayload {
         email: email.to_string(),
+        kind,
+        sub: sub.map(str::to_string),
+        email_verified,
         exp: now + SESSION_TTL_SECS,
     };
     let token = sign_token(
@@ -116,7 +141,7 @@ pub fn authenticate_request(
     headers: &HeaderMap,
     session_secret: &str,
     admin_password: &str,
-    oidc_enabled: bool,
+    oidc: Option<&OidcConfig>,
     auth_disabled: bool,
     encryption_key: &str,
     default_email: &str,
@@ -124,7 +149,7 @@ pub fn authenticate_request(
     if auth_disabled {
         return Some(default_email.to_string());
     }
-    if admin_password.is_empty() && !oidc_enabled {
+    if admin_password.is_empty() && oidc.is_none() {
         return None;
     }
     if !admin_password.is_empty() {
@@ -148,6 +173,28 @@ pub fn authenticate_request(
     if payload.exp < chrono::Utc::now().timestamp() {
         return None;
     }
+    match payload.kind {
+        SessionKind::Password => {
+            if admin_password.is_empty() {
+                return None;
+            }
+        }
+        SessionKind::Oidc => {
+            let oidc_cfg = oidc?;
+            let sub_allowed = payload
+                .sub
+                .as_deref()
+                .is_some_and(|s| oidc_cfg.allowed_subs.iter().any(|allowed| allowed == s));
+            let email_allowed = payload.email_verified
+                && oidc_cfg
+                    .allowed_emails
+                    .iter()
+                    .any(|allowed| allowed == &payload.email.trim().to_ascii_lowercase());
+            if !sub_allowed && !email_allowed {
+                return None;
+            }
+        }
+    }
     Some(payload.email)
 }
 
@@ -156,28 +203,112 @@ mod tests {
     use super::*;
     use axum::http::HeaderValue;
 
+    fn sample_oidc(emails: &[&str], subs: &[&str]) -> OidcConfig {
+        OidcConfig {
+            issuer: "https://login.example.com/oidc".into(),
+            client_id: "cid".into(),
+            client_secret: String::new(),
+            redirect_uri: None,
+            allowed_emails: emails.iter().map(|s| s.to_string()).collect(),
+            allowed_subs: subs.iter().map(|s| s.to_string()).collect(),
+            direct_sign_in: None,
+            label: "Logto".into(),
+        }
+    }
+
     #[test]
     fn issue_and_verify_cookie() {
-        let cookie = issue_session_cookie("alice@example.com", "", "secret-pass", "enc-key-1234567890", false);
+        let cookie = issue_session_cookie(
+            "alice@example.com",
+            SessionKind::Password,
+            None,
+            false,
+            "",
+            "secret-pass",
+            "enc-key-1234567890",
+            false,
+        );
         let pair = cookie.split(';').next().unwrap();
         let mut headers = HeaderMap::new();
         headers.insert(header::COOKIE, HeaderValue::from_str(pair).unwrap());
-        let who = authenticate_request(&headers, "", "secret-pass", false, false, "enc-key-1234567890", "admin@local");
+        let who = authenticate_request(&headers, "", "secret-pass", None, false, "enc-key-1234567890", "admin@local");
         assert_eq!(who.as_deref(), Some("alice@example.com"));
-        assert!(authenticate_request(&headers, "", "other-pass", false, false, "enc-key-1234567890", "admin@local").is_none());
+        assert!(authenticate_request(&headers, "", "other-pass", None, false, "enc-key-1234567890", "admin@local").is_none());
         // Fail closed when both admin_password and oidc are disabled
-        assert!(authenticate_request(&HeaderMap::new(), "", "", false, false, "enc-key-1234567890", "admin@local").is_none());
-        // OIDC-only mode accepts signed session cookie without admin_password
-        let oidc_cookie = issue_session_cookie("bob@outlook.com", "sess-sec", "", "enc-key-1234567890", false);
+        assert!(authenticate_request(&HeaderMap::new(), "", "", None, false, "enc-key-1234567890", "admin@local").is_none());
+
+        // OIDC-only mode accepts signed OIDC session cookie while user is in allowlist
+        let oidc = sample_oidc(&["bob@outlook.com"], &["sub-99"]);
+        let oidc_cookie = issue_session_cookie(
+            "bob@outlook.com",
+            SessionKind::Oidc,
+            Some("sub-1"),
+            true,
+            "sess-sec",
+            "",
+            "enc-key-1234567890",
+            false,
+        );
         let oidc_pair = oidc_cookie.split(';').next().unwrap();
         let mut oidc_headers = HeaderMap::new();
         oidc_headers.insert(header::COOKIE, HeaderValue::from_str(oidc_pair).unwrap());
         assert_eq!(
-            authenticate_request(&oidc_headers, "sess-sec", "", true, false, "enc-key-1234567890", "admin@local").as_deref(),
+            authenticate_request(&oidc_headers, "sess-sec", "", Some(&oidc), false, "enc-key-1234567890", "admin@local").as_deref(),
             Some("bob@outlook.com")
         );
+
+        // Removing user from allowlist immediately invalidates existing OIDC cookie
+        let shrunk_oidc = sample_oidc(&["someone-else@outlook.com"], &[]);
+        assert!(
+            authenticate_request(&oidc_headers, "sess-sec", "", Some(&shrunk_oidc), false, "enc-key-1234567890", "admin@local").is_none()
+        );
+
+        // Disabling OIDC immediately invalidates existing OIDC cookie even if password auth is enabled
+        let oidc_with_pass_cookie = issue_session_cookie(
+            "bob@outlook.com",
+            SessionKind::Oidc,
+            Some("sub-1"),
+            true,
+            "sess-sec",
+            "secret-pass",
+            "enc-key-1234567890",
+            false,
+        );
+        let mut oidc_with_pass_headers = HeaderMap::new();
+        oidc_with_pass_headers.insert(
+            header::COOKIE,
+            HeaderValue::from_str(oidc_with_pass_cookie.split(';').next().unwrap()).unwrap(),
+        );
+        assert!(
+            authenticate_request(&oidc_with_pass_headers, "sess-sec", "secret-pass", None, false, "enc-key-1234567890", "admin@local").is_none()
+        );
+
+        // Sub-based allowlist works without verified email, and revokes when sub is removed
+        let sub_cookie = issue_session_cookie(
+            "sub-99",
+            SessionKind::Oidc,
+            Some("sub-99"),
+            false,
+            "sess-sec",
+            "",
+            "enc-key-1234567890",
+            false,
+        );
+        let mut sub_headers = HeaderMap::new();
+        sub_headers.insert(
+            header::COOKIE,
+            HeaderValue::from_str(sub_cookie.split(';').next().unwrap()).unwrap(),
+        );
         assert_eq!(
-            authenticate_request(&HeaderMap::new(), "", "", false, true, "enc-key-1234567890", "admin@local").as_deref(),
+            authenticate_request(&sub_headers, "sess-sec", "", Some(&oidc), false, "enc-key-1234567890", "admin@local").as_deref(),
+            Some("sub-99")
+        );
+        assert!(
+            authenticate_request(&sub_headers, "sess-sec", "", Some(&shrunk_oidc), false, "enc-key-1234567890", "admin@local").is_none()
+        );
+
+        assert_eq!(
+            authenticate_request(&HeaderMap::new(), "", "", None, true, "enc-key-1234567890", "admin@local").as_deref(),
             Some("admin@local")
         );
     }

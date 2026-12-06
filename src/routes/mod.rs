@@ -222,7 +222,7 @@ pub fn check_portal_auth(
         headers,
         &state.config.session_secret,
         &state.config.admin_password,
-        state.config.oidc.is_some(),
+        state.config.oidc.as_ref(),
         state.config.auth_disabled,
         &state.config.encryption_key,
         &state.config.admin_email,
@@ -246,6 +246,9 @@ async fn api_login(
     }
     let cookie = auth::issue_session_cookie(
         &state.config.admin_email,
+        auth::SessionKind::Password,
+        None,
+        false,
         &state.config.session_secret,
         &state.config.admin_password,
         &state.config.encryption_key,
@@ -281,7 +284,7 @@ async fn api_me(State(state): State<AppState>, headers: HeaderMap) -> Response {
         &headers,
         &state.config.session_secret,
         &state.config.admin_password,
-        oidc_enabled,
+        state.config.oidc.as_ref(),
         state.config.auth_disabled,
         &state.config.encryption_key,
         &state.config.admin_email,
@@ -422,6 +425,9 @@ async fn oidc_callback(
     };
     let session_cookie = auth::issue_session_cookie(
         &identity,
+        auth::SessionKind::Oidc,
+        Some(&user.sub),
+        user.email_verified == Some(true),
         &state.config.session_secret,
         &state.config.admin_password,
         &state.config.encryption_key,

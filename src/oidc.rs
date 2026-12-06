@@ -294,7 +294,7 @@ pub fn authorize_user(oidc: &OidcConfig, user: &UserInfo) -> Result<String> {
     }
     if let Some(ref email) = user.email {
         let normalized = email.trim().to_ascii_lowercase();
-        if user.email_verified != Some(false)
+        if user.email_verified == Some(true)
             && oidc.allowed_emails.iter().any(|allowed| allowed == &normalized)
         {
             return Ok(normalized);
@@ -351,6 +351,17 @@ mod tests {
             },
         );
         assert!(unverified.is_err());
+
+        // Missing email_verified claim is also rejected (fail closed)
+        let missing_verified = authorize_user(
+            &cfg,
+            &UserInfo {
+                sub: "other".into(),
+                email: Some("alice@outlook.com".into()),
+                email_verified: None,
+            },
+        );
+        assert!(missing_verified.is_err());
 
         // Allowed sub passes even without email
         let by_sub = authorize_user(
