@@ -317,8 +317,8 @@ pub async fn exchange_code_and_fetch_user(
         if user.email_verified.is_none() {
             user.email_verified = claims.email_verified;
         }
-    } else if discovery.issuer.contains("{tenantid}") && oidc.allowed_tenants.is_empty() {
-        user.untrusted_multi_tenant = true;
+    } else if discovery.issuer.contains("{tenantid}") {
+        bail!("id_token required to resolve tenant for templated issuer");
     }
 
     Ok(user)
