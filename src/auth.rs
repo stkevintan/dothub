@@ -19,9 +19,11 @@ struct SessionPayload {
     exp: i64,
 }
 
-fn signing_key(admin_password: &str, encryption_key: &str) -> [u8; 32] {
+fn signing_key(domain: &[u8], session_secret: &str, admin_password: &str, encryption_key: &str) -> [u8; 32] {
     let mut h = Sha256::new();
-    h.update(b"sub-worker-session-v1:");
+    h.update(domain);
+    h.update(session_secret.as_bytes());
+    h.update(b":");
     h.update(admin_password.as_bytes());
     h.update(b":");
     h.update(encryption_key.as_bytes());
@@ -29,6 +31,37 @@ fn signing_key(admin_password: &str, encryption_key: &str) -> [u8; 32] {
     let mut key = [0u8; 32];
     key.copy_from_slice(&out);
     key
+}
+
+pub fn sign_token(
+    domain: &[u8],
+    payload_bytes: &[u8],
+    session_secret: &str,
+    admin_password: &str,
+    encryption_key: &str,
+) -> String {
+    let encoded = URL_SAFE_NO_PAD.encode(payload_bytes);
+    let key = signing_key(domain, session_secret, admin_password, encryption_key);
+    let mut mac = HmacSha256::new_from_slice(&key).expect("HMAC key");
+    mac.update(encoded.as_bytes());
+    let sig = URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes());
+    format!("{encoded}.{sig}")
+}
+
+pub fn verify_token(
+    domain: &[u8],
+    raw: &str,
+    session_secret: &str,
+    admin_password: &str,
+    encryption_key: &str,
+) -> Option<Vec<u8>> {
+    let (encoded, sig_b64) = raw.split_once('.')?;
+    let sig = URL_SAFE_NO_PAD.decode(sig_b64).ok()?;
+    let key = signing_key(domain, session_secret, admin_password, encryption_key);
+    let mut mac = HmacSha256::new_from_slice(&key).ok()?;
+    mac.update(encoded.as_bytes());
+    mac.verify_slice(&sig).ok()?;
+    URL_SAFE_NO_PAD.decode(encoded).ok()
 }
 
 pub fn verify_password(candidate: &str, expected: &str) -> bool {
@@ -42,6 +75,7 @@ pub fn verify_password(candidate: &str, expected: &str) -> bool {
 
 pub fn issue_session_cookie(
     email: &str,
+    session_secret: &str,
     admin_password: &str,
     encryption_key: &str,
     secure: bool,
@@ -51,14 +85,16 @@ pub fn issue_session_cookie(
         email: email.to_string(),
         exp: now + SESSION_TTL_SECS,
     };
-    let encoded = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&payload).unwrap_or_default());
-    let key = signing_key(admin_password, encryption_key);
-    let mut mac = HmacSha256::new_from_slice(&key).expect("HMAC key");
-    mac.update(encoded.as_bytes());
-    let sig = URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes());
+    let token = sign_token(
+        b"sub-worker-session-v1:",
+        &serde_json::to_vec(&payload).unwrap_or_default(),
+        session_secret,
+        admin_password,
+        encryption_key,
+    );
     let secure_attr = if secure { "; Secure" } else { "" };
     format!(
-        "{SESSION_COOKIE_NAME}={encoded}.{sig}; Path=/ui; HttpOnly; SameSite=Lax; Max-Age={SESSION_TTL_SECS}{secure_attr}"
+        "{SESSION_COOKIE_NAME}={token}; Path=/ui; HttpOnly; SameSite=Lax; Max-Age={SESSION_TTL_SECS}{secure_attr}"
     )
 }
 
@@ -67,9 +103,20 @@ pub fn clear_session_cookie(secure: bool) -> String {
     format!("{SESSION_COOKIE_NAME}=; Path=/ui; HttpOnly; SameSite=Lax; Max-Age=0{secure_attr}")
 }
 
+pub fn read_cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    let cookie_hdr = headers.get(header::COOKIE)?.to_str().ok()?;
+    let prefix = format!("{name}=");
+    cookie_hdr
+        .split(';')
+        .map(str::trim)
+        .find_map(|kv| kv.strip_prefix(&prefix))
+}
+
 pub fn authenticate_request(
     headers: &HeaderMap,
+    session_secret: &str,
     admin_password: &str,
+    oidc_enabled: bool,
     auth_disabled: bool,
     encryption_key: &str,
     default_email: &str,
@@ -77,28 +124,26 @@ pub fn authenticate_request(
     if auth_disabled {
         return Some(default_email.to_string());
     }
-    if admin_password.is_empty() {
+    if admin_password.is_empty() && !oidc_enabled {
         return None;
     }
-    if let Some(auth) = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()) {
-        if let Some(tok) = auth.strip_prefix("Bearer ").map(str::trim) {
-            if verify_password(tok, admin_password) {
-                return Some(default_email.to_string());
+    if !admin_password.is_empty() {
+        if let Some(auth) = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()) {
+            if let Some(tok) = auth.strip_prefix("Bearer ").map(str::trim) {
+                if verify_password(tok, admin_password) {
+                    return Some(default_email.to_string());
+                }
             }
         }
     }
-    let cookie_hdr = headers.get(header::COOKIE)?.to_str().ok()?;
-    let raw = cookie_hdr
-        .split(';')
-        .map(str::trim)
-        .find_map(|kv| kv.strip_prefix(&format!("{SESSION_COOKIE_NAME}=")))?;
-    let (encoded, sig_b64) = raw.split_once('.')?;
-    let sig = URL_SAFE_NO_PAD.decode(sig_b64).ok()?;
-    let key = signing_key(admin_password, encryption_key);
-    let mut mac = HmacSha256::new_from_slice(&key).ok()?;
-    mac.update(encoded.as_bytes());
-    mac.verify_slice(&sig).ok()?;
-    let payload_bytes = URL_SAFE_NO_PAD.decode(encoded).ok()?;
+    let raw = read_cookie(headers, SESSION_COOKIE_NAME)?;
+    let payload_bytes = verify_token(
+        b"sub-worker-session-v1:",
+        raw,
+        session_secret,
+        admin_password,
+        encryption_key,
+    )?;
     let payload: SessionPayload = serde_json::from_slice(&payload_bytes).ok()?;
     if payload.exp < chrono::Utc::now().timestamp() {
         return None;
@@ -113,17 +158,26 @@ mod tests {
 
     #[test]
     fn issue_and_verify_cookie() {
-        let cookie = issue_session_cookie("alice@example.com", "secret-pass", "enc-key-1234567890", false);
+        let cookie = issue_session_cookie("alice@example.com", "", "secret-pass", "enc-key-1234567890", false);
         let pair = cookie.split(';').next().unwrap();
         let mut headers = HeaderMap::new();
         headers.insert(header::COOKIE, HeaderValue::from_str(pair).unwrap());
-        let who = authenticate_request(&headers, "secret-pass", false, "enc-key-1234567890", "admin@local");
+        let who = authenticate_request(&headers, "", "secret-pass", false, false, "enc-key-1234567890", "admin@local");
         assert_eq!(who.as_deref(), Some("alice@example.com"));
-        assert!(authenticate_request(&headers, "other-pass", false, "enc-key-1234567890", "admin@local").is_none());
-        // Fail closed when admin_password is empty and auth_disabled is false
-        assert!(authenticate_request(&HeaderMap::new(), "", false, "enc-key-1234567890", "admin@local").is_none());
+        assert!(authenticate_request(&headers, "", "other-pass", false, false, "enc-key-1234567890", "admin@local").is_none());
+        // Fail closed when both admin_password and oidc are disabled
+        assert!(authenticate_request(&HeaderMap::new(), "", "", false, false, "enc-key-1234567890", "admin@local").is_none());
+        // OIDC-only mode accepts signed session cookie without admin_password
+        let oidc_cookie = issue_session_cookie("bob@outlook.com", "sess-sec", "", "enc-key-1234567890", false);
+        let oidc_pair = oidc_cookie.split(';').next().unwrap();
+        let mut oidc_headers = HeaderMap::new();
+        oidc_headers.insert(header::COOKIE, HeaderValue::from_str(oidc_pair).unwrap());
         assert_eq!(
-            authenticate_request(&HeaderMap::new(), "", true, "enc-key-1234567890", "admin@local").as_deref(),
+            authenticate_request(&oidc_headers, "sess-sec", "", true, false, "enc-key-1234567890", "admin@local").as_deref(),
+            Some("bob@outlook.com")
+        );
+        assert_eq!(
+            authenticate_request(&HeaderMap::new(), "", "", false, true, "enc-key-1234567890", "admin@local").as_deref(),
             Some("admin@local")
         );
     }

@@ -50,7 +50,14 @@ async function send<T>(method: string, path: string, body?: unknown): Promise<T>
 }
 
 export const api = {
-  me: () => get<{ email: string; auth_required?: boolean }>("/me"),
+  me: () =>
+    get<{
+      email: string;
+      auth_required?: boolean;
+      password_enabled?: boolean;
+      oidc_enabled?: boolean;
+      oidc_label?: string | null;
+    }>("/me"),
   login: (password: string) => send<{ ok: true; user: string }>("POST", "/login", { password }),
   logout: () => send<{ ok: true }>("POST", "/logout"),
   spaces: () => get<Space[]>("/spaces"),

@@ -14,6 +14,18 @@ fn default_validate() -> String {
 }
 
 #[derive(Debug, Clone)]
+pub struct OidcConfig {
+    pub issuer: String,
+    pub client_id: String,
+    pub client_secret: String,
+    pub redirect_uri: Option<String>,
+    pub allowed_emails: Vec<String>,
+    pub allowed_subs: Vec<String>,
+    pub direct_sign_in: Option<String>,
+    pub label: String,
+}
+
+#[derive(Debug, Clone)]
 pub struct AppConfig {
     pub bind: String,
     pub database_path: PathBuf,
@@ -21,9 +33,12 @@ pub struct AppConfig {
     pub static_dir: PathBuf,
     pub defaults_dir: PathBuf,
     pub encryption_key: String,
+    pub session_secret: String,
     pub admin_password: String,
     pub auth_disabled: bool,
     pub admin_email: String,
+    pub oidc: Option<OidcConfig>,
+    pub oidc_error: Option<String>,
     pub sub_base_url: Option<String>,
     pub sub_space: String,
     pub spaces: Vec<SpaceConfig>,
@@ -51,11 +66,84 @@ impl AppConfig {
             .map(PathBuf::from)
             .unwrap_or_else(|_| PathBuf::from("./defaults"));
         let encryption_key = std::env::var("ENCRYPTION_KEY").unwrap_or_default();
+        let session_secret = std::env::var("SESSION_SECRET").unwrap_or_default();
         let admin_password = std::env::var("ADMIN_PASSWORD").unwrap_or_default();
         let auth_disabled = std::env::var("AUTH_DISABLED")
             .map(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
             .unwrap_or(false);
         let admin_email = std::env::var("ADMIN_EMAIL").unwrap_or_else(|_| "admin@local".to_string());
+
+        let oidc_issuer = std::env::var("OIDC_ISSUER")
+            .ok()
+            .map(|s| s.trim().trim_end_matches('/').to_string())
+            .filter(|s| !s.is_empty());
+        let oidc_client_id = std::env::var("OIDC_CLIENT_ID")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let oidc_client_secret = std::env::var("OIDC_CLIENT_SECRET").unwrap_or_default();
+        let oidc_redirect_uri = std::env::var("OIDC_REDIRECT_URI")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let oidc_allowed_emails: Vec<String> = std::env::var("OIDC_ALLOWED_EMAILS")
+            .unwrap_or_default()
+            .split(',')
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let oidc_allowed_subs: Vec<String> = std::env::var("OIDC_ALLOWED_SUBS")
+            .unwrap_or_default()
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let oidc_direct_sign_in = std::env::var("OIDC_DIRECT_SIGN_IN")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let oidc_label = std::env::var("OIDC_LABEL")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "Logto".to_string());
+
+        let (oidc, oidc_error) = match (oidc_issuer, oidc_client_id) {
+            (Some(issuer), Some(client_id)) => {
+                if oidc_allowed_emails.is_empty() && oidc_allowed_subs.is_empty() {
+                    (
+                        None,
+                        Some(
+                            "OIDC_ALLOWED_EMAILS or OIDC_ALLOWED_SUBS must be set when OIDC is enabled"
+                                .to_string(),
+                        ),
+                    )
+                } else {
+                    (
+                        Some(OidcConfig {
+                            issuer,
+                            client_id,
+                            client_secret: oidc_client_secret,
+                            redirect_uri: oidc_redirect_uri,
+                            allowed_emails: oidc_allowed_emails,
+                            allowed_subs: oidc_allowed_subs,
+                            direct_sign_in: oidc_direct_sign_in,
+                            label: oidc_label,
+                        }),
+                        None,
+                    )
+                }
+            }
+            (Some(_), None) => (
+                None,
+                Some("OIDC_CLIENT_ID must be set when OIDC_ISSUER is set".to_string()),
+            ),
+            (None, Some(_)) => (
+                None,
+                Some("OIDC_ISSUER must be set when OIDC_CLIENT_ID is set".to_string()),
+            ),
+            (None, None) => (None, None),
+        };
         let sub_base_url = std::env::var("SUB_BASE_URL")
             .ok()
             .map(|s| s.trim().trim_end_matches('/').to_string())
@@ -111,9 +199,12 @@ impl AppConfig {
             static_dir,
             defaults_dir,
             encryption_key,
+            session_secret,
             admin_password,
             auth_disabled,
             admin_email,
+            oidc,
+            oidc_error,
             sub_base_url,
             sub_space,
             spaces,

@@ -10,6 +10,7 @@ mod import;
 mod links;
 mod lists;
 mod mirror;
+mod oidc;
 mod render;
 mod routes;
 mod schema;
@@ -37,9 +38,21 @@ async fn main() -> Result<()> {
         .init();
 
     let config = Arc::new(AppConfig::from_env());
-    if config.admin_password.is_empty() && !config.auth_disabled {
+    if let Some(ref err) = config.oidc_error {
+        anyhow::bail!("invalid OIDC configuration: {err}");
+    }
+    if !config.auth_disabled && config.admin_password.is_empty() && config.oidc.is_none() {
         anyhow::bail!(
-            "ADMIN_PASSWORD must be set (or set AUTH_DISABLED=1 explicitly for unauthenticated local dev)"
+            "ADMIN_PASSWORD or OIDC_ISSUER/OIDC_CLIENT_ID must be set (or set AUTH_DISABLED=1 explicitly for unauthenticated local dev)"
+        );
+    }
+    if config.oidc.is_some()
+        && config.session_secret.is_empty()
+        && config.admin_password.is_empty()
+        && config.encryption_key.is_empty()
+    {
+        anyhow::bail!(
+            "SESSION_SECRET or ENCRYPTION_KEY must be set when OIDC is enabled without ADMIN_PASSWORD"
         );
     }
     std::fs::create_dir_all(&config.cache_dir)?;
@@ -72,6 +85,7 @@ async fn main() -> Result<()> {
         http,
         srs,
         verifier,
+        oidc_cache: crate::oidc::OidcDiscoveryCache::default(),
     };
 
     let app = build_router(state);
