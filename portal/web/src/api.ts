@@ -114,21 +114,32 @@ export const nodesApi = {
   remove: (id: string) => send<{ ok: true }>("DELETE", `/nodes/${encodeURIComponent(id)}`),
 };
 
+export interface CheckToolResult {
+  tool: string;
+  available: boolean;
+  ok: boolean;
+  output: string;
+}
+
 export interface Run {
   id: number;
+  name?: string;
   status: string;
   conclusion: string | null;
-  event: string;
+  event?: string;
   display_title?: string;
   created_at: string;
   updated_at: string;
-  html_url: string;
+  url?: string;
+  html_url?: string;
+  actor?: string;
+  results?: CheckToolResult[];
 }
 
 export const checkApi = {
   runs: () => get<{ runs: Run[] }>("/check"),
   start: (kind: "subscription" | "rules", name: string) =>
-    send<{ ok: true; kind: string; name: string }>("POST", "/check", { kind, name }),
+    send<{ ok: true; kind: string; name: string; run?: Run }>("POST", "/check", { kind, name }),
 };
 
 export interface SubSelection {

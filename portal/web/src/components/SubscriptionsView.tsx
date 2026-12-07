@@ -119,9 +119,8 @@ export function SubscriptionsView() {
   const [showDefaults, setShowDefaults] = useState(false);
 
   const [runs, setRuns] = useState<Run[]>([]);
-  const [requestedAt, setRequestedAt] = useState<Record<string, number>>({});
-  const requestedAtRef = useRef<Record<string, number>>({});
-  const pollRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const [checkingSubs, setCheckingSubs] = useState<Record<string, boolean>>({});
+  const [checkDetail, setCheckDetail] = useState<{ name: string; run: Run }>();
   const mountedRef = useRef(true);
 
   const [fName, setFName] = useState("");
@@ -168,34 +167,21 @@ export function SubscriptionsView() {
     }
   }
 
-  function pollChecks(delay = 0) {
-    clearTimeout(pollRef.current);
-    pollRef.current = setTimeout(async () => {
-      if (!mountedRef.current) return;
-      try {
-        const r = await checkApi.runs();
-        if (!mountedRef.current) return;
-        setRuns(r.runs);
-        const now = Date.now();
-        const pendingReq = Object.entries(requestedAtRef.current).some(([name, ts]) => {
-          if (now - ts >= 30_000) return false;
-          const run = r.runs.find((x) => x.display_title === `Check subscription: ${name}`);
-          return !run || new Date(run.created_at).getTime() < ts - 5000;
-        });
-        if (r.runs.some((x) => x.status !== "completed") || pendingReq) pollChecks(5000);
-      } catch {
-        // verify workflow may not be configured
-      }
-    }, delay);
+  async function loadChecks() {
+    try {
+      const r = await checkApi.runs();
+      if (mountedRef.current) setRuns(r.runs);
+    } catch {
+      // ignore if check history is unavailable
+    }
   }
 
   useEffect(() => {
     mountedRef.current = true;
     load();
-    pollChecks(0);
+    loadChecks();
     return () => {
       mountedRef.current = false;
-      clearTimeout(pollRef.current);
     };
   }, []);
 
@@ -217,31 +203,62 @@ export function SubscriptionsView() {
     };
   }, [qrState?.name, qrState?.format, qrState?.links.mihomo, qrState?.links.singbox]);
 
+  function findLatestRun(name: string): Run | undefined {
+    const localTitle = `verify: ${name}`;
+    const legacyTitle = `Check subscription: ${name}`;
+    return runs.find((r) => r.name === localTitle || r.display_title === legacyTitle);
+  }
+
   function subCheckState(name: string) {
-    const title = `Check subscription: ${name}`;
-    const run = runs.find((r) => r.display_title === title);
-    const reqAt = requestedAt[name] ?? 0;
-    const runAt = run ? new Date(run.created_at).getTime() : 0;
-    if (reqAt && Date.now() - reqAt < 30_000 && (!run || runAt < reqAt - 5000)) {
-      return { label: "Checking…", variant: "info" as const, busy: true, url: undefined as string | undefined };
+    if (checkingSubs[name]) {
+      return { label: "Checking…", variant: "info" as const, busy: true, run: undefined as Run | undefined };
     }
+    const run = findLatestRun(name);
     if (!run) return undefined;
-    if (run.status !== "completed") return { label: `Checking (${run.status})…`, variant: "info" as const, busy: true, url: run.html_url };
-    if (run.conclusion === "success") return { label: "Check ✓", variant: "success" as const, busy: false, url: run.html_url };
-    return { label: `Check ${run.conclusion ?? "failed"}`, variant: "destructive" as const, busy: false, url: run.html_url };
+    if (run.status !== "completed") {
+      return { label: `Checking (${run.status})…`, variant: "info" as const, busy: true, run };
+    }
+    if (run.conclusion === "success") {
+      return { label: "Check ✓", variant: "success" as const, busy: false, run };
+    }
+    if (run.conclusion === "skipped") {
+      return { label: "Check skipped", variant: "warning" as const, busy: false, run };
+    }
+    return { label: `Check ${run.conclusion ?? "failed"}`, variant: "destructive" as const, busy: false, run };
   }
 
   async function startCheck(name: string) {
     setError(undefined);
+    setCheckingSubs((prev) => ({ ...prev, [name]: true }));
     try {
-      await checkApi.start("subscription", name);
-      const next = { ...requestedAtRef.current, [name]: Date.now() };
-      requestedAtRef.current = next;
-      setRequestedAt(next);
-      pollChecks(2500);
-      toast.info(`Started sing-box & mihomo check for "${name}"`);
+      const res = await checkApi.start("subscription", name);
+      if (!mountedRef.current) return;
+      if (res.run) {
+        const run = res.run;
+        setRuns((prev) => [run, ...prev.filter((x) => x.id !== run.id)].slice(0, 20));
+        setCheckDetail((prev) => (prev?.name === name ? { name, run } : prev));
+        if (run.conclusion === "success") {
+          toast.success(`sing-box & mihomo check passed for "${name}"`);
+        } else if (run.conclusion === "skipped") {
+          toast.warning(`Check skipped for "${name}" (no local checker binaries available)`);
+          setCheckDetail({ name, run });
+        } else {
+          toast.error(`Check failed for "${name}"`);
+          setCheckDetail({ name, run });
+        }
+      } else {
+        await loadChecks();
+      }
     } catch (e) {
-      setError((e as Error).message);
+      if (mountedRef.current) {
+        const msg = (e as Error).message;
+        setError(msg);
+        toast.error(`Check for "${name}" failed to start: ${msg}`);
+      }
+    } finally {
+      if (mountedRef.current) {
+        setCheckingSubs((prev) => ({ ...prev, [name]: false }));
+      }
     }
   }
 
@@ -455,10 +472,15 @@ export function SubscriptionsView() {
                       </Badge>
                     )}
                     {chk &&
-                      (chk.url ? (
-                        <a href={chk.url} target="_blank" rel="noopener noreferrer">
+                      (chk.run ? (
+                        <button
+                          type="button"
+                          className="cursor-pointer"
+                          title="Click to inspect sing-box & mihomo check output"
+                          onClick={() => setCheckDetail({ name: s.name, run: chk.run! })}
+                        >
                           <Badge variant={chk.variant}>{chk.label}</Badge>
-                        </a>
+                        </button>
                       ) : (
                         <Badge variant={chk.variant}>{chk.label}</Badge>
                       ))}
@@ -867,6 +889,67 @@ export function SubscriptionsView() {
             </Button>
             <Button size="sm" onClick={() => setQrState(undefined)}>
               Done
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={!!checkDetail} onOpenChange={(open) => !open && setCheckDetail(undefined)}>
+        <DialogContent className="max-w-2xl">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <span>Check Results · {checkDetail?.name}</span>
+              {checkDetail?.run.conclusion && (
+                <Badge
+                  variant={
+                    checkDetail.run.conclusion === "success"
+                      ? "success"
+                      : checkDetail.run.conclusion === "skipped"
+                        ? "warning"
+                        : "destructive"
+                  }
+                >
+                  {checkDetail.run.conclusion}
+                </Badge>
+              )}
+            </DialogTitle>
+          </DialogHeader>
+          {checkDetail && (
+            <div className="flex flex-col gap-3">
+              <div className="text-[11px] text-muted-foreground">
+                Ran at {new Date(checkDetail.run.updated_at || checkDetail.run.created_at).toLocaleString()}
+              </div>
+              {checkDetail.run.results && checkDetail.run.results.length > 0 ? (
+                checkDetail.run.results.map((item) => (
+                  <div key={item.tool} className="flex flex-col gap-1.5 rounded-md border p-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono text-xs font-semibold">{item.tool}</span>
+                      <Badge variant={!item.available ? "warning" : item.ok ? "success" : "destructive"}>
+                        {!item.available ? "not installed" : item.ok ? "passed" : "failed"}
+                      </Badge>
+                    </div>
+                    <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded bg-zinc-950 p-2.5 font-mono text-[11px] text-zinc-100">
+                      {item.output || "(no output)"}
+                    </pre>
+                  </div>
+                ))
+              ) : (
+                <p className="text-xs text-muted-foreground">No per-tool output recorded for this run.</p>
+              )}
+            </div>
+          )}
+          <DialogFooter>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={!checkDetail || !!checkingSubs[checkDetail.name]}
+              onClick={() => checkDetail && startCheck(checkDetail.name)}
+            >
+              <CheckCircle2 className="h-3.5 w-3.5" />
+              {checkDetail && checkingSubs[checkDetail.name] ? "Checking…" : "Re-run"}
+            </Button>
+            <Button size="sm" onClick={() => setCheckDetail(undefined)}>
+              Close
             </Button>
           </DialogFooter>
         </DialogContent>
