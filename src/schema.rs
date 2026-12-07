@@ -331,12 +331,14 @@ pub struct GroupDef {
     pub name: String,
     #[serde(rename = "type")]
     pub kind: String,
-    #[serde(default)]
-    pub proxies: Option<Vec<String>>,
-    #[serde(default)]
-    pub filter: Option<String>,
+    #[serde(default, alias = "proxies")]
+    pub members: Option<Vec<String>>,
+    #[serde(default, alias = "filter")]
+    pub include: Option<String>,
     #[serde(default)]
     pub exclude: Option<String>,
+    #[serde(default)]
+    pub providers: Option<Vec<String>>,
     #[serde(default)]
     pub url: Option<String>,
     #[serde(default)]

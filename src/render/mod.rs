@@ -155,8 +155,9 @@ pub fn resolve_group_members(
     nodes: &[ProxyNode],
     group_names: &HashSet<&str>,
 ) -> Result<Vec<String>> {
-    let inc = match group.filter.as_deref().filter(|s| !s.is_empty()) {
-        Some(pat) => Some(Regex::new(pat).map_err(|e| anyhow!("group \"{}\": invalid filter regex: {e}", group.name))?),
+    let has_include = group.include.as_deref().is_some_and(|s| !s.is_empty());
+    let inc = match group.include.as_deref().filter(|s| !s.is_empty()) {
+        Some(pat) => Some(Regex::new(pat).map_err(|e| anyhow!("group \"{}\": invalid include regex: {e}", group.name))?),
         None => None,
     };
     let exc = match group.exclude.as_deref().filter(|s| !s.is_empty()) {
@@ -179,9 +180,11 @@ pub fn resolve_group_members(
         }
     };
 
-    if let Some(ref explicit) = group.proxies {
+    let mut expanded_all = false;
+    if let Some(ref explicit) = group.members {
         for entry in explicit {
             if entry == "$ALL" {
+                expanded_all = true;
                 for n in &matched_nodes {
                     push(n.clone());
                 }
@@ -189,12 +192,17 @@ pub fn resolve_group_members(
                 || group_names.contains(entry.as_str())
                 || nodes.iter().any(|n| n.name() == entry)
             {
+                if entry == &group.name {
+                    bail!("group \"{}\" lists itself", group.name);
+                }
                 push(entry.clone());
             } else {
                 bail!("group \"{}\": unknown proxy or group \"{entry}\"", group.name);
             }
         }
-    } else {
+    }
+
+    if (has_include && !expanded_all) || group.members.is_none() {
         for n in &matched_nodes {
             push(n.clone());
         }
@@ -226,3 +234,71 @@ pub fn validate_targets(rules: &RulesFile, nodes: &[ProxyNode]) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ss_node(name: &str) -> ProxyNode {
+        ProxyNode::Ss {
+            name: name.to_string(),
+            server: "1.2.3.4".to_string(),
+            port: 8388,
+            udp: Some(true),
+            method: "aes-256-gcm".to_string(),
+            password: "secret".to_string(),
+        }
+    }
+
+    #[test]
+    fn default_rules_files_parse_and_expand_members_and_include() {
+        let default_rf = RulesFile::parse_yaml(include_str!("../../defaults/rules/default.yaml"))
+            .expect("defaults/rules/default.yaml must parse");
+        let blacklist_rf = RulesFile::parse_yaml(include_str!("../../defaults/rules/blacklist.yaml"))
+            .expect("defaults/rules/blacklist.yaml must parse");
+        assert_eq!(blacklist_rf.final_target, "DIRECT");
+
+        let nodes = vec![ss_node("Tokyo"), ss_node("Azure-JP")];
+        let group_names: HashSet<&str> = default_rf.groups.iter().map(|g| g.name.as_str()).collect();
+
+        let proxy_members = resolve_group_members(&default_rf.groups[0], &nodes, &group_names).unwrap();
+        assert_eq!(proxy_members, vec!["Auto", "DIRECT", "Tokyo", "Azure-JP"]);
+
+        let auto_members = resolve_group_members(&default_rf.groups[1], &nodes, &group_names).unwrap();
+        assert_eq!(auto_members, vec!["Tokyo", "Azure-JP"]);
+
+        let ai_members = resolve_group_members(&default_rf.groups[2], &nodes, &group_names).unwrap();
+        assert_eq!(ai_members, vec!["Proxy", "Azure-JP"]);
+    }
+
+    #[test]
+    fn group_aliases_exclude_and_self_reference() {
+        let yaml = r#"
+groups:
+  - name: Proxy
+    type: select
+    proxies: ["$ALL", DIRECT]
+    filter: ".*"
+    exclude: "Test"
+    providers: ["airport-a"]
+rules: []
+final: Proxy
+"#;
+        let rf = RulesFile::parse_yaml(yaml).expect("alias fields must parse");
+        assert_eq!(rf.groups[0].providers.as_deref(), Some(&["airport-a".to_string()][..]));
+
+        let nodes = vec![ss_node("HK-1"), ss_node("Test-1")];
+        let group_names: HashSet<&str> = rf.groups.iter().map(|g| g.name.as_str()).collect();
+        let members = resolve_group_members(&rf.groups[0], &nodes, &group_names).unwrap();
+        assert_eq!(members, vec!["HK-1", "DIRECT"]);
+
+        let self_ref = RulesFile::parse_yaml(
+            "groups:\n  - name: Loop\n    type: select\n    members: [Loop]\nfinal: Loop\n",
+        )
+        .unwrap();
+        let self_names: HashSet<&str> = self_ref.groups.iter().map(|g| g.name.as_str()).collect();
+        let err = resolve_group_members(&self_ref.groups[0], &nodes, &self_names).unwrap_err();
+        assert!(err.to_string().contains("lists itself"));
+    }
+}
+

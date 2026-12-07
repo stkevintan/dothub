@@ -182,6 +182,11 @@ pub fn render_mihomo(ctx: &RenderContext<'_>) -> Result<String> {
         go.insert("name".into(), json!(g.name));
         go.insert("type".into(), json!(g.kind));
         go.insert("proxies".into(), json!(members));
+        if let Some(ref provs) = g.providers {
+            if !provs.is_empty() {
+                go.insert("use".into(), json!(provs));
+            }
+        }
         if g.kind == "url-test" || g.kind == "fallback" {
             go.insert(
                 "url".into(),
