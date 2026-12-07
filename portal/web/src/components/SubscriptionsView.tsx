@@ -250,7 +250,11 @@ export function SubscriptionsView() {
         await loadChecks();
       }
     } catch (e) {
-      if (mountedRef.current) setError((e as Error).message);
+      if (mountedRef.current) {
+        const msg = (e as Error).message;
+        setError(msg);
+        toast.error(`Check for "${name}" failed to start: ${msg}`);
+      }
     } finally {
       if (mountedRef.current) {
         setCheckingSubs((prev) => ({ ...prev, [name]: false }));
