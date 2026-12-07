@@ -106,13 +106,14 @@ fn serve_subscription(state: &AppState, token: &str, target: &str, headers: &Hea
 }
 
 /// Whether the requesting sing-box client supports top-level `http_clients` /
-/// per-rule-set `http_client` (added in sing-box 1.14). Older builds reject the
-/// new fields, so they keep the deprecated `download_detour` output.
+/// per-rule-set `http_client` (added in sing-box 1.14).
 ///
-/// sing-box sends a versioned User-Agent such as `sing-box/1.14.6 ...`.
+/// Defaults to `true` (matching Portal preview and current sing-box 1.14+),
+/// and downgrades to legacy `download_detour` only when `User-Agent` explicitly
+/// reports a numeric `sing-box` version older than 1.14.0.
 fn singbox_supports_http_clients(headers: &HeaderMap) -> bool {
     let Some(ua) = headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok()) else {
-        return false;
+        return true;
     };
     let lower = ua.to_ascii_lowercase();
     let mut tokens = lower
@@ -121,30 +122,44 @@ fn singbox_supports_http_clients(headers: &HeaderMap) -> bool {
         .peekable();
     while let Some(token) = tokens.next() {
         if let Some(ver) = token.strip_prefix("sing-box/") {
-            return version_at_least(ver, (1, 14, 0));
+            if let Some(parsed) = parse_version(ver) {
+                return parsed >= (1, 14, 0);
+            }
+            continue;
         }
         // Official apps send e.g. "SFA/1.14.6 (606; sing-box 1.14.6; language en)".
         if token == "sing-box" {
             if let Some(ver) = tokens.peek() {
-                return version_at_least(ver, (1, 14, 0));
+                if let Some(parsed) = parse_version(ver) {
+                    return parsed >= (1, 14, 0);
+                }
             }
         }
     }
-    false
+    true
 }
 
-/// Compare the leading numeric `major.minor.patch` of a sing-box version string
-/// against a minimum, ignoring any `-alpha`/`-rc`/`+commit` suffix.
-fn version_at_least(v: &str, min: (u32, u32, u32)) -> bool {
-    let mut nums = [0u32; 3];
-    for (i, part) in v.split('.').take(3).enumerate() {
-        let digits: String = part.chars().take_while(|c| c.is_ascii_digit()).collect();
-        if digits.is_empty() {
-            break;
-        }
-        nums[i] = digits.parse().unwrap_or(0);
+/// Parse the leading numeric `major.minor[.patch]` of a sing-box version string
+/// (with optional leading `v` and trailing `-alpha`/`-rc`/`+commit` suffix).
+/// Returns `None` when a valid `major.minor` pair cannot be extracted.
+fn parse_version(v: &str) -> Option<(u32, u32, u32)> {
+    let v = v.strip_prefix('v').unwrap_or(v);
+    let mut parts = v.split('.');
+    let major_str: String = parts.next()?.chars().take_while(|c| c.is_ascii_digit()).collect();
+    let minor_str: String = parts.next()?.chars().take_while(|c| c.is_ascii_digit()).collect();
+    if major_str.is_empty() || minor_str.is_empty() {
+        return None;
     }
-    (nums[0], nums[1], nums[2]) >= min
+    let major = major_str.parse().ok()?;
+    let minor = minor_str.parse().ok()?;
+    let patch = parts
+        .next()
+        .and_then(|p| {
+            let d: String = p.chars().take_while(|c| c.is_ascii_digit()).collect();
+            if d.is_empty() { None } else { d.parse().ok() }
+        })
+        .unwrap_or(0);
+    Some((major, minor, patch))
 }
 
 /// Serve `/<token>/lists/<name>.(srs|json|list)` for local, inline, and single-source remote rule sets.
@@ -604,18 +619,22 @@ pub async fn legacy_dotfiles_bundle(
 
 #[cfg(test)]
 mod tests {
-    use super::{singbox_supports_http_clients, version_at_least};
+    use super::{parse_version, singbox_supports_http_clients};
     use axum::http::{header::USER_AGENT, HeaderMap};
 
     #[test]
-    fn version_at_least_parses_singbox_versions() {
-        assert!(version_at_least("1.14.0", (1, 14, 0)));
-        assert!(version_at_least("1.14.6", (1, 14, 0)));
-        assert!(version_at_least("1.15", (1, 14, 0)));
-        assert!(version_at_least("2.0.0", (1, 14, 0)));
-        assert!(version_at_least("1.14.0-alpha.1", (1, 14, 0)));
-        assert!(!version_at_least("1.13.9", (1, 14, 0)));
-        assert!(!version_at_least("1.12.0", (1, 14, 0)));
+    fn parse_version_parses_singbox_versions() {
+        assert_eq!(parse_version("1.14.0"), Some((1, 14, 0)));
+        assert_eq!(parse_version("1.14.6"), Some((1, 14, 6)));
+        assert_eq!(parse_version("1.15"), Some((1, 15, 0)));
+        assert_eq!(parse_version("2.0.0"), Some((2, 0, 0)));
+        assert_eq!(parse_version("1.14.0-alpha.1"), Some((1, 14, 0)));
+        assert_eq!(parse_version("v1.13.9"), Some((1, 13, 9)));
+        assert_eq!(parse_version("1.13.9"), Some((1, 13, 9)));
+        assert_eq!(parse_version("1.12.0"), Some((1, 12, 0)));
+        assert_eq!(parse_version("dev"), None);
+        assert_eq!(parse_version(""), None);
+        assert_eq!(parse_version("1"), None);
     }
 
     #[test]
@@ -639,6 +658,10 @@ mod tests {
         old.insert(USER_AGENT, "sing-box/1.12.0".parse().unwrap());
         assert!(!singbox_supports_http_clients(&old));
 
+        let mut old_v = HeaderMap::new();
+        old_v.insert(USER_AGENT, "sing-box/v1.13.9".parse().unwrap());
+        assert!(!singbox_supports_http_clients(&old_v));
+
         let mut old_sfa = HeaderMap::new();
         old_sfa.insert(
             USER_AGENT,
@@ -646,7 +669,16 @@ mod tests {
         );
         assert!(!singbox_supports_http_clients(&old_sfa));
 
+        // Non-numeric versions and non-sing-box/missing User-Agents default to 1.14+ format.
+        let mut dev = HeaderMap::new();
+        dev.insert(USER_AGENT, "sing-box/dev".parse().unwrap());
+        assert!(singbox_supports_http_clients(&dev));
+
+        let mut curl = HeaderMap::new();
+        curl.insert(USER_AGENT, "curl/8.7.1".parse().unwrap());
+        assert!(singbox_supports_http_clients(&curl));
+
         let none = HeaderMap::new();
-        assert!(!singbox_supports_http_clients(&none));
+        assert!(singbox_supports_http_clients(&none));
     }
 }
