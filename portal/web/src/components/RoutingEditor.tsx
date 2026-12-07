@@ -1,5 +1,5 @@
-import { ArrowDown, ArrowRight, ArrowUp, ChevronDown, Plus, Trash2, X } from "lucide-react";
-import { useMemo, useState } from "react";
+import { ArrowDown, ArrowRight, ArrowUp, ChevronDown, GripVertical, Plus, Trash2, X } from "lucide-react";
+import { useCallback, useMemo, useState } from "react";
 import {
   type AvailableRuleSet,
   type GroupType,
@@ -8,6 +8,7 @@ import {
   type RoutingRule,
   type RuleMatcherKind,
 } from "../routing-editor.js";
+import { reorderArray, useDragReorder } from "../lib/use-drag-reorder.js";
 import { cn } from "../lib/utils.js";
 import { Badge } from "./ui/badge.js";
 import { Button } from "./ui/button.js";
@@ -192,13 +193,20 @@ export function RoutingEditor({ doc, availableRuleSets, onChange }: RoutingEdito
     onChange({ ...doc, rules });
   }
 
+  const reorderRule = useCallback(
+    (fromIdx: number, toIdx: number) => {
+      if (fromIdx === toIdx) return;
+      onChange({ ...doc, rules: reorderArray(doc.rules, fromIdx, toIdx) });
+    },
+    [doc, onChange],
+  );
+
+  const ruleDrag = useDragReorder(doc.rules.length, reorderRule);
+
   function moveRule(idx: number, delta: -1 | 1) {
     const target = idx + delta;
     if (target < 0 || target >= doc.rules.length) return;
-    const rules = [...doc.rules];
-    const [item] = rules.splice(idx, 1);
-    rules.splice(target, 0, item!);
-    onChange({ ...doc, rules });
+    reorderRule(idx, target);
   }
 
   function removeRule(idx: number) {
@@ -207,14 +215,13 @@ export function RoutingEditor({ doc, availableRuleSets, onChange }: RoutingEdito
 
   function addRule(matcher: RuleMatcherKind) {
     const defaultTarget = matcher === "ip_is_private" ? "DIRECT" : doc.groups[0]?.name || "DIRECT";
-    const nextIdx = doc.rules.length;
     onChange({
       ...doc,
-      rules: [...doc.rules, { matcher, values: [], target: defaultTarget }],
+      rules: [{ matcher, values: [], target: defaultTarget }, ...doc.rules],
     });
     if (matcher === "rule_set") {
       setPickerQuery("");
-      setPickerRuleIdx(nextIdx);
+      setPickerRuleIdx(0);
     }
   }
 
@@ -460,7 +467,7 @@ export function RoutingEditor({ doc, availableRuleSets, onChange }: RoutingEdito
                 Routing Rules ({doc.rules.length})
               </h4>
               <p className="text-xs text-muted-foreground">
-                Matched top to bottom. Pick rule sets directly from your Rule Sets store.
+                Matched top to bottom. New rules are added at the top; drag the grip handle to reorder.
               </p>
             </div>
             <div className="flex items-center gap-1.5">
@@ -481,10 +488,45 @@ export function RoutingEditor({ doc, availableRuleSets, onChange }: RoutingEdito
             </div>
           )}
 
-          <div className="flex flex-col gap-2">
-            {doc.rules.map((r, idx) => (
-              <div key={idx} className="flex flex-wrap items-center gap-2 rounded-lg border bg-card px-3 py-2">
-                <span className="w-6 shrink-0 font-mono text-[11px] text-muted-foreground">#{idx + 1}</span>
+          <div ref={ruleDrag.listRef} className="flex flex-col gap-2">
+            {doc.rules.map((r, idx) => {
+              const ds = ruleDrag.dragState;
+              const isDragging = ds?.fromIdx === idx;
+              const displayIdx = !ds
+                ? idx
+                : isDragging
+                  ? ds.overIdx
+                  : ds.fromIdx < ds.overIdx && idx > ds.fromIdx && idx <= ds.overIdx
+                    ? idx - 1
+                    : ds.fromIdx > ds.overIdx && idx >= ds.overIdx && idx < ds.fromIdx
+                      ? idx + 1
+                      : idx;
+              return (
+              <div
+                key={idx}
+                ref={(el) => ruleDrag.setItemRef(idx, el)}
+                style={ruleDrag.getItemStyle(idx)}
+                className={cn(
+                  "flex flex-wrap items-center gap-2 rounded-lg border bg-card px-3 py-2",
+                  isDragging && "border-primary/60 bg-card/95 shadow-lg ring-2 ring-primary/30 select-none",
+                )}
+              >
+                <button
+                  type="button"
+                  disabled={doc.rules.length <= 1}
+                  title="Drag to reorder"
+                  aria-label={`Drag rule #${idx + 1} to reorder`}
+                  className={cn(
+                    "-ml-1 flex h-8 w-6 shrink-0 items-center justify-center rounded text-muted-foreground touch-none select-none",
+                    doc.rules.length > 1
+                      ? "cursor-grab hover:bg-muted hover:text-foreground active:cursor-grabbing"
+                      : "cursor-default opacity-30",
+                  )}
+                  {...ruleDrag.getHandleProps(idx)}
+                >
+                  <GripVertical className="h-4 w-4" />
+                </button>
+                <span className="w-6 shrink-0 font-mono text-[11px] text-muted-foreground">#{displayIdx + 1}</span>
                 <Select
                   value={r.matcher}
                   onValueChange={(v) => updateRule(idx, { matcher: v as RuleMatcherKind, values: [] })}
@@ -609,7 +651,8 @@ export function RoutingEditor({ doc, availableRuleSets, onChange }: RoutingEdito
                   </Button>
                 </div>
               </div>
-            ))}
+              );
+            })}
 
             {doc.rules.length === 0 && (
               <p className="rounded-lg border border-dashed py-6 text-center text-xs text-muted-foreground">
