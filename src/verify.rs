@@ -6,7 +6,10 @@ use serde::Serialize;
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tokio::process::Command;
+
+const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, Serialize)]
 pub struct CheckToolResult {
@@ -122,14 +125,10 @@ impl Verifier {
                 output: format!("write failed: {e}"),
             };
         }
-        match Command::new(&self.singbox_bin)
-            .arg("check")
-            .arg("-c")
-            .arg(&cfg_path)
-            .output()
-            .await
-        {
-            Ok(out) => {
+        let mut cmd = Command::new(&self.singbox_bin);
+        cmd.arg("check").arg("-c").arg(&cfg_path).kill_on_drop(true);
+        match tokio::time::timeout(CHECK_TIMEOUT, cmd.output()).await {
+            Ok(Ok(out)) => {
                 let text = format!(
                     "{}{}",
                     String::from_utf8_lossy(&out.stdout),
@@ -148,11 +147,17 @@ impl Verifier {
                     },
                 }
             }
-            Err(_) => CheckToolResult {
+            Ok(Err(_)) => CheckToolResult {
                 tool: "sing-box".into(),
                 available: false,
                 ok: true,
                 output: "sing-box binary not installed".into(),
+            },
+            Err(_) => CheckToolResult {
+                tool: "sing-box".into(),
+                available: true,
+                ok: false,
+                output: format!("sing-box check timed out after {}s", CHECK_TIMEOUT.as_secs()),
             },
         }
     }
@@ -175,16 +180,15 @@ impl Verifier {
                 output: format!("write failed: {e}"),
             };
         }
-        match Command::new(&self.mihomo_bin)
-            .arg("-t")
+        let mut cmd = Command::new(&self.mihomo_bin);
+        cmd.arg("-t")
             .arg("-d")
             .arg(tmp.path())
             .arg("-f")
             .arg(&cfg_path)
-            .output()
-            .await
-        {
-            Ok(out) => {
+            .kill_on_drop(true);
+        match tokio::time::timeout(CHECK_TIMEOUT, cmd.output()).await {
+            Ok(Ok(out)) => {
                 let text = format!(
                     "{}{}",
                     String::from_utf8_lossy(&out.stdout),
@@ -203,11 +207,17 @@ impl Verifier {
                     },
                 }
             }
-            Err(_) => CheckToolResult {
+            Ok(Err(_)) => CheckToolResult {
                 tool: "mihomo".into(),
                 available: false,
                 ok: true,
                 output: "mihomo binary not installed".into(),
+            },
+            Err(_) => CheckToolResult {
+                tool: "mihomo".into(),
+                available: true,
+                ok: false,
+                output: format!("mihomo -t timed out after {}s", CHECK_TIMEOUT.as_secs()),
             },
         }
     }
