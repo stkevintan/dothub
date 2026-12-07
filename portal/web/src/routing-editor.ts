@@ -15,7 +15,13 @@ export interface RoutingGroup {
   interval?: number;
 }
 
-export type RuleMatcherKind = "rule_set" | "domain_suffix" | "domain" | "domain_keyword" | "ip_cidr";
+export type RuleMatcherKind =
+  | "rule_set"
+  | "domain_suffix"
+  | "domain"
+  | "domain_keyword"
+  | "ip_cidr"
+  | "ip_is_private";
 
 export const RULE_MATCHERS: readonly RuleMatcherKind[] = [
   "rule_set",
@@ -23,6 +29,7 @@ export const RULE_MATCHERS: readonly RuleMatcherKind[] = [
   "domain",
   "domain_keyword",
   "ip_cidr",
+  "ip_is_private",
 ];
 
 export interface RoutingRule {
@@ -44,7 +51,15 @@ export type ParseRoutingResult =
 
 const ALLOWED_TOP_KEYS = new Set(["groups", "rule_sets", "rules", "final"]);
 const ALLOWED_GROUP_KEYS = new Set(["name", "type", "members", "include", "exclude", "providers", "url", "interval"]);
-const ALLOWED_RULE_KEYS = new Set(["rule_set", "domain_suffix", "domain", "domain_keyword", "ip_cidr", "target"]);
+const ALLOWED_RULE_KEYS = new Set([
+  "rule_set",
+  "domain_suffix",
+  "domain",
+  "domain_keyword",
+  "ip_cidr",
+  "ip_is_private",
+  "target",
+]);
 const GROUP_TYPES = new Set<string>(["select", "url-test", "fallback"]);
 
 function isStringArray(v: unknown): v is string[] {
@@ -148,13 +163,20 @@ export function parseRoutingDoc(yamlText: string): ParseRoutingResult {
     }
     const matcher = presentMatchers[0]!;
     const vals = rObj[matcher];
-    if (!isStringArray(vals)) {
-      return { ok: false, error: `rules[${i}].${matcher} must be a string array.` };
-    }
     if (typeof rObj.target !== "string") {
       return { ok: false, error: `rules[${i}].target must be a string.` };
     }
-    rules.push({ matcher, values: [...vals], target: rObj.target });
+    if (matcher === "ip_is_private") {
+      if (vals !== true) {
+        return { ok: false, error: `rules[${i}].ip_is_private must be true.` };
+      }
+      rules.push({ matcher, values: [], target: rObj.target });
+    } else {
+      if (!isStringArray(vals)) {
+        return { ok: false, error: `rules[${i}].${matcher} must be a string array.` };
+      }
+      rules.push({ matcher, values: [...vals], target: rObj.target });
+    }
   }
 
   const finalTarget = typeof obj.final === "string" ? obj.final : "";
@@ -173,6 +195,12 @@ function groupToPlain(g: RoutingGroup): Record<string, unknown> {
 }
 
 function ruleToPlain(r: RoutingRule): Record<string, unknown> {
+  if (r.matcher === "ip_is_private") {
+    return {
+      ip_is_private: true,
+      target: r.target,
+    };
+  }
   return {
     [r.matcher]: r.values,
     target: r.target,

@@ -64,8 +64,7 @@ pub const DEFAULT_SINGBOX_BASE_JSON: &str = r#"{
   "route": {
     "rules": [
       { "action": "sniff" },
-      { "protocol": "dns", "action": "hijack-dns" },
-      { "ip_is_private": true, "outbound": "DIRECT" }
+      { "protocol": "dns", "action": "hijack-dns" }
     ],
     "auto_detect_interface": true,
     "default_domain_resolver": "local"

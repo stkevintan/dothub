@@ -377,6 +377,8 @@ pub struct RuleDef {
     #[serde(default)]
     pub ip_cidr: Option<Vec<String>>,
     #[serde(default)]
+    pub ip_is_private: Option<bool>,
+    #[serde(default)]
     pub rule_set: Option<Vec<String>>,
     #[serde(default)]
     pub process_name: Option<Vec<String>>,
@@ -424,6 +426,7 @@ impl RulesFile {
                 || r.domain_suffix.as_ref().is_some_and(|v| !v.is_empty())
                 || r.domain_keyword.as_ref().is_some_and(|v| !v.is_empty())
                 || r.ip_cidr.as_ref().is_some_and(|v| !v.is_empty())
+                || r.ip_is_private == Some(true)
                 || r.rule_set.as_ref().is_some_and(|v| !v.is_empty())
                 || r.process_name.as_ref().is_some_and(|v| !v.is_empty());
             if !has_cond {

@@ -36,6 +36,7 @@ const LOCAL_JSON_TPL = `{
 const ROUTING_TPL = `final: Proxy
 
 rules:
+  - { ip_is_private: true, target: DIRECT }
   - { rule_set: [private, cn-direct], target: DIRECT }
   - { rule_set: [gfw], target: Proxy }
 `;

@@ -21,6 +21,7 @@ groups:
 # Rule sets live in rule-sets/<name>.yaml (both local and remote) and are referenced by name.
 # First match wins.
 rules:
+  - { ip_is_private: true, target: DIRECT }
   - { rule_set: [private], target: DIRECT }
   - { rule_set: [ads], target: REJECT }
   - { domain_suffix: [openai.com, chatgpt.com, anthropic.com, claude.ai], target: AI }

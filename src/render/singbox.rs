@@ -427,6 +427,9 @@ pub fn render_singbox(ctx: &RenderContext<'_>) -> Result<String> {
                 entry.insert("ip_cidr".into(), json!(ip));
             }
         }
+        if r.ip_is_private == Some(true) {
+            entry.insert("ip_is_private".into(), json!(true));
+        }
         if let Some(ref rs) = r.rule_set {
             if !rs.is_empty() {
                 entry.insert("rule_set".into(), json!(rs));
@@ -581,5 +584,67 @@ final: DIRECT
         assert!(!doc2["route"]["rules"].as_array().unwrap().iter().any(|r| r.get("clash_mode").is_some()));
         assert!(!doc2["dns"]["rules"].as_array().unwrap().iter().any(|r| r.get("clash_mode").is_some()));
         assert!(doc2["dns"]["rules"].as_array().unwrap().iter().any(has_clash_mode));
+    }
+
+    #[test]
+    fn renders_explicit_ip_is_private_after_specific_cidr() {
+        let nodes = vec![ProxyNode::Ss {
+            name: "Home-SS".into(),
+            server: "1.2.3.4".into(),
+            port: 8388,
+            udp: None,
+            method: "aes-256-gcm".into(),
+            password: "pass".into(),
+        }];
+        let rules_yaml = r#"
+groups:
+  - name: Proxy
+    type: select
+    members: [Home-SS]
+  - name: Relay
+    type: select
+    members: [Home-SS]
+rules:
+  - ip_cidr: [192.168.50.0/24]
+    target: Relay
+  - ip_is_private: true
+    target: DIRECT
+final: DIRECT
+"#;
+        let rules = RulesFile::parse_yaml(rules_yaml).unwrap();
+        let empty_rs = BTreeMap::new();
+        let empty_lists = BTreeMap::new();
+
+        let ctx = RenderContext {
+            nodes: &nodes,
+            rules: &rules,
+            base_mihomo_yaml: DEFAULT_MIHOMO_BASE_YAML,
+            base_singbox_json: DEFAULT_SINGBOX_BASE_JSON,
+            rule_sets: &empty_rs,
+            lists: &empty_lists,
+            list_base_url: None,
+            mirror_origin: None,
+            srs_enabled: true,
+        };
+        let rendered = render_singbox(&ctx).unwrap();
+        let doc: Value = serde_json::from_str(&rendered).unwrap();
+        let route_rules = doc["route"]["rules"].as_array().unwrap();
+
+        let global_pos = route_rules
+            .iter()
+            .position(|r| r.get("clash_mode") == Some(&json!("Global")))
+            .expect("Global clash_mode rule present");
+        let relay_pos = route_rules
+            .iter()
+            .position(|r| r.get("ip_cidr") == Some(&json!(["192.168.50.0/24"])) && r["outbound"] == "Relay")
+            .expect("Relay CIDR rule present");
+        let priv_positions: Vec<usize> = route_rules
+            .iter()
+            .enumerate()
+            .filter_map(|(i, r)| (r.get("ip_is_private") == Some(&json!(true)) && r["outbound"] == "DIRECT").then_some(i))
+            .collect();
+        assert_eq!(priv_positions.len(), 1);
+        assert!(global_pos < relay_pos);
+        assert!(relay_pos < priv_positions[0], "192.168.50.0/24 -> Relay must precede ip_is_private -> DIRECT");
     }
 }
