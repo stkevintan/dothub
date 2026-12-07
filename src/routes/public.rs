@@ -73,7 +73,14 @@ fn serve_subscription(state: &AppState, token: &str, target: &str, headers: &Hea
     };
     let origin = state.origin_from_headers(headers);
     let list_base = format!("{origin}/{token}/lists");
-    match state.render_for_subscription(&sub.name, target, Some(&list_base), Some(&origin)) {
+    let singbox_http_clients = singbox_supports_http_clients(headers);
+    match state.render_for_subscription(
+        &sub.name,
+        target,
+        Some(&list_base),
+        Some(&origin),
+        singbox_http_clients,
+    ) {
         Ok(body) => {
             let ct = if target == "singbox" {
                 "application/json; charset=utf-8"
@@ -96,6 +103,48 @@ fn serve_subscription(state: &AppState, token: &str, target: &str, headers: &Hea
             )
         }
     }
+}
+
+/// Whether the requesting sing-box client supports top-level `http_clients` /
+/// per-rule-set `http_client` (added in sing-box 1.14). Older builds reject the
+/// new fields, so they keep the deprecated `download_detour` output.
+///
+/// sing-box sends a versioned User-Agent such as `sing-box/1.14.6 ...`.
+fn singbox_supports_http_clients(headers: &HeaderMap) -> bool {
+    let Some(ua) = headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok()) else {
+        return false;
+    };
+    let lower = ua.to_ascii_lowercase();
+    let mut tokens = lower
+        .split(|c: char| c.is_whitespace() || c == ';' || c == ',' || c == '(' || c == ')')
+        .filter(|t| !t.is_empty())
+        .peekable();
+    while let Some(token) = tokens.next() {
+        if let Some(ver) = token.strip_prefix("sing-box/") {
+            return version_at_least(ver, (1, 14, 0));
+        }
+        // Official apps send e.g. "SFA/1.14.6 (606; sing-box 1.14.6; language en)".
+        if token == "sing-box" {
+            if let Some(ver) = tokens.peek() {
+                return version_at_least(ver, (1, 14, 0));
+            }
+        }
+    }
+    false
+}
+
+/// Compare the leading numeric `major.minor.patch` of a sing-box version string
+/// against a minimum, ignoring any `-alpha`/`-rc`/`+commit` suffix.
+fn version_at_least(v: &str, min: (u32, u32, u32)) -> bool {
+    let mut nums = [0u32; 3];
+    for (i, part) in v.split('.').take(3).enumerate() {
+        let digits: String = part.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if digits.is_empty() {
+            break;
+        }
+        nums[i] = digits.parse().unwrap_or(0);
+    }
+    (nums[0], nums[1], nums[2]) >= min
 }
 
 /// Serve `/<token>/lists/<name>.(srs|json|list)` for local, inline, and single-source remote rule sets.
@@ -551,4 +600,53 @@ pub async fn legacy_dotfiles_bundle(
         Err(r) => return r,
     };
     serve_dotfiles_bundle(&state, &sys, &headers)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{singbox_supports_http_clients, version_at_least};
+    use axum::http::{header::USER_AGENT, HeaderMap};
+
+    #[test]
+    fn version_at_least_parses_singbox_versions() {
+        assert!(version_at_least("1.14.0", (1, 14, 0)));
+        assert!(version_at_least("1.14.6", (1, 14, 0)));
+        assert!(version_at_least("1.15", (1, 14, 0)));
+        assert!(version_at_least("2.0.0", (1, 14, 0)));
+        assert!(version_at_least("1.14.0-alpha.1", (1, 14, 0)));
+        assert!(!version_at_least("1.13.9", (1, 14, 0)));
+        assert!(!version_at_least("1.12.0", (1, 14, 0)));
+    }
+
+    #[test]
+    fn singbox_supports_http_clients_detects_user_agent() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            USER_AGENT,
+            "sing-box/1.14.6 mihomo/1.19.32 v2ray/5.22.0".parse().unwrap(),
+        );
+        assert!(singbox_supports_http_clients(&headers));
+
+        // Official graphical clients (SFA/SFI/SFM) use a space-separated form.
+        let mut sfa = HeaderMap::new();
+        sfa.insert(
+            USER_AGENT,
+            "SFA/1.14.6 (606; sing-box 1.14.6; language en)".parse().unwrap(),
+        );
+        assert!(singbox_supports_http_clients(&sfa));
+
+        let mut old = HeaderMap::new();
+        old.insert(USER_AGENT, "sing-box/1.12.0".parse().unwrap());
+        assert!(!singbox_supports_http_clients(&old));
+
+        let mut old_sfa = HeaderMap::new();
+        old_sfa.insert(
+            USER_AGENT,
+            "SFA/1.13.0 (602; sing-box 1.13.0; language en)".parse().unwrap(),
+        );
+        assert!(!singbox_supports_http_clients(&old_sfa));
+
+        let none = HeaderMap::new();
+        assert!(!singbox_supports_http_clients(&none));
+    }
 }

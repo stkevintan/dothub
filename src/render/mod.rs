@@ -37,6 +37,9 @@ pub struct RenderContext<'a> {
     pub mirror_origin: Option<&'a str>,
     /// When true, sing-box renderer emits `format: "binary"` pointing to `*.srs` for compiled rule sets.
     pub srs_enabled: bool,
+    /// When true, sing-box renderer emits top-level `http_clients` + per-rule-set `http_client`
+    /// (sing-box >= 1.14) instead of the deprecated `download_detour` field (1.12/1.13).
+    pub singbox_http_clients: bool,
 }
 
 pub fn encode_path_segments(name: &str) -> String {
@@ -362,6 +365,7 @@ final: Airport
             list_base_url: None,
             mirror_origin: None,
             srs_enabled: false,
+            singbox_http_clients: false,
         };
         let rendered_mh = mihomo::render_mihomo(&ctx_ok).unwrap();
         let mh_val: serde_json::Value = serde_yaml::from_str(&rendered_mh).unwrap();

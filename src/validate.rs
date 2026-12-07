@@ -142,6 +142,7 @@ pub fn validate_rules_against_files_with_base(
         list_base_url: None,
         mirror_origin: None,
         srs_enabled: false,
+        singbox_http_clients: true,
     };
     let _ = resolve_all_rule_sets(&ctx)?;
     validate_group_providers(rf, base_mihomo_yaml)?;
