@@ -388,6 +388,7 @@ final: DIRECT
             list_base_url: None,
             mirror_origin: None,
             srs_enabled: true,
+            singbox_http_clients: false,
         };
         let rendered = render_mihomo(&ctx).unwrap();
         let doc: Value = serde_yaml::from_str(&rendered).unwrap();

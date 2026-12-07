@@ -151,11 +151,11 @@ pub async fn post_check(
 
     let (target_name, sb, mh) = if kind == "rules" {
         let rules_name = req.name.or(req.profile).unwrap_or_else(|| "default".to_string());
-        let sb = match state.render_for_rules(&rules_name, "singbox", Some(&list_base), Some(&origin)) {
+        let sb = match state.render_for_rules(&rules_name, "singbox", Some(&list_base), Some(&origin), true) {
             Ok(v) => v,
             Err(e) => return json_err(StatusCode::BAD_REQUEST, format!("singbox render failed: {e}")),
         };
-        let mh = match state.render_for_rules(&rules_name, "mihomo", Some(&list_base), Some(&origin)) {
+        let mh = match state.render_for_rules(&rules_name, "mihomo", Some(&list_base), Some(&origin), true) {
             Ok(v) => v,
             Err(e) => return json_err(StatusCode::BAD_REQUEST, format!("mihomo render failed: {e}")),
         };
@@ -168,11 +168,11 @@ pub async fn post_check(
                 None => return json_err(StatusCode::BAD_REQUEST, "no subscriptions to verify"),
             },
         };
-        let sb = match state.render_for_subscription(&sub_name, "singbox", Some(&list_base), Some(&origin)) {
+        let sb = match state.render_for_subscription(&sub_name, "singbox", Some(&list_base), Some(&origin), true) {
             Ok(v) => v,
             Err(e) => return json_err(StatusCode::BAD_REQUEST, format!("singbox render failed: {e}")),
         };
-        let mh = match state.render_for_subscription(&sub_name, "mihomo", Some(&list_base), Some(&origin)) {
+        let mh = match state.render_for_subscription(&sub_name, "mihomo", Some(&list_base), Some(&origin), true) {
             Ok(v) => v,
             Err(e) => return json_err(StatusCode::BAD_REQUEST, format!("mihomo render failed: {e}")),
         };

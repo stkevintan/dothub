@@ -131,6 +131,7 @@ impl AppState {
         target: &str,
         list_base_url: Option<&str>,
         mirror_origin: Option<&str>,
+        singbox_http_clients: bool,
     ) -> Result<String> {
         let (nodes, rules, base_mh, base_sb, rule_sets, lists) =
             self.load_sub_bundle(sub_name, None)?;
@@ -144,6 +145,7 @@ impl AppState {
             list_base_url,
             mirror_origin,
             srs_enabled: self.srs.is_available(),
+            singbox_http_clients,
         };
         match target {
             "mihomo" => render_mihomo(&ctx),
@@ -158,6 +160,7 @@ impl AppState {
         target: &str,
         list_base_url: Option<&str>,
         mirror_origin: Option<&str>,
+        singbox_http_clients: bool,
     ) -> Result<String> {
         let files = self.db.get_all_files(&self.config.sub_space)?;
         let rpath = format!("rules/{rules_name}.yaml");
@@ -201,6 +204,7 @@ impl AppState {
             list_base_url,
             mirror_origin,
             srs_enabled: self.srs.is_available(),
+            singbox_http_clients,
         };
         match target {
             "mihomo" => render_mihomo(&ctx),

@@ -330,24 +330,26 @@ pub fn render_singbox(ctx: &RenderContext<'_>) -> Result<String> {
     outbounds.push(json!({ "type": "direct", "tag": "DIRECT" }));
     base.insert("outbounds".into(), Value::Array(outbounds));
 
-    // Route rule_set entries
+    // Route rule_set entries. sing-box 1.14 deprecated the per-rule-set
+    // `download_detour` field in favour of top-level `http_clients` entries,
+    // referenced by tag through each rule-set's `http_client`. We keep emitting
+    // `download_detour` for sing-box 1.12/1.13 clients, which reject the new fields.
+    const DIRECT_HTTP_CLIENT: &str = "rule-set-dl-direct";
+    const PROXY_HTTP_CLIENT: &str = "rule-set-dl-proxy";
+
     let mut sb_rule_sets: Vec<Value> = Vec::new();
+    let mut need_direct_client = false;
+    let mut need_proxy_client = false;
+
     for (name, rs) in &resolved_sets {
-        match rs {
+        let (url, fmt, detour_direct) = match rs {
             ResolvedRuleSet::Local { list_name } => {
                 let Some(base_url) = ctx.list_base_url else {
                     bail!("listBaseUrl is required to render local rule set \"{name}\"");
                 };
                 let (ext, fmt) = if ctx.srs_enabled { ("srs", "binary") } else { ("json", "source") };
                 let url = format!("{base_url}/{}.{ext}", encode_path_segments(list_name));
-                sb_rule_sets.push(json!({
-                    "tag": name,
-                    "type": "remote",
-                    "format": fmt,
-                    "url": url,
-                    "download_detour": "DIRECT",
-                    "update_interval": "1d"
-                }));
+                (url, fmt, true)
             }
             ResolvedRuleSet::Remote { singbox, .. } => {
                 if let Some(sb_url) = singbox {
@@ -358,14 +360,7 @@ pub fn render_singbox(ctx: &RenderContext<'_>) -> Result<String> {
                     } else {
                         "source"
                     };
-                    sb_rule_sets.push(json!({
-                        "tag": name,
-                        "type": "remote",
-                        "format": fmt,
-                        "url": url,
-                        "download_detour": if is_mirrored { "DIRECT" } else { download_detour.as_str() },
-                        "update_interval": "1d"
-                    }));
+                    (url, fmt, is_mirrored)
                 } else {
                     // mihomo-only remote rule set -> on-demand compiled .srs (or .json fallback)
                     let Some(base_url) = ctx.list_base_url else {
@@ -373,17 +368,52 @@ pub fn render_singbox(ctx: &RenderContext<'_>) -> Result<String> {
                     };
                     let (ext, fmt) = if ctx.srs_enabled { ("srs", "binary") } else { ("json", "source") };
                     let url = format!("{base_url}/{}.{ext}", encode_path_segments(name));
-                    sb_rule_sets.push(json!({
-                        "tag": name,
-                        "type": "remote",
-                        "format": fmt,
-                        "url": url,
-                        "download_detour": "DIRECT",
-                        "update_interval": "1d"
-                    }));
+                    (url, fmt, true)
                 }
             }
+        };
+
+        let mut entry = json!({
+            "tag": name,
+            "type": "remote",
+            "format": fmt,
+            "url": url,
+            "update_interval": "1d"
+        });
+        if ctx.singbox_http_clients {
+            if detour_direct {
+                need_direct_client = true;
+                entry["http_client"] = json!(DIRECT_HTTP_CLIENT);
+            } else {
+                need_proxy_client = true;
+                entry["http_client"] = json!(PROXY_HTTP_CLIENT);
+            }
+        } else {
+            let detour = if detour_direct { "DIRECT" } else { download_detour.as_str() };
+            entry["download_detour"] = json!(detour);
         }
+        sb_rule_sets.push(entry);
+    }
+
+    // Emit top-level `http_clients` for the detours actually used (sing-box >= 1.14
+    // only), merged with any entries the base template already defines.
+    if ctx.singbox_http_clients && !sb_rule_sets.is_empty() {
+        let mut http_clients: Vec<Value> = base
+            .get("http_clients")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let existing: HashSet<String> = http_clients
+            .iter()
+            .filter_map(|c| c.get("tag").and_then(|t| t.as_str()).map(String::from))
+            .collect();
+        if need_direct_client && !existing.contains(DIRECT_HTTP_CLIENT) {
+            http_clients.push(json!({ "tag": DIRECT_HTTP_CLIENT, "detour": "DIRECT" }));
+        }
+        if need_proxy_client && !existing.contains(PROXY_HTTP_CLIENT) {
+            http_clients.push(json!({ "tag": PROXY_HTTP_CLIENT, "detour": download_detour.as_str() }));
+        }
+        base.insert("http_clients".into(), Value::Array(http_clients));
     }
 
     // Route rules
@@ -555,6 +585,7 @@ final: DIRECT
             list_base_url: Some("https://sub.example.com/tok/lists"),
             mirror_origin: Some("https://sub.example.com"),
             srs_enabled: true,
+            singbox_http_clients: false,
         };
         let rendered = render_singbox(&ctx).unwrap();
         let doc: Value = serde_json::from_str(&rendered).unwrap();
@@ -625,6 +656,7 @@ final: DIRECT
             list_base_url: None,
             mirror_origin: None,
             srs_enabled: true,
+            singbox_http_clients: false,
         };
         let rendered = render_singbox(&ctx).unwrap();
         let doc: Value = serde_json::from_str(&rendered).unwrap();
@@ -646,5 +678,136 @@ final: DIRECT
         assert_eq!(priv_positions.len(), 1);
         assert!(global_pos < relay_pos);
         assert!(relay_pos < priv_positions[0], "192.168.50.0/24 -> Relay must precede ip_is_private -> DIRECT");
+    }
+
+    #[test]
+    fn renders_rule_sets_with_http_client_instead_of_deprecated_download_detour() {
+        let nodes = vec![ProxyNode::Ss {
+            name: "HK-01".into(),
+            server: "1.2.3.4".into(),
+            port: 8388,
+            udp: None,
+            method: "aes-256-gcm".into(),
+            password: "pass".into(),
+        }];
+        let rules_yaml = r#"
+groups:
+  - name: Proxy
+    type: select
+    members: [HK-01]
+rule_sets:
+  gfw:
+    behavior: domain
+    singbox: "https://raw.githubusercontent.com/example/gfw.srs"
+  local-list:
+    list: my-local
+rules:
+  - rule_set: [gfw]
+    target: Proxy
+  - rule_set: [local-list]
+    target: DIRECT
+final: DIRECT
+"#;
+        let rules = RulesFile::parse_yaml(rules_yaml).unwrap();
+        let empty_rs = BTreeMap::new();
+        let empty_lists = BTreeMap::new();
+
+        let ctx = RenderContext {
+            nodes: &nodes,
+            rules: &rules,
+            base_mihomo_yaml: DEFAULT_MIHOMO_BASE_YAML,
+            base_singbox_json: DEFAULT_SINGBOX_BASE_JSON,
+            rule_sets: &empty_rs,
+            lists: &empty_lists,
+            list_base_url: Some("https://sub.example.com/tok/lists"),
+            mirror_origin: None,
+            srs_enabled: true,
+            singbox_http_clients: true,
+        };
+        let rendered = render_singbox(&ctx).unwrap();
+        let doc: Value = serde_json::from_str(&rendered).unwrap();
+
+        // The deprecated per-rule-set field must not appear anywhere.
+        assert!(!rendered.contains("download_detour"), "rendered config still uses deprecated download_detour");
+
+        let rule_sets = doc["route"]["rule_set"].as_array().unwrap();
+        assert_eq!(rule_sets.len(), 2);
+
+        let gfw = rule_sets.iter().find(|r| r["tag"] == "gfw").unwrap();
+        assert_eq!(gfw["http_client"], "rule-set-dl-proxy");
+        assert!(gfw.get("download_detour").is_none());
+
+        let local = rule_sets.iter().find(|r| r["tag"] == "local-list").unwrap();
+        assert_eq!(local["http_client"], "rule-set-dl-direct");
+        assert!(local.get("download_detour").is_none());
+
+        // Top-level http_clients carries one entry per detour actually used.
+        let http_clients = doc["http_clients"].as_array().unwrap();
+        let proxy_client = http_clients.iter().find(|c| c["tag"] == "rule-set-dl-proxy").unwrap();
+        assert_eq!(proxy_client["detour"], "Proxy");
+        let direct_client = http_clients.iter().find(|c| c["tag"] == "rule-set-dl-direct").unwrap();
+        assert_eq!(direct_client["detour"], "DIRECT");
+    }
+
+    #[test]
+    fn renders_legacy_download_detour_for_older_singbox_clients() {
+        let nodes = vec![ProxyNode::Ss {
+            name: "HK-01".into(),
+            server: "1.2.3.4".into(),
+            port: 8388,
+            udp: None,
+            method: "aes-256-gcm".into(),
+            password: "pass".into(),
+        }];
+        let rules_yaml = r#"
+groups:
+  - name: Proxy
+    type: select
+    members: [HK-01]
+rule_sets:
+  gfw:
+    behavior: domain
+    singbox: "https://raw.githubusercontent.com/example/gfw.srs"
+  local-list:
+    list: my-local
+rules:
+  - rule_set: [gfw]
+    target: Proxy
+  - rule_set: [local-list]
+    target: DIRECT
+final: DIRECT
+"#;
+        let rules = RulesFile::parse_yaml(rules_yaml).unwrap();
+        let empty_rs = BTreeMap::new();
+        let empty_lists = BTreeMap::new();
+
+        let ctx = RenderContext {
+            nodes: &nodes,
+            rules: &rules,
+            base_mihomo_yaml: DEFAULT_MIHOMO_BASE_YAML,
+            base_singbox_json: DEFAULT_SINGBOX_BASE_JSON,
+            rule_sets: &empty_rs,
+            lists: &empty_lists,
+            list_base_url: Some("https://sub.example.com/tok/lists"),
+            mirror_origin: None,
+            srs_enabled: true,
+            singbox_http_clients: false,
+        };
+        let rendered = render_singbox(&ctx).unwrap();
+        let doc: Value = serde_json::from_str(&rendered).unwrap();
+
+        // Older clients keep the (deprecated but supported) download_detour and
+        // get no http_clients / http_client fields.
+        assert!(rendered.contains("download_detour"));
+        assert!(doc.get("http_clients").is_none());
+
+        let rule_sets = doc["route"]["rule_set"].as_array().unwrap();
+        assert_eq!(rule_sets.len(), 2);
+        let gfw = rule_sets.iter().find(|r| r["tag"] == "gfw").unwrap();
+        assert_eq!(gfw["download_detour"], "Proxy");
+        assert!(gfw.get("http_client").is_none());
+        let local = rule_sets.iter().find(|r| r["tag"] == "local-list").unwrap();
+        assert_eq!(local["download_detour"], "DIRECT");
+        assert!(local.get("http_client").is_none());
     }
 }

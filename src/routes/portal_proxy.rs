@@ -698,16 +698,16 @@ pub async fn preview_subscription(
             "mihomo" | "singbox" => fmt,
             _ => return json_err(StatusCode::BAD_REQUEST, "format must be mihomo or singbox"),
         };
-        return match state.render_for_subscription(&name, target, Some(&list_base), Some(&origin)) {
+        return match state.render_for_subscription(&name, target, Some(&list_base), Some(&origin), true) {
             Ok(content) => Json(json!({ "name": name, "format": target, "content": content })).into_response(),
             Err(e) => json_err(StatusCode::BAD_REQUEST, e.to_string()),
         };
     }
-    let mihomo = match state.render_for_subscription(&name, "mihomo", Some(&list_base), Some(&origin)) {
+    let mihomo = match state.render_for_subscription(&name, "mihomo", Some(&list_base), Some(&origin), true) {
         Ok(v) => v,
         Err(e) => return json_err(StatusCode::BAD_REQUEST, e.to_string()),
     };
-    let singbox = match state.render_for_subscription(&name, "singbox", Some(&list_base), Some(&origin)) {
+    let singbox = match state.render_for_subscription(&name, "singbox", Some(&list_base), Some(&origin), true) {
         Ok(v) => v,
         Err(e) => return json_err(StatusCode::BAD_REQUEST, e.to_string()),
     };
