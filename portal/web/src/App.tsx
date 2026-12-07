@@ -1,5 +1,6 @@
 import {
   Copy,
+  CopyPlus,
   Download,
   ExternalLink,
   FileCode2,
@@ -7,6 +8,7 @@ import {
   History,
   Link2,
   Loader2,
+  Lock,
   LogOut,
   Moon,
   PanelLeft,
@@ -24,7 +26,17 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast, Toaster } from "sonner";
-import { ApiError, api, remotePreviewApi, type RemotePreviewResult, type Space, type StoredFile } from "./api.js";
+import {
+  ApiError,
+  api,
+  remotePreviewApi,
+  templatesApi,
+  type RemotePreviewResult,
+  type Space,
+  type StoredFile,
+  type TemplateBuiltInItem,
+  type TemplateDefaults,
+} from "./api.js";
 import {
   describeRemoteFormat,
   extractRemoteSources,
@@ -41,7 +53,7 @@ import { DotHubLogo } from "./components/DotHubLogo.js";
 import { DotfilesView } from "./components/DotfilesView.js";
 import { HistoryDialog } from "./components/HistoryDialog.js";
 import { InlineRenameInput } from "./components/InlineRenameInput.js";
-import { NewFileDialog, type FilePresetId } from "./components/NewFileDialog.js";
+import { NewFileDialog, type DuplicateFileSource, type FilePresetId } from "./components/NewFileDialog.js";
 import { NodesView } from "./components/NodesView.js";
 import { RemoteConfigDialog } from "./components/RemoteConfigDialog.js";
 import { SaveDialog } from "./components/SaveDialog.js";
@@ -61,9 +73,15 @@ import { Button } from "./components/ui/button.js";
 import { FileTree } from "./components/ui/file-tree.js";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "./components/ui/tooltip.js";
 import {
+  BUILTIN_MIHOMO_TEMPLATE,
+  BUILTIN_SINGBOX_TEMPLATE,
+  TEMPLATES_PREFIX,
   buildGenericTreeNodes,
   buildProxyTreeNodes,
+  builtInTemplateToStoredFile,
   canMoveFileToDir,
+  isBuiltinTemplatePath,
+  templateClientForPath,
   validateFolderName,
   type ExplorerTreeNode,
 } from "./explorer.js";
@@ -128,13 +146,17 @@ export function App() {
   });
 
   const [files, setFiles] = useState<StoredFile[]>([]);
+  const [builtInTemplates, setBuiltInTemplates] = useState<TemplateBuiltInItem[]>([]);
+  const [templateDefaults, setTemplateDefaults] = useState<TemplateDefaults>({ mihomo: null, singbox: null });
   const [selected, setSelected] = useState<string>();
+  const pendingSelectPathRef = useRef<string | undefined>(undefined);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [dotfilesDirty, setDotfilesDirty] = useState(false);
   const [docEpoch, setDocEpoch] = useState(0);
   const [error, setError] = useState<string>();
   const [expandedKeys, setExpandedKeys] = useState<Record<string, boolean>>({
     "sec:ruleSets": true,
+    "sec:templates": true,
   });
 
   const [saving, setSaving] = useState(false);
@@ -143,6 +165,7 @@ export function App() {
   const [newFileOpen, setNewFileOpen] = useState(false);
   const [newFilePreset, setNewFilePreset] = useState<FilePresetId | undefined>(undefined);
   const [newFileDir, setNewFileDir] = useState("");
+  const [duplicateSource, setDuplicateSource] = useState<DuplicateFileSource | undefined>(undefined);
   const [virtualFolders, setVirtualFolders] = useState<Record<string, string[]>>(readVirtualFolders);
   const [creatingFolder, setCreatingFolder] = useState<{
     parentKey: string;
@@ -151,9 +174,34 @@ export function App() {
   }>();
 
   function openNewFile(preset?: FilePresetId, dir = "") {
+    setDuplicateSource(undefined);
     setNewFilePreset(preset);
     setNewFileDir(dir);
     setNewFileOpen(true);
+  }
+
+  function openDuplicate(file: StoredFile) {
+    const content = file.readOnly ? file.content : drafts[file.path] ?? file.content;
+    setDuplicateSource({
+      path: file.path,
+      content,
+      client: templateClientForPath(file.path),
+    });
+    setNewFilePreset(undefined);
+    setNewFileDir("");
+    setNewFileOpen(true);
+  }
+
+  function openProxyTemplate(templatePath?: string) {
+    pendingSelectPathRef.current = templatePath ?? BUILTIN_MIHOMO_TEMPLATE;
+    setExpandedKeys((prev) => ({ ...prev, "sec:templates": true }));
+    if (section === "proxy") {
+      const target = pendingSelectPathRef.current;
+      pendingSelectPathRef.current = undefined;
+      if (target) openFile(target);
+      return;
+    }
+    switchSection("proxy");
   }
 
   function updateSpaceVirtualFolders(spaceName: string, updater: (prev: string[]) => string[]) {
@@ -190,7 +238,9 @@ export function App() {
         ? fullDir.replace(/^rules\//, "")
         : ctx.proxySection === "ruleSets"
           ? fullDir.replace(/^rule-sets\//, "")
-          : fullDir;
+          : ctx.proxySection === "templates"
+            ? fullDir.replace(/^templates\//, "")
+            : fullDir;
     const err = validateFolderName(rel, ctx.proxySection);
     if (err) {
       setError(err);
@@ -218,7 +268,7 @@ export function App() {
   async function moveFileToDir(fromPath: string, targetDir: string) {
     if (!canMoveFileToDir(section, fromPath, targetDir)) return;
     const f = byPath.get(fromPath);
-    if (!f) return;
+    if (!f || f.readOnly) return;
     const slash = fromPath.lastIndexOf("/");
     const baseName = slash >= 0 ? fromPath.slice(slash + 1) : fromPath;
     const oldDir = slash >= 0 ? fromPath.slice(0, slash) : "";
@@ -233,12 +283,13 @@ export function App() {
     setRenameBusy(true);
     setError(undefined);
     try {
-      await api.rename(section, fromPath, to, f.version);
-      if (oldDir && oldDir !== "rules" && oldDir !== "rule-sets") {
+      const res = await api.rename(section, fromPath, to, f.version);
+      if (oldDir && oldDir !== "rules" && oldDir !== "rule-sets" && oldDir !== "templates" && !isBuiltinTemplatePath(oldDir)) {
         updateSpaceVirtualFolders(section, (prev) => [...prev, oldDir]);
       }
       await loadSpaceFiles(section, selected === fromPath ? to : selected, { moveDraft: { from: fromPath, to } });
-      toast.success(`Moved ${fromPath} → ${to}`);
+      const refNote = res.updatedReferences ? ` (updated ${res.updatedReferences} ref${res.updatedReferences === 1 ? "" : "s"})` : "";
+      toast.success(`Moved ${fromPath} → ${to}${refNote}`);
     } catch (e) {
       const msg = (e as Error).message;
       setError(msg);
@@ -280,10 +331,28 @@ export function App() {
   }, [dark]);
 
   const isFileSpace = section !== "nodes" && section !== "subs" && section !== "dotfiles";
-  const byPath = useMemo(() => new Map(files.map((f) => [f.path, f])), [files]);
+  const byPath = useMemo(() => {
+    const map = new Map(files.map((f) => [f.path, f]));
+    if (section === "proxy") {
+      for (const item of builtInTemplates) {
+        if (!map.has(item.path)) {
+          map.set(item.path, builtInTemplateToStoredFile(item));
+        }
+      }
+    }
+    return map;
+  }, [section, files, builtInTemplates]);
   const current = selected ? byPath.get(selected) : undefined;
-  const draft = current ? (drafts[current.path] ?? current.content) : "";
-  const dirty = !!current && drafts[current.path] !== undefined && drafts[current.path] !== current.content;
+  const isReadOnlyFile = Boolean(current?.readOnly);
+  const currentIsGlobalDefault = useMemo(() => {
+    if (section !== "proxy" || !current) return false;
+    const client = templateClientForPath(current.path);
+    if (client === "mihomo") return current.path === (templateDefaults.mihomo || BUILTIN_MIHOMO_TEMPLATE);
+    if (client === "singbox") return current.path === (templateDefaults.singbox || BUILTIN_SINGBOX_TEMPLATE);
+    return false;
+  }, [section, current, templateDefaults]);
+  const draft = current ? (isReadOnlyFile ? current.content : drafts[current.path] ?? current.content) : "";
+  const dirty = !!current && !isReadOnlyFile && drafts[current.path] !== undefined && drafts[current.path] !== current.content;
   const anyDirty = useMemo(
     () => files.some((f) => drafts[f.path] !== undefined && drafts[f.path] !== f.content),
     [files, drafts],
@@ -392,9 +461,14 @@ export function App() {
 
   const spaceVirtualFolders = virtualFolders[section] ?? NO_DIRS;
   const treeNodes = useMemo<ExplorerTreeNode[]>(() => {
-    if (section === "proxy") return buildProxyTreeNodes(files, spaceVirtualFolders);
+    if (section === "proxy") {
+      return buildProxyTreeNodes(files, spaceVirtualFolders, {
+        builtInTemplates,
+        defaultTemplates: templateDefaults,
+      });
+    }
     return buildGenericTreeNodes(byPath, spaceVirtualFolders);
-  }, [section, files, byPath, spaceVirtualFolders]);
+  }, [section, files, byPath, spaceVirtualFolders, builtInTemplates, templateDefaults]);
 
   useEffect(() => {
     setExpandedKeys((prev) => {
@@ -417,11 +491,25 @@ export function App() {
   ) {
     setError(undefined);
     try {
-      const r = await api.files(space);
+      const [r, tplRes] = await Promise.all([
+        api.files(space),
+        space === "proxy" ? templatesApi.list().catch(() => undefined) : Promise.resolve(undefined),
+      ]);
       setFiles(r.files);
+      const nextBuiltIn = space === "proxy" ? tplRes?.builtIn ?? builtInTemplates : [];
+      if (space === "proxy" && tplRes) {
+        setBuiltInTemplates(tplRes.builtIn);
+        setTemplateDefaults(tplRes.defaults);
+      }
+      const builtInStored = space === "proxy" ? nextBuiltIn.map(builtInTemplateToStoredFile) : [];
       const visibleFiles =
-        space === "proxy" ? r.files.filter((f) => f.path.startsWith("rule-sets/")) : r.files;
-      const validPaths = new Set(r.files.map((f) => f.path));
+        space === "proxy"
+          ? [
+              ...r.files.filter((f) => f.path.startsWith("rule-sets/") || f.path.startsWith(TEMPLATES_PREFIX)),
+              ...builtInStored,
+            ]
+          : r.files;
+      const validPaths = new Set([...r.files.map((f) => f.path), ...builtInStored.map((f) => f.path)]);
       setDrafts((prev) => {
         if (opts?.resetDrafts) return {};
         const next: Record<string, string> = {};
@@ -435,7 +523,10 @@ export function App() {
         }
         return next;
       });
-      const nextSel = selectAfter && validPaths.has(selectAfter) ? selectAfter : selected;
+      const pendingSel = space === "proxy" ? pendingSelectPathRef.current : undefined;
+      if (pendingSel) pendingSelectPathRef.current = undefined;
+      const preferred = selectAfter ?? pendingSel;
+      const nextSel = preferred && validPaths.has(preferred) ? preferred : selected;
       const target =
         (nextSel ? visibleFiles.find((f) => f.path === nextSel) : undefined) ?? visibleFiles[0];
       if (target) {
@@ -551,14 +642,21 @@ export function App() {
     if (!clean) return;
     const to = prefix + clean;
     if (to === fromPath) return;
+    if (section === "proxy" && (isBuiltinTemplatePath(fromPath) || isBuiltinTemplatePath(to))) {
+      const msg = "Built-in templates under templates/base/ are read-only.";
+      setError(msg);
+      toast.error(msg);
+      return;
+    }
     const f = byPath.get(fromPath);
-    if (!f) return;
+    if (!f || f.readOnly) return;
     setRenameBusy(true);
     setError(undefined);
     try {
-      await api.rename(section, fromPath, to, f.version);
+      const res = await api.rename(section, fromPath, to, f.version);
       await loadSpaceFiles(section, selected === fromPath ? to : selected, { moveDraft: { from: fromPath, to } });
-      toast.success(`Renamed ${fromPath} → ${to}`);
+      const refNote = res.updatedReferences ? ` (updated ${res.updatedReferences} ref${res.updatedReferences === 1 ? "" : "s"})` : "";
+      toast.success(`Renamed ${fromPath} → ${to}${refNote}`);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -571,7 +669,7 @@ export function App() {
     const target = deletingPath;
     setDeletingPath(undefined);
     const f = byPath.get(target);
-    if (!f) return;
+    if (!f || f.readOnly) return;
     setError(undefined);
     try {
       await api.remove(section, target, f.version);
@@ -591,12 +689,20 @@ export function App() {
     const parentClean = slash >= 0 ? fromClean.slice(0, slash) : "";
     const toClean = parentClean ? `${parentClean}/${cleanName}` : cleanName;
     if (toClean === fromClean) return;
+    if (section === "proxy" && (isBuiltinTemplatePath(fromClean) || isBuiltinTemplatePath(toClean))) {
+      const msg = "templates/base/ is reserved for read-only built-in templates.";
+      setError(msg);
+      toast.error(msg);
+      return;
+    }
     const rel =
       proxySection === "routing"
         ? toClean.replace(/^rules\//, "")
         : proxySection === "ruleSets"
           ? toClean.replace(/^rule-sets\//, "")
-          : toClean;
+          : proxySection === "templates"
+            ? toClean.replace(/^templates\//, "")
+            : toClean;
     const err = validateFolderName(rel, proxySection);
     if (err) {
       setError(err);
@@ -608,8 +714,10 @@ export function App() {
     setRenameBusy(true);
     setError(undefined);
     try {
+      let updatedReferences = 0;
       if (affected.length > 0) {
-        await api.renameFolder(section, fromDir, toDir);
+        const res = await api.renameFolder(section, fromDir, toDir);
+        updatedReferences = res.updatedReferences ?? 0;
       }
       updateSpaceVirtualFolders(section, (prev) =>
         prev.map((d) => (d === fromClean ? toClean : d.startsWith(`${fromClean}/`) ? `${toClean}/${d.slice(fromClean.length + 1)}` : d)),
@@ -625,7 +733,8 @@ export function App() {
       if (affected.length > 0) {
         await loadSpaceFiles(section, nextSel);
       }
-      toast.success(`Renamed folder ${fromDir} → ${toDir}`);
+      const refNote = updatedReferences ? ` (updated ${updatedReferences} ref${updatedReferences === 1 ? "" : "s"})` : "";
+      toast.success(`Renamed folder ${fromDir} → ${toDir}${refNote}`);
     } catch (e) {
       const msg = (e as Error).message;
       setError(msg);
@@ -666,7 +775,7 @@ export function App() {
   const extraSpaces = spaces.filter((s) => s.name !== "proxy" && s.name !== "dotfiles");
 
   const navItems: { id: Section; label: string; shortLabel: string; icon: typeof Shield }[] = [
-    { id: "proxy", label: "Rule Sets", shortLabel: "Rule Sets", icon: Shield },
+    { id: "proxy", label: "Rules & Templates", shortLabel: "Files", icon: Shield },
     { id: "nodes", label: "Proxy Nodes", shortLabel: "Nodes", icon: Server },
     { id: "subs", label: "Subscriptions", shortLabel: "Subs", icon: Link2 },
     { id: "dotfiles", label: "Dotfiles", shortLabel: "Dotfiles", icon: Terminal },
@@ -834,7 +943,7 @@ export function App() {
           {section === "nodes" ? (
             <NodesView />
           ) : section === "subs" ? (
-            <SubscriptionsView />
+            <SubscriptionsView onOpenTemplates={openProxyTemplate} />
           ) : section === "dotfiles" ? (
             <DotfilesView onDirtyChange={setDotfilesDirty} />
           ) : (
@@ -855,7 +964,7 @@ export function App() {
               >
                 <div className="flex items-center justify-between border-b px-3 py-2">
                   <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                    {section === "proxy" ? "Rule Sets" : `${section} Explorer`}
+                    {section === "proxy" ? "Rules & Templates" : `${section} Explorer`}
                   </span>
                   <div className="flex items-center gap-0.5">
                     {section !== "proxy" && (
@@ -903,13 +1012,21 @@ export function App() {
                       ? "e.g. work"
                       : creatingFolder?.proxySection === "ruleSets"
                         ? "e.g. cn"
-                        : "folder-name"
+                        : creatingFolder?.proxySection === "templates"
+                          ? "e.g. singbox"
+                          : "folder-name"
                   }
                   onCommitNewFolder={(_parentKey, name) => commitNewFolder(name)}
                   onCancelNewFolder={() => setCreatingFolder(undefined)}
-                  canDrag={(node) => node.data.kind === "file" && renamingPath !== node.key && !renameBusy}
+                  canDrag={(node) =>
+                    node.data.kind === "file" && !node.data.readOnly && renamingPath !== node.key && !renameBusy
+                  }
                   canDrop={(sourceKey, target) => {
-                    if (target.data.kind === "section" || target.data.kind === "folder") {
+                    if (target.data.kind === "section") {
+                      return canMoveFileToDir(section, sourceKey, target.data.dir);
+                    }
+                    if (target.data.kind === "folder") {
+                      if (target.data.readOnly) return false;
                       return canMoveFileToDir(section, sourceKey, target.data.dir);
                     }
                     return false;
@@ -985,13 +1102,21 @@ export function App() {
                             <div className="flex items-center gap-0.5" onClick={(e) => e.stopPropagation()}>
                               <Button
                                 variant="ghost"
-                                size="icon-xs"
-                                className="h-5 w-5"
-                                title="New template file"
-                                aria-label="New template file"
-                                onClick={() => openNewFile("custom", "")}
+                                size="xs"
+                                className="h-5 px-1 text-[10px]"
+                                title="New Mihomo template (.yaml)"
+                                onClick={() => openNewFile("template-mihomo", TEMPLATES_PREFIX)}
                               >
-                                <Plus className="h-3 w-3" />
+                                +M
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="xs"
+                                className="h-5 px-1 text-[10px]"
+                                title="New sing-box template (.json)"
+                                onClick={() => openNewFile("template-singbox", TEMPLATES_PREFIX)}
+                              >
+                                +S
                               </Button>
                               <Button
                                 variant="ghost"
@@ -999,7 +1124,7 @@ export function App() {
                                 className="h-5 w-5"
                                 title="New folder in TEMPLATES"
                                 aria-label="New folder in TEMPLATES"
-                                onClick={() => startNewFolder("sec:templates", "", "templates")}
+                                onClick={() => startNewFolder("sec:templates", TEMPLATES_PREFIX, "templates")}
                               >
                                 <FolderPlus className="h-3 w-3" />
                               </Button>
@@ -1011,8 +1136,10 @@ export function App() {
 
                     if (node.data.kind === "folder") {
                       const dir = node.data.dir;
+                      const isReadOnlyFolder = Boolean(node.data.readOnly);
                       const isRuleSetDir = section === "proxy" && dir.startsWith("rule-sets/");
                       const isRoutingDir = section === "proxy" && dir.startsWith("rules/");
+                      const isTemplateDir = section === "proxy" && dir.startsWith(TEMPLATES_PREFIX);
                       const proxySection: "routing" | "ruleSets" | "templates" | undefined =
                         section !== "proxy"
                           ? undefined
@@ -1022,7 +1149,7 @@ export function App() {
                               ? "ruleSets"
                               : "templates";
                       const fileCount = files.filter((f) => f.path.startsWith(dir)).length;
-                      if (renamingFolder === dir) {
+                      if (renamingFolder === dir && !isReadOnlyFolder) {
                         return (
                           <InlineRenameInput
                             initial={node.label}
@@ -1035,92 +1162,125 @@ export function App() {
                       return (
                         <div className="flex h-5 min-w-0 flex-1 items-center justify-between gap-1">
                           <span className="truncate text-xs">{node.label}</span>
-                          <div
-                            className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100"
-                            onClick={(e) => e.stopPropagation()}
-                          >
-                            {isRuleSetDir ? (
-                              <>
+                          {isReadOnlyFolder ? (
+                            <span
+                              className="inline-flex shrink-0 items-center gap-0.5 text-[10px] text-muted-foreground"
+                              title="Built-in read-only base templates"
+                            >
+                              <Lock className="h-3 w-3" />
+                            </span>
+                          ) : (
+                            <div
+                              className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              {isRuleSetDir ? (
+                                <>
+                                  <Button
+                                    variant="ghost"
+                                    size="xs"
+                                    className="h-5 px-1 text-[10px]"
+                                    title={`New local rule set in ${dir}`}
+                                    onClick={() => openNewFile("rule-local", dir)}
+                                  >
+                                    +L
+                                  </Button>
+                                  <Button
+                                    variant="ghost"
+                                    size="xs"
+                                    className="h-5 px-1 text-[10px]"
+                                    title={`New remote rule set in ${dir}`}
+                                    onClick={() => openNewFile("rule-remote", dir)}
+                                  >
+                                    +R
+                                  </Button>
+                                </>
+                              ) : isTemplateDir ? (
+                                <>
+                                  <Button
+                                    variant="ghost"
+                                    size="xs"
+                                    className="h-5 px-1 text-[10px]"
+                                    title={`New Mihomo template in ${dir}`}
+                                    onClick={() => openNewFile("template-mihomo", dir)}
+                                  >
+                                    +M
+                                  </Button>
+                                  <Button
+                                    variant="ghost"
+                                    size="xs"
+                                    className="h-5 px-1 text-[10px]"
+                                    title={`New sing-box template in ${dir}`}
+                                    onClick={() => openNewFile("template-singbox", dir)}
+                                  >
+                                    +S
+                                  </Button>
+                                </>
+                              ) : (
                                 <Button
                                   variant="ghost"
-                                  size="xs"
-                                  className="h-5 px-1 text-[10px]"
-                                  title={`New local rule set in ${dir}`}
-                                  onClick={() => openNewFile("rule-local", dir)}
+                                  size="icon-xs"
+                                  className="h-5 w-5"
+                                  title={`New file in ${dir}`}
+                                  aria-label={`New file in ${dir}`}
+                                  onClick={() => openNewFile(isRoutingDir ? "routing" : "custom", dir)}
                                 >
-                                  +L
+                                  <Plus className="h-3 w-3" />
                                 </Button>
-                                <Button
-                                  variant="ghost"
-                                  size="xs"
-                                  className="h-5 px-1 text-[10px]"
-                                  title={`New remote rule set in ${dir}`}
-                                  onClick={() => openNewFile("rule-remote", dir)}
-                                >
-                                  +R
-                                </Button>
-                              </>
-                            ) : (
+                              )}
                               <Button
                                 variant="ghost"
                                 size="icon-xs"
                                 className="h-5 w-5"
-                                title={`New file in ${dir}`}
-                                aria-label={`New file in ${dir}`}
-                                onClick={() => openNewFile(isRoutingDir ? "routing" : "custom", dir)}
+                                title={`New subfolder in ${dir}`}
+                                aria-label={`New subfolder in ${dir}`}
+                                onClick={() => startNewFolder(node.key, dir, proxySection)}
                               >
-                                <Plus className="h-3 w-3" />
+                                <FolderPlus className="h-3 w-3" />
                               </Button>
-                            )}
-                            <Button
-                              variant="ghost"
-                              size="icon-xs"
-                              className="h-5 w-5"
-                              title={`New subfolder in ${dir}`}
-                              aria-label={`New subfolder in ${dir}`}
-                              onClick={() => startNewFolder(node.key, dir, proxySection)}
-                            >
-                              <FolderPlus className="h-3 w-3" />
-                            </Button>
-                            <Button
-                              variant="ghost"
-                              size="icon-xs"
-                              className="h-5 w-5"
-                              title={`Rename folder ${dir}`}
-                              aria-label={`Rename folder ${dir}`}
-                              onClick={() => {
-                                setRenamingPath(undefined);
-                                setRenamingFolder(dir);
-                              }}
-                            >
-                              <Pencil className="h-3 w-3" />
-                            </Button>
-                            <Button
-                              variant="ghost"
-                              size="icon-xs"
-                              className="h-5 w-5 text-destructive hover:text-destructive"
-                              title={`Delete folder ${dir}`}
-                              aria-label={`Delete folder ${dir}`}
-                              onClick={() => {
-                                if (fileCount === 0) {
-                                  removeVirtualFolder(dir);
-                                  toast.info(`Removed empty folder ${dir}`);
-                                } else {
-                                  setDeletingFolder({ dir, fileCount });
-                                }
-                              }}
-                            >
-                              <Trash2 className="h-3 w-3" />
-                            </Button>
-                          </div>
+                              <Button
+                                variant="ghost"
+                                size="icon-xs"
+                                className="h-5 w-5"
+                                title={`Rename folder ${dir}`}
+                                aria-label={`Rename folder ${dir}`}
+                                onClick={() => {
+                                  setRenamingPath(undefined);
+                                  setRenamingFolder(dir);
+                                }}
+                              >
+                                <Pencil className="h-3 w-3" />
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="icon-xs"
+                                className="h-5 w-5 text-destructive hover:text-destructive"
+                                title={`Delete folder ${dir}`}
+                                aria-label={`Delete folder ${dir}`}
+                                onClick={() => {
+                                  if (fileCount === 0) {
+                                    removeVirtualFolder(dir);
+                                    toast.info(`Removed empty folder ${dir}`);
+                                  } else {
+                                    setDeletingFolder({ dir, fileCount });
+                                  }
+                                }}
+                              >
+                                <Trash2 className="h-3 w-3" />
+                              </Button>
+                            </div>
+                          )}
                         </div>
                       );
                     }
 
-                    const path = node.data.file.path;
+                    const file = node.data.file;
+                    const path = file.path;
                     const prefix = node.data.prefix;
                     const tag = node.data.tag;
-                    if (renamingPath === path) {
+                    const isReadOnly = Boolean(node.data.readOnly);
+                    const isDefaultTpl = Boolean(node.data.isDefault);
+                    if (renamingPath === path && !isReadOnly) {
                       return (
                         <InlineRenameInput
                           initial={node.label}
@@ -1131,7 +1291,7 @@ export function App() {
                       );
                     }
 
-                    const isFileDirty = drafts[path] !== undefined && drafts[path] !== node.data.file.content;
+                    const isFileDirty = !isReadOnly && drafts[path] !== undefined && drafts[path] !== file.content;
                     const isSelected = selected === path;
                     return (
                       <div className="flex h-5 min-w-0 flex-1 items-center gap-1.5">
@@ -1141,19 +1301,61 @@ export function App() {
                         <span className="min-w-0 flex-1 truncate font-mono text-xs" title={path}>
                           {node.label}
                         </span>
-                        {(tag === "local" || tag === "remote") && (
+                        {isDefaultTpl && (
+                          <span
+                            className={cn(
+                              "shrink-0 rounded bg-primary/15 px-1 py-0.2 font-mono text-[9px] font-semibold uppercase text-primary",
+                              isSelected ? "hidden" : "group-hover:hidden",
+                            )}
+                            title="Global default template"
+                          >
+                            def
+                          </span>
+                        )}
+                        {isReadOnly && (
+                          <span
+                            className={cn(
+                              "shrink-0 text-muted-foreground",
+                              isSelected ? "hidden" : "group-hover:hidden",
+                            )}
+                            title="Built-in read-only template"
+                          >
+                            <Lock className="h-3 w-3" />
+                          </span>
+                        )}
+                        {(tag === "local" || tag === "remote" || tag === "mihomo" || tag === "singbox") && (
                           <span
                             className={cn(
                               "w-4 shrink-0 text-center font-mono text-[11px] font-semibold",
                               isSelected ? "hidden" : "group-hover:hidden",
                               tag === "local"
                                 ? "text-emerald-600 dark:text-emerald-400"
-                                : "text-sky-600 dark:text-sky-400",
+                                : tag === "remote"
+                                  ? "text-sky-600 dark:text-sky-400"
+                                  : tag === "mihomo"
+                                    ? "text-violet-600 dark:text-violet-400"
+                                    : "text-amber-600 dark:text-amber-400",
                             )}
-                            title={tag === "local" ? "Local rule set" : "Remote rule set"}
-                            aria-label={tag === "local" ? "Local rule set" : "Remote rule set"}
+                            title={
+                              tag === "local"
+                                ? "Local rule set"
+                                : tag === "remote"
+                                  ? "Remote rule set"
+                                  : tag === "mihomo"
+                                    ? "Mihomo template"
+                                    : "sing-box template"
+                            }
+                            aria-label={
+                              tag === "local"
+                                ? "Local rule set"
+                                : tag === "remote"
+                                  ? "Remote rule set"
+                                  : tag === "mihomo"
+                                    ? "Mihomo template"
+                                    : "sing-box template"
+                            }
                           >
-                            {tag === "local" ? "L" : "R"}
+                            {tag === "local" ? "L" : tag === "remote" ? "R" : tag === "mihomo" ? "M" : "S"}
                           </span>
                         )}
                         <div
@@ -1167,22 +1369,36 @@ export function App() {
                             variant="ghost"
                             size="icon-xs"
                             className="h-5 w-5"
-                            title="Rename"
-                            aria-label={`Rename ${path}`}
-                            onClick={() => setRenamingPath(path)}
+                            title={isReadOnly ? "Duplicate to custom template" : "Duplicate"}
+                            aria-label={`Duplicate ${path}`}
+                            onClick={() => openDuplicate(file)}
                           >
-                            <Pencil className="h-3 w-3" />
+                            <CopyPlus className="h-3 w-3" />
                           </Button>
-                          <Button
-                            variant="ghost"
-                            size="icon-xs"
-                            className="h-5 w-5 text-destructive hover:text-destructive"
-                            title="Delete"
-                            aria-label={`Delete ${path}`}
-                            onClick={() => setDeletingPath(path)}
-                          >
-                            <Trash2 className="h-3 w-3" />
-                          </Button>
+                          {!isReadOnly && (
+                            <>
+                              <Button
+                                variant="ghost"
+                                size="icon-xs"
+                                className="h-5 w-5"
+                                title="Rename"
+                                aria-label={`Rename ${path}`}
+                                onClick={() => setRenamingPath(path)}
+                              >
+                                <Pencil className="h-3 w-3" />
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="icon-xs"
+                                className="h-5 w-5 text-destructive hover:text-destructive"
+                                title="Delete"
+                                aria-label={`Delete ${path}`}
+                                onClick={() => setDeletingPath(path)}
+                              >
+                                <Trash2 className="h-3 w-3" />
+                              </Button>
+                            </>
+                          )}
                         </div>
                       </div>
                     );
@@ -1205,7 +1421,19 @@ export function App() {
                     <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/20 px-3 py-2 md:px-4">
                       <div className="flex min-w-0 flex-wrap items-center gap-1.5 sm:gap-2">
                         <span className="truncate font-mono text-xs font-medium">{current.path}</span>
-                        <Badge variant="outline">v{current.version}</Badge>
+                        {isReadOnlyFile ? (
+                          <Badge variant="secondary" className="gap-1">
+                            <Lock className="h-2.5 w-2.5" />
+                            Built-in · Read-only
+                          </Badge>
+                        ) : (
+                          <Badge variant="outline">v{current.version}</Badge>
+                        )}
+                        {currentIsGlobalDefault && (
+                          <Badge variant="outline" className="border-primary/40 text-primary">
+                            Global default
+                          </Badge>
+                        )}
                         {isRemoteFile ? (
                           <>
                             <Badge variant="secondary">Remote</Badge>
@@ -1225,60 +1453,73 @@ export function App() {
                             ) : null;
                           })()
                         )}
-                        {!isRemoteFile && dirty && <Badge variant="warning">unsaved</Badge>}
+                        {!isRemoteFile && !isReadOnlyFile && dirty && <Badge variant="warning">unsaved</Badge>}
                       </div>
                       <div className="flex items-center gap-1.5">
-                        {isRemoteFile && (
+                        {isReadOnlyFile ? (
+                          <Button variant="outline" size="xs" onClick={() => openDuplicate(current)}>
+                            <CopyPlus className="h-3 w-3" />
+                            Duplicate to custom template
+                          </Button>
+                        ) : (
                           <>
-                            <Button
-                              variant="outline"
-                              size="xs"
-                              onClick={() => setRemoteConfigOpen(true)}
-                            >
-                              <Pencil className="h-3 w-3" />
-                              Edit
+                            {isRemoteFile && (
+                              <>
+                                <Button
+                                  variant="outline"
+                                  size="xs"
+                                  onClick={() => setRemoteConfigOpen(true)}
+                                >
+                                  <Pencil className="h-3 w-3" />
+                                  Edit
+                                </Button>
+                                <Button
+                                  variant="outline"
+                                  size="xs"
+                                  disabled={!activeRemoteSource || !!activeRemoteSource.unsupportedReason || !!activeRemoteEntry?.loading}
+                                  title={
+                                    !activeRemoteSource
+                                      ? "Add a mihomo or singbox URL first"
+                                      : activeRemoteSource.unsupportedReason
+                                        ? activeRemoteSource.unsupportedReason
+                                        : activeRemoteEntry?.data
+                                          ? "Force refresh remote file"
+                                          : "Load remote file"
+                                  }
+                                  onClick={handleLoadRemoteClick}
+                                >
+                                  {activeRemoteEntry?.loading ? (
+                                    <Loader2 className="h-3 w-3 animate-spin" />
+                                  ) : activeRemoteEntry?.data ? (
+                                    <RefreshCw className="h-3 w-3" />
+                                  ) : (
+                                    <Download className="h-3 w-3" />
+                                  )}
+                                  {activeRemoteEntry?.loading ? "Loading…" : activeRemoteEntry?.data ? "Refresh" : "Load"}
+                                </Button>
+                              </>
+                            )}
+                            <Button variant="outline" size="xs" onClick={() => openDuplicate(current)}>
+                              <CopyPlus className="h-3 w-3" />
+                              Duplicate
                             </Button>
-                            <Button
-                              variant="outline"
-                              size="xs"
-                              disabled={!activeRemoteSource || !!activeRemoteSource.unsupportedReason || !!activeRemoteEntry?.loading}
-                              title={
-                                !activeRemoteSource
-                                  ? "Add a mihomo or singbox URL first"
-                                  : activeRemoteSource.unsupportedReason
-                                    ? activeRemoteSource.unsupportedReason
-                                    : activeRemoteEntry?.data
-                                      ? "Force refresh remote file"
-                                      : "Load remote file"
-                              }
-                              onClick={handleLoadRemoteClick}
-                            >
-                              {activeRemoteEntry?.loading ? (
-                                <Loader2 className="h-3 w-3 animate-spin" />
-                              ) : activeRemoteEntry?.data ? (
-                                <RefreshCw className="h-3 w-3" />
-                              ) : (
-                                <Download className="h-3 w-3" />
-                              )}
-                              {activeRemoteEntry?.loading ? "Loading…" : activeRemoteEntry?.data ? "Refresh" : "Load"}
+                            <Button variant="outline" size="xs" onClick={() => setHistoryOpen(true)}>
+                              <History className="h-3 w-3" />
+                              History
                             </Button>
+                            {!isRemoteFile && dirty && (
+                              <Button variant="ghost" size="xs" onClick={() => { setCurrentDraft(current.content); setDocEpoch((n) => n + 1); }}>
+                                <RotateCcw className="h-3 w-3" />
+                                Revert
+                              </Button>
+                            )}
+                            {!isRemoteFile && (
+                              <Button size="xs" disabled={!dirty} onClick={() => setSaving(true)}>
+                                <Save className="h-3 w-3" />
+                                Save
+                              </Button>
+                            )}
                           </>
-                        )}
-                        <Button variant="outline" size="xs" onClick={() => setHistoryOpen(true)}>
-                          <History className="h-3 w-3" />
-                          History
-                        </Button>
-                        {!isRemoteFile && dirty && (
-                          <Button variant="ghost" size="xs" onClick={() => { setCurrentDraft(current.content); setDocEpoch((n) => n + 1); }}>
-                            <RotateCcw className="h-3 w-3" />
-                            Revert
-                          </Button>
-                        )}
-                        {!isRemoteFile && (
-                          <Button size="xs" disabled={!dirty} onClick={() => setSaving(true)}>
-                            <Save className="h-3 w-3" />
-                            Save
-                          </Button>
                         )}
                       </div>
                     </div>
@@ -1478,15 +1719,28 @@ export function App() {
                       </div>
                     ) : (
                       <div className="flex min-h-0 flex-1 flex-col">
+                        {isReadOnlyFile && (
+                          <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/15 px-3 py-1.5 text-xs text-muted-foreground md:px-4">
+                            <span>
+                              This is a built-in read-only base template. Duplicate it to create an editable custom template under{" "}
+                              <code className="rounded bg-muted px-1 py-0.5 text-foreground">templates/</code>.
+                            </span>
+                          </div>
+                        )}
                         <div className="flex min-h-0 flex-1">
                           <CodeEditor
                             content={draft}
                             path={current.path}
                             docKey={`${section}:${current.path}:${docEpoch}`}
-                            onChange={setCurrentDraft}
-                            onSave={() => {
-                              if (dirty) setSaving(true);
-                            }}
+                            readOnly={isReadOnlyFile}
+                            onChange={isReadOnlyFile ? undefined : setCurrentDraft}
+                            onSave={
+                              isReadOnlyFile
+                                ? undefined
+                                : () => {
+                                    if (dirty) setSaving(true);
+                                  }
+                            }
                           />
                         </div>
                       </div>
@@ -1588,12 +1842,19 @@ export function App() {
             initialDir={newFileDir}
             lockedPreset={newFilePreset}
             existing={byPath}
-            onClose={() => setNewFileOpen(false)}
-            onCreated={async (path) => {
+            builtInTemplates={section === "proxy" ? builtInTemplates : undefined}
+            duplicateSource={duplicateSource}
+            onClose={() => {
               setNewFileOpen(false);
+              setDuplicateSource(undefined);
+            }}
+            onCreated={async (path) => {
+              const wasDuplicate = !!duplicateSource;
+              setNewFileOpen(false);
+              setDuplicateSource(undefined);
               setExplorerOpen(false);
               await loadSpaceFiles(section, path);
-              toast.success(`Created ${path}`);
+              toast.success(wasDuplicate ? `Duplicated to ${path}` : `Created ${path}`);
             }}
           />
         )}

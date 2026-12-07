@@ -4,7 +4,11 @@ use crate::import::parse_pasted;
 use crate::lists::{parse_rule_set_file, parse_rule_set_path, StoredRuleSet};
 use crate::routes::{check_portal_auth, json_err, AppState};
 use crate::schema::{merge_node_secrets, select_nodes, NodeSelection, ProxyNode, RulesFile};
-use crate::validate::validate_rules_against_files;
+use crate::templates::{
+    effective_template_path, is_readonly_template_path, template_client_for_path, TemplateClient,
+    BUILTIN_MIHOMO_TEMPLATE, BUILTIN_SINGBOX_TEMPLATE,
+};
+use crate::validate::validate_subscription_templates_and_routing;
 use axum::{
     extract::{Path, Query, State},
     http::{HeaderMap, Method, StatusCode},
@@ -313,8 +317,37 @@ pub async fn list_subscriptions(State(state): State<AppState>, headers: HeaderMa
     let all_nodes = state.db.list_nodes(false).unwrap_or_default();
     let enabled_nodes: Vec<_> = all_nodes.iter().filter(|n| n.enabled).collect();
     let all_files = state.db.get_all_files(&state.config.sub_space).unwrap_or_default();
+    let default_templates = state.db.get_default_templates().unwrap_or_default();
 
     let (rule_sets, rule_set_kinds) = collect_available_rule_sets(&all_files);
+
+    let mut templates = vec![
+        json!({
+            "path": BUILTIN_MIHOMO_TEMPLATE,
+            "client": TemplateClient::Mihomo.as_str(),
+            "builtIn": true,
+            "readOnly": true,
+        }),
+        json!({
+            "path": BUILTIN_SINGBOX_TEMPLATE,
+            "client": TemplateClient::Singbox.as_str(),
+            "builtIn": true,
+            "readOnly": true,
+        }),
+    ];
+    for path in all_files.keys() {
+        if is_readonly_template_path(path) {
+            continue;
+        }
+        if let Some(client) = template_client_for_path(path) {
+            templates.push(json!({
+                "path": path,
+                "client": client.as_str(),
+                "builtIn": false,
+                "readOnly": false,
+            }));
+        }
+    }
 
     let mut rules_list: Vec<String> = Vec::new();
     let mut rule_summary_map: BTreeMap<String, Value> = BTreeMap::new();
@@ -378,6 +411,17 @@ pub async fn list_subscriptions(State(state): State<AppState>, headers: HeaderMa
             }),
         };
 
+        let eff_mihomo = effective_template_path(
+            TemplateClient::Mihomo,
+            s.mihomo_template.as_deref(),
+            default_templates.mihomo.as_deref(),
+        );
+        let eff_singbox = effective_template_path(
+            TemplateClient::Singbox,
+            s.singbox_template.as_deref(),
+            default_templates.singbox.as_deref(),
+        );
+
         let tok = s.token.as_deref().unwrap_or("<token>");
         enriched.push(json!({
             "name": s.name,
@@ -387,6 +431,12 @@ pub async fn list_subscriptions(State(state): State<AppState>, headers: HeaderMa
             "routingSource": routing_source,
             "routingSummary": routing_summary,
             "nodes": s.nodes,
+            "mihomoTemplate": s.mihomo_template,
+            "singboxTemplate": s.singbox_template,
+            "effectiveTemplates": {
+                "mihomo": eff_mihomo,
+                "singbox": eff_singbox,
+            },
             "matched": matched,
             "unknown": unknown,
             "links": {
@@ -402,6 +452,8 @@ pub async fn list_subscriptions(State(state): State<AppState>, headers: HeaderMa
         "rules": rules_list,
         "ruleSummaries": rule_summaries,
         "ruleSets": rule_sets,
+        "templates": templates,
+        "defaultTemplates": default_templates,
         "nodes": node_refs,
         "tags": tags,
         "subscriptions": enriched,
@@ -418,6 +470,10 @@ pub struct CreateSubBody {
     #[serde(alias = "routing_yaml")]
     pub routing_yaml: Option<String>,
     pub nodes: Option<NodeSelection>,
+    #[serde(alias = "mihomo_template")]
+    pub mihomo_template: Option<String>,
+    #[serde(alias = "singbox_template")]
+    pub singbox_template: Option<String>,
 }
 
 pub async fn create_subscription(
@@ -430,23 +486,23 @@ pub async fn create_subscription(
         Err(r) => return r,
     };
     let rules_name = body.rules.as_deref().unwrap_or("default");
-    if let Some(ref ry) = body.routing_yaml {
-        if !ry.trim().is_empty() {
-            let rf = match RulesFile::parse_yaml(ry) {
-                Ok(r) => r,
-                Err(e) => return json_err(StatusCode::BAD_REQUEST, e.to_string()),
-            };
-            let files = state.db.get_all_files(&state.config.sub_space).unwrap_or_default();
-            if let Err(e) = validate_rules_against_files(&rf, &files) {
-                return json_err(StatusCode::BAD_REQUEST, e.to_string());
-            }
-        }
+    if let Err(e) = validate_subscription_templates_and_routing(
+        &state.db,
+        &state.config.sub_space,
+        rules_name,
+        body.routing_yaml.as_deref(),
+        body.mihomo_template.as_deref(),
+        body.singbox_template.as_deref(),
+    ) {
+        return json_err(StatusCode::BAD_REQUEST, e.to_string());
     }
     match state.db.create_subscription(
         &body.name,
         rules_name,
         body.routing_yaml.as_deref(),
         body.nodes.as_ref(),
+        body.mihomo_template.as_deref(),
+        body.singbox_template.as_deref(),
         &user.email,
     ) {
         Ok((sub, token)) => {
@@ -474,11 +530,33 @@ pub async fn create_subscription(
 #[serde(rename_all = "camelCase")]
 pub struct UpdateSubBody {
     pub rules: Option<String>,
-    #[serde(default, alias = "routing_yaml")]
-    pub routing_yaml: Option<Value>,
-    #[serde(default)]
-    pub nodes: Option<Value>,
+    #[serde(default, alias = "routing_yaml", deserialize_with = "deserialize_optional_string_patch")]
+    pub routing_yaml: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_optional_value_patch")]
+    pub nodes: Option<Option<Value>>,
+    #[serde(default, alias = "mihomo_template", deserialize_with = "deserialize_optional_string_patch")]
+    pub mihomo_template: Option<Option<String>>,
+    #[serde(default, alias = "singbox_template", deserialize_with = "deserialize_optional_string_patch")]
+    pub singbox_template: Option<Option<String>>,
     pub base_version: Option<i64>,
+}
+
+fn deserialize_optional_string_patch<'de, D>(
+    deserializer: D,
+) -> Result<Option<Option<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<String>::deserialize(deserializer).map(Some)
+}
+
+fn deserialize_optional_value_patch<'de, D>(
+    deserializer: D,
+) -> Result<Option<Option<Value>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<Value>::deserialize(deserializer).map(Some)
 }
 
 pub async fn update_subscription(
@@ -491,47 +569,63 @@ pub async fn update_subscription(
         Ok(u) => u,
         Err(r) => return r,
     };
+    let cur = match state.db.get_subscription(&name) {
+        Ok(Some(c)) => c,
+        Ok(None) => return json_err(StatusCode::NOT_FOUND, "not found"),
+        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
     if let Some(base_ver) = body.base_version {
-        if let Ok(Some(cur)) = state.db.get_subscription(&name) {
-            if cur.version != base_ver {
-                return json_err(
-                    StatusCode::CONFLICT,
-                    format!("version conflict: expected {base_ver}, current is {}", cur.version),
-                );
-            }
+        if cur.version != base_ver {
+            return json_err(
+                StatusCode::CONFLICT,
+                format!("version conflict: expected {base_ver}, current is {}", cur.version),
+            );
         }
     }
-    let routing_opt: Option<Option<String>> = match body.routing_yaml {
-        None => None,
-        Some(Value::Null) => Some(None),
-        Some(Value::String(s)) => {
-            if !s.trim().is_empty() {
-                let rf = match RulesFile::parse_yaml(&s) {
-                    Ok(r) => r,
-                    Err(e) => return json_err(StatusCode::BAD_REQUEST, e.to_string()),
-                };
-                let files = state.db.get_all_files(&state.config.sub_space).unwrap_or_default();
-                if let Err(e) = validate_rules_against_files(&rf, &files) {
-                    return json_err(StatusCode::BAD_REQUEST, e.to_string());
-                }
-            }
-            Some(Some(s))
-        }
-        Some(_) => return json_err(StatusCode::BAD_REQUEST, "routingYaml must be a string or null"),
-    };
+    let routing_opt = body.routing_yaml;
+    let mihomo_tpl_opt = body.mihomo_template;
+    let singbox_tpl_opt = body.singbox_template;
     let nodes_opt: Option<Option<NodeSelection>> = match body.nodes {
         None => None,
-        Some(Value::Null) => Some(None),
-        Some(v) => match serde_json::from_value::<NodeSelection>(v) {
+        Some(None) => Some(None),
+        Some(Some(v)) => match serde_json::from_value::<NodeSelection>(v) {
             Ok(ns) => Some(Some(ns)),
             Err(e) => return json_err(StatusCode::BAD_REQUEST, format!("invalid nodes selection: {e}")),
         },
     };
+
+    let next_rules = body.rules.as_deref().unwrap_or(&cur.rules);
+    let next_routing = match &routing_opt {
+        Some(o) => o.as_deref(),
+        None => cur.routing_yaml.as_deref(),
+    };
+    let next_mihomo_tpl = match &mihomo_tpl_opt {
+        Some(o) => o.as_deref(),
+        None => cur.mihomo_template.as_deref(),
+    };
+    let next_singbox_tpl = match &singbox_tpl_opt {
+        Some(o) => o.as_deref(),
+        None => cur.singbox_template.as_deref(),
+    };
+
+    if let Err(e) = validate_subscription_templates_and_routing(
+        &state.db,
+        &state.config.sub_space,
+        next_rules,
+        next_routing,
+        next_mihomo_tpl,
+        next_singbox_tpl,
+    ) {
+        return json_err(StatusCode::BAD_REQUEST, e.to_string());
+    }
+
     match state.db.update_subscription(
         &name,
         body.rules.as_deref(),
         routing_opt.as_ref().map(|o| o.as_deref()),
         nodes_opt.as_ref().map(|o| o.as_ref()),
+        mihomo_tpl_opt.as_ref().map(|o| o.as_deref()),
+        singbox_tpl_opt.as_ref().map(|o| o.as_deref()),
         &user.email,
     ) {
         Ok(Some(sub)) => Json(json!({ "ok": true, "version": sub.version, "subscription": sub })).into_response(),

@@ -5,12 +5,13 @@ import {
   ChevronRight,
   Copy,
   CopyPlus,
+  ExternalLink,
   Eye,
+  FileCode2,
   KeyRound,
   Pencil,
   Plus,
   QrCode,
-  Settings2,
   Trash2,
 } from "lucide-react";
 import QRCode from "qrcode";
@@ -19,15 +20,18 @@ import { toast } from "sonner";
 import {
   checkApi,
   subsApi,
+  templatesApi,
   type AvailableRuleSet,
   type RuleProfileSummary,
   type Run,
   type SubNodeRef,
   type SubSelection,
   type SubscriptionView,
+  type TemplateDefaults,
+  type TemplateSummary,
 } from "../api.js";
+import { BUILTIN_MIHOMO_TEMPLATE, BUILTIN_SINGBOX_TEMPLATE, TEMPLATES_PREFIX } from "../explorer.js";
 import { applyRoutingDoc, parseRoutingDoc, serializeRoutingDoc, type RoutingDoc } from "../routing-editor.js";
-import { ClientDefaultsDialog } from "./ClientDefaultsDialog.js";
 import { RoutingEditor } from "./RoutingEditor.js";
 import {
   AlertDialog,
@@ -51,9 +55,19 @@ interface SubscriptionsData {
   rules: string[];
   ruleSummaries?: RuleProfileSummary[];
   ruleSets?: AvailableRuleSet[];
+  templates?: TemplateSummary[];
+  defaultTemplates?: TemplateDefaults;
   nodes: SubNodeRef[];
   tags: string[];
   subscriptions: SubscriptionView[];
+}
+
+const INHERIT_TEMPLATE = "__inherit__";
+
+function shortTemplateLabel(path: string): string {
+  if (path === BUILTIN_MIHOMO_TEMPLATE) return "base/mihomo.yaml (built-in)";
+  if (path === BUILTIN_SINGBOX_TEMPLATE) return "base/singbox.json (built-in)";
+  return path.startsWith(TEMPLATES_PREFIX) ? path.slice(TEMPLATES_PREFIX.length) : path;
 }
 
 function starterRoutingDoc(): RoutingDoc {
@@ -104,7 +118,11 @@ function matchPreviewNodes(
   return { nodes };
 }
 
-export function SubscriptionsView() {
+export interface SubscriptionsViewProps {
+  onOpenTemplates?: (templatePath?: string) => void;
+}
+
+export function SubscriptionsView({ onOpenTemplates }: SubscriptionsViewProps) {
   const [data, setData] = useState<SubscriptionsData>();
   const [error, setError] = useState<string>();
   const [preview, setPreview] = useState<{ name: string; format: "mihomo" | "singbox"; content: string }>();
@@ -116,7 +134,7 @@ export function SubscriptionsView() {
   }>();
   const [editing, setEditing] = useState<SubscriptionView | "new">();
   const [confirmAction, setConfirmAction] = useState<{ kind: "rotate" | "delete"; name: string }>();
-  const [showDefaults, setShowDefaults] = useState(false);
+  const [defaultsBusy, setDefaultsBusy] = useState<"mihomo" | "singbox" | undefined>();
 
   const [runs, setRuns] = useState<Run[]>([]);
   const [checkingSubs, setCheckingSubs] = useState<Record<string, boolean>>({});
@@ -131,12 +149,24 @@ export function SubscriptionsView() {
   const [fInclude, setFInclude] = useState("");
   const [fExclude, setFExclude] = useState("");
   const [fShowRegex, setFShowRegex] = useState(false);
+  const [fMihomoTemplate, setFMihomoTemplate] = useState<string>(INHERIT_TEMPLATE);
+  const [fSingboxTemplate, setFSingboxTemplate] = useState<string>(INHERIT_TEMPLATE);
   const [fRoutingDoc, setFRoutingDoc] = useState<RoutingDoc>(() => starterRoutingDoc());
   const [fOrigRoutingYaml, setFOrigRoutingYaml] = useState<string>();
   const [fRoutingUnsupported, setFRoutingUnsupported] = useState<string>();
   const [fBusy, setFBusy] = useState(false);
 
   const availableRuleSets = useMemo<AvailableRuleSet[]>(() => data?.ruleSets ?? [], [data?.ruleSets]);
+  const mihomoTemplates = useMemo<TemplateSummary[]>(
+    () => (data?.templates ?? []).filter((t) => t.client === "mihomo"),
+    [data?.templates],
+  );
+  const singboxTemplates = useMemo<TemplateSummary[]>(
+    () => (data?.templates ?? []).filter((t) => t.client === "singbox"),
+    [data?.templates],
+  );
+  const effectiveDefaultMihomo = data?.defaultTemplates?.mihomo || BUILTIN_MIHOMO_TEMPLATE;
+  const effectiveDefaultSingbox = data?.defaultTemplates?.singbox || BUILTIN_SINGBOX_TEMPLATE;
 
   const draftFilter = useMemo<SubSelection | undefined>(() => {
     if (fNodeMode === "all") return undefined;
@@ -292,6 +322,8 @@ export function SubscriptionsView() {
     setFInclude(src.nodes?.include ?? "");
     setFExclude(src.nodes?.exclude ?? "");
     setFShowRegex(!!(src.nodes?.include || src.nodes?.exclude));
+    setFMihomoTemplate(src.mihomoTemplate ?? INHERIT_TEMPLATE);
+    setFSingboxTemplate(src.singboxTemplate ?? INHERIT_TEMPLATE);
     loadRoutingIntoForm(src.routingYaml);
   }
 
@@ -310,6 +342,8 @@ export function SubscriptionsView() {
       setFInclude("");
       setFExclude("");
       setFShowRegex(false);
+      setFMihomoTemplate(INHERIT_TEMPLATE);
+      setFSingboxTemplate(INHERIT_TEMPLATE);
       loadRoutingIntoForm(undefined);
     }
   }
@@ -330,11 +364,33 @@ export function SubscriptionsView() {
       setFInclude("");
       setFExclude("");
       setFShowRegex(false);
+      setFMihomoTemplate(INHERIT_TEMPLATE);
+      setFSingboxTemplate(INHERIT_TEMPLATE);
       loadRoutingIntoForm(undefined);
       return;
     }
     const src = data?.subscriptions.find((s) => s.name === val);
     if (src) applySourceSub(src);
+  }
+
+  async function updateGlobalDefault(client: "mihomo" | "singbox", value: string) {
+    const builtInPath = client === "mihomo" ? BUILTIN_MIHOMO_TEMPLATE : BUILTIN_SINGBOX_TEMPLATE;
+    const nextVal = value === builtInPath ? null : value;
+    setDefaultsBusy(client);
+    setError(undefined);
+    try {
+      await templatesApi.updateDefaults(client === "mihomo" ? { mihomo: nextVal } : { singbox: nextVal });
+      await load();
+      toast.success(
+        `Updated global default ${client === "mihomo" ? "Mihomo" : "sing-box"} template to ${shortTemplateLabel(value)}`,
+      );
+    } catch (e) {
+      const msg = (e as Error).message;
+      setError(msg);
+      toast.error(msg);
+    } finally {
+      setDefaultsBusy(undefined);
+    }
   }
 
   function toggleArr(arr: string[], setter: (next: string[]) => void, val: string) {
@@ -351,14 +407,23 @@ export function SubscriptionsView() {
         : fOrigRoutingYaml
           ? applyRoutingDoc(fOrigRoutingYaml, fRoutingDoc)
           : serializeRoutingDoc(fRoutingDoc);
+      const mihomoTemplate = fMihomoTemplate === INHERIT_TEMPLATE ? null : fMihomoTemplate;
+      const singboxTemplate = fSingboxTemplate === INHERIT_TEMPLATE ? null : fSingboxTemplate;
       if (editing === "new") {
-        await subsApi.create(fName.trim(), { routingYaml, nodes: draftFilter });
+        await subsApi.create(fName.trim(), {
+          routingYaml,
+          nodes: draftFilter,
+          mihomoTemplate,
+          singboxTemplate,
+        });
         toast.success(`Created subscription "${fName.trim()}"`);
       } else {
         await subsApi.update(editing.name, {
           rules: editing.rules,
           routingYaml,
           nodes: draftFilter,
+          mihomoTemplate,
+          singboxTemplate,
           baseVersion: editing.version,
         });
         toast.success(`Updated subscription "${editing.name}"`);
@@ -426,18 +491,104 @@ export function SubscriptionsView() {
           <div>
             <h2 className="text-base font-semibold">Subscriptions ({data?.subscriptions.length ?? 0})</h2>
             <p className="text-xs text-muted-foreground">
-              Each subscription defines its own <strong>Nodes</strong> and <strong>Routing</strong> rules, and serves live Mihomo &amp; sing-box URLs and QR codes.
+              Each subscription defines its own <strong>Nodes</strong>, <strong>Templates</strong>, and <strong>Routing</strong> rules, and serves live Mihomo &amp; sing-box URLs and QR codes.
             </p>
           </div>
           <div className="flex items-center gap-2">
-            <Button variant="ghost" size="sm" onClick={() => setShowDefaults(true)} title="Edit built-in Mihomo & sing-box base templates">
-              <Settings2 className="h-3.5 w-3.5" />
-              Client Defaults
-            </Button>
+            {onOpenTemplates && (
+              <Button variant="outline" size="sm" onClick={() => onOpenTemplates()}>
+                <FileCode2 className="h-3.5 w-3.5" />
+                Manage Templates
+              </Button>
+            )}
             <Button size="sm" onClick={() => openNew()}>
               <Plus className="h-3.5 w-3.5" />
               New Subscription
             </Button>
+          </div>
+        </div>
+
+        {/* Global Default Templates */}
+        <div className="rounded-lg border bg-card px-3 py-3 sm:px-4">
+          <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-xs font-semibold">Global Default Templates</h3>
+              <p className="text-[11px] text-muted-foreground">
+                Used by subscriptions that do not override a client template. Built-in base templates are read-only; duplicate them in{" "}
+                <code className="rounded bg-muted px-1 py-0.5">templates/</code> to customize.
+              </p>
+            </div>
+          </div>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="flex flex-col gap-1">
+              <label className="text-[11px] font-medium text-muted-foreground">Mihomo default (.yaml)</label>
+              <div className="flex items-center gap-1.5">
+                <Select
+                  value={effectiveDefaultMihomo}
+                  disabled={defaultsBusy === "mihomo"}
+                  onValueChange={(v) => void updateGlobalDefault("mihomo", v)}
+                >
+                  <SelectTrigger className="h-8 flex-1 font-mono text-xs">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {mihomoTemplates.map((t) => (
+                      <SelectItem key={t.path} value={t.path} className="font-mono text-xs">
+                        {shortTemplateLabel(t.path)}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                {onOpenTemplates && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="icon-xs"
+                    className="h-8 w-8 shrink-0"
+                    title={`Open ${effectiveDefaultMihomo}`}
+                    aria-label={`Open ${effectiveDefaultMihomo}`}
+                    onClick={() => onOpenTemplates(effectiveDefaultMihomo)}
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                  </Button>
+                )}
+              </div>
+            </div>
+
+            <div className="flex flex-col gap-1">
+              <label className="text-[11px] font-medium text-muted-foreground">sing-box default (.json)</label>
+              <div className="flex items-center gap-1.5">
+                <Select
+                  value={effectiveDefaultSingbox}
+                  disabled={defaultsBusy === "singbox"}
+                  onValueChange={(v) => void updateGlobalDefault("singbox", v)}
+                >
+                  <SelectTrigger className="h-8 flex-1 font-mono text-xs">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {singboxTemplates.map((t) => (
+                      <SelectItem key={t.path} value={t.path} className="font-mono text-xs">
+                        {shortTemplateLabel(t.path)}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                {onOpenTemplates && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="icon-xs"
+                    className="h-8 w-8 shrink-0"
+                    title={`Open ${effectiveDefaultSingbox}`}
+                    aria-label={`Open ${effectiveDefaultSingbox}`}
+                    onClick={() => onOpenTemplates(effectiveDefaultSingbox)}
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                  </Button>
+                )}
+              </div>
+            </div>
           </div>
         </div>
 
@@ -500,6 +651,34 @@ export function SubscriptionsView() {
                     {s.error && <span className="text-destructive"> · {s.error}</span>}
                     {rs?.error && rs.error !== s.error && <span className="text-destructive"> · {rs.error}</span>}
                   </p>
+
+                  <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+                    <span>Templates:</span>
+                    <Badge
+                      variant={s.mihomoTemplate ? "secondary" : "outline"}
+                      className="font-mono text-[10px]"
+                      title={
+                        s.mihomoTemplate
+                          ? `Per-subscription Mihomo template override: ${s.mihomoTemplate}`
+                          : `Inheriting global default Mihomo template: ${s.effectiveTemplates?.mihomo ?? effectiveDefaultMihomo}`
+                      }
+                    >
+                      M: {shortTemplateLabel(s.effectiveTemplates?.mihomo ?? effectiveDefaultMihomo)}
+                      {s.mihomoTemplate ? " (custom)" : " (default)"}
+                    </Badge>
+                    <Badge
+                      variant={s.singboxTemplate ? "secondary" : "outline"}
+                      className="font-mono text-[10px]"
+                      title={
+                        s.singboxTemplate
+                          ? `Per-subscription sing-box template override: ${s.singboxTemplate}`
+                          : `Inheriting global default sing-box template: ${s.effectiveTemplates?.singbox ?? effectiveDefaultSingbox}`
+                      }
+                    >
+                      S: {shortTemplateLabel(s.effectiveTemplates?.singbox ?? effectiveDefaultSingbox)}
+                      {s.singboxTemplate ? " (custom)" : " (default)"}
+                    </Badge>
+                  </div>
 
                   {rs && rsRuleSets.length > 0 && (
                     <div className="mt-1.5 flex flex-wrap items-center gap-1">
@@ -773,8 +952,71 @@ export function SubscriptionsView() {
             </div>
 
             <div className="flex flex-col gap-2 border-t pt-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="text-xs font-semibold">
+                  {editing === "new" ? "3. Templates" : "2. Templates"}
+                </label>
+                {onOpenTemplates && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    onClick={() => {
+                      setEditing(undefined);
+                      onOpenTemplates();
+                    }}
+                  >
+                    <FileCode2 className="h-3 w-3" />
+                    Manage Templates
+                  </Button>
+                )}
+              </div>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="flex flex-col gap-1">
+                  <label className="text-[11px] font-medium text-muted-foreground">Mihomo template (.yaml)</label>
+                  <Select value={fMihomoTemplate} onValueChange={setFMihomoTemplate}>
+                    <SelectTrigger className="h-8 font-mono text-xs">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value={INHERIT_TEMPLATE} className="text-xs">
+                        Inherit global default ({shortTemplateLabel(effectiveDefaultMihomo)})
+                      </SelectItem>
+                      {mihomoTemplates.map((t) => (
+                        <SelectItem key={t.path} value={t.path} className="font-mono text-xs">
+                          {shortTemplateLabel(t.path)}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="flex flex-col gap-1">
+                  <label className="text-[11px] font-medium text-muted-foreground">sing-box template (.json)</label>
+                  <Select value={fSingboxTemplate} onValueChange={setFSingboxTemplate}>
+                    <SelectTrigger className="h-8 font-mono text-xs">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value={INHERIT_TEMPLATE} className="text-xs">
+                        Inherit global default ({shortTemplateLabel(effectiveDefaultSingbox)})
+                      </SelectItem>
+                      {singboxTemplates.map((t) => (
+                        <SelectItem key={t.path} value={t.path} className="font-mono text-xs">
+                          {shortTemplateLabel(t.path)}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
+              <p className="text-[11px] text-muted-foreground">
+                Leave on <strong>Inherit global default</strong> to track the global setting, or pick a specific template (including pinning the built-in base) for this subscription alone.
+              </p>
+            </div>
+
+            <div className="flex flex-col gap-2 border-t pt-4">
               <label className="text-xs font-semibold">
-                {editing === "new" ? "3. Routing" : "2. Routing"}
+                {editing === "new" ? "4. Routing" : "3. Routing"}
               </label>
               {fRoutingUnsupported ? (
                 <div className="flex items-start justify-between gap-3 rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-xs">
@@ -823,8 +1065,6 @@ export function SubscriptionsView() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-
-      {showDefaults && <ClientDefaultsDialog onClose={() => setShowDefaults(false)} />}
 
       {/* QR Code Dialog */}
       <Dialog open={!!qrState} onOpenChange={(open) => !open && setQrState(undefined)}>

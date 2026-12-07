@@ -1,4 +1,38 @@
-import type { StoredFile } from "./api.js";
+import type { StoredFile, TemplateBuiltInItem, TemplateClient, TemplateDefaults } from "./api.js";
+
+export const TEMPLATES_PREFIX = "templates/";
+export const BUILTIN_TEMPLATE_PREFIX = "templates/base/";
+export const BUILTIN_MIHOMO_TEMPLATE = "templates/base/mihomo.yaml";
+export const BUILTIN_SINGBOX_TEMPLATE = "templates/base/singbox.json";
+
+export function isBuiltinTemplatePath(path: string): boolean {
+  const clean = path.replace(/^\/+/, "");
+  return clean === "templates/base" || clean.startsWith(BUILTIN_TEMPLATE_PREFIX);
+}
+
+export function isTemplatePath(path: string): boolean {
+  return path.startsWith(TEMPLATES_PREFIX);
+}
+
+export function templateClientForPath(path: string): TemplateClient | undefined {
+  if (!path.startsWith(TEMPLATES_PREFIX)) return undefined;
+  const lower = path.toLowerCase();
+  if (lower.endsWith(".yaml") || lower.endsWith(".yml")) return "mihomo";
+  if (lower.endsWith(".json")) return "singbox";
+  return undefined;
+}
+
+export function builtInTemplateToStoredFile(item: TemplateBuiltInItem): StoredFile {
+  return {
+    path: item.path,
+    content: item.content,
+    version: 0,
+    updated_at: "",
+    updated_by: "built-in",
+    readOnly: true,
+    builtIn: true,
+  };
+}
 
 export interface ExplorerTreeNode {
   key: string;
@@ -32,27 +66,38 @@ export type ExplorerNodeData =
   | {
       kind: "folder";
       dir: string;
+      readOnly?: boolean;
     }
   | {
       kind: "file";
       file: StoredFile;
       label: string;
       prefix: string;
-      tag?: "local" | "remote" | "override" | "common";
+      tag?: "local" | "remote" | "override" | "common" | "mihomo" | "singbox";
+      readOnly?: boolean;
+      builtIn?: boolean;
+      isDefault?: boolean;
       inherited?: boolean;
       unlayered?: boolean;
     };
 
-/** Group proxy-space files into the three VS Code explorer sections; legacy nodes/subscriptions/lists are hidden. */
+/** Group proxy-space files into explorer sections; legacy nodes/subscriptions/lists/base are hidden. */
 export function groupProxyFiles(files: Iterable<StoredFile>): ProxyGroups {
   const routing: StoredFile[] = [];
   const ruleSets: StoredFile[] = [];
   const templates: StoredFile[] = [];
   for (const f of files) {
-    if (f.path.startsWith("subscriptions/") || f.path.startsWith("lists/") || f.path.startsWith("config/")) continue;
+    if (
+      f.path.startsWith("subscriptions/") ||
+      f.path.startsWith("lists/") ||
+      f.path.startsWith("config/") ||
+      f.path.startsWith("base/")
+    ) {
+      continue;
+    }
     if (f.path.startsWith("rules/")) routing.push(f);
     else if (f.path.startsWith("rule-sets/")) ruleSets.push(f);
-    else templates.push(f);
+    else if (f.path.startsWith(TEMPLATES_PREFIX)) templates.push(f);
   }
   const byPath = (a: StoredFile, b: StoredFile) => a.path.localeCompare(b.path);
   routing.sort(byPath);
@@ -102,8 +147,8 @@ export function validateFolderName(raw: string, section?: "routing" | "ruleSets"
   if (!trimmed) return "Folder name cannot be empty.";
   const segments = trimmed.split("/");
   if (segments.length > 5) return "Folder nesting is too deep (max 5 levels).";
-  if (section === "templates" && RESERVED_TEMPLATE_ROOTS.has(segments[0]!)) {
-    return `"${segments[0]}" is a reserved folder name in TEMPLATES.`;
+  if (section === "templates" && segments[0] === "base") {
+    return `"base" is reserved for built-in read-only templates.`;
   }
   for (const seg of segments) {
     if (!seg || seg === "." || seg === ".." || /[\\<>:"|?*\x00-\x1f]/.test(seg) || seg.length > 64) {
@@ -124,11 +169,15 @@ export function canMoveFileToDir(space: string, sourcePath: string, targetDir: s
   const currentDir = slash >= 0 ? sourcePath.slice(0, slash + 1) : "";
   if (currentDir === normalizedDir) return false;
   if (space !== "proxy") return true;
+  if (isBuiltinTemplatePath(sourcePath)) return false;
   if (sourcePath.startsWith("rules/")) return normalizedDir.startsWith("rules/");
   if (sourcePath.startsWith("rule-sets/")) return normalizedDir.startsWith("rule-sets/");
   if (sourcePath.startsWith("lists/")) return normalizedDir.startsWith("lists/");
+  if (sourcePath.startsWith(TEMPLATES_PREFIX)) {
+    return normalizedDir.startsWith(TEMPLATES_PREFIX) && !isBuiltinTemplatePath(normalizedDir);
+  }
   const targetRoot = normalizedDir.split("/")[0] ?? "";
-  return !RESERVED_TEMPLATE_ROOTS.has(targetRoot);
+  return !RESERVED_TEMPLATE_ROOTS.has(targetRoot) && targetRoot !== "templates";
 }
 
 /** Lightweight label for rule-store files so the explorer shows local vs remote at a glance. */
@@ -153,18 +202,54 @@ function fileIcon(path: string): string {
   return "pi pi-file-edit";
 }
 
-/** Build nested ExplorerTreeNode[] for the Proxy Rule Sets explorer (routing lives in Subscriptions; base templates are built-in). */
-export function buildProxyTreeNodes(files: Iterable<StoredFile>, extraDirs: Iterable<string> = []): PrimeTreeNode[] {
+/** Build nested ExplorerTreeNode[] for the Proxy explorer (RULE SETS + TEMPLATES). */
+export function buildProxyTreeNodes(
+  files: Iterable<StoredFile>,
+  extraDirs: Iterable<string> = [],
+  opts?: {
+    builtInTemplates?: TemplateBuiltInItem[];
+    defaultTemplates?: TemplateDefaults;
+  },
+): PrimeTreeNode[] {
   const g = groupProxyFiles(files);
   const ruleSetDirs: string[] = [];
+  const templateDirs: string[] = [];
   for (const raw of extraDirs) {
     const clean = raw.replace(/^\/+|\/+$/g, "");
     if (!clean) continue;
     if (clean.startsWith("rule-sets/")) {
       const rel = clean.slice("rule-sets/".length);
       if (rel) ruleSetDirs.push(rel);
+    } else if (clean.startsWith(TEMPLATES_PREFIX)) {
+      const rel = clean.slice(TEMPLATES_PREFIX.length);
+      if (rel && rel !== "base" && !rel.startsWith("base/")) {
+        templateDirs.push(rel);
+      }
     }
   }
+
+  const effectiveDefaultMihomo = opts?.defaultTemplates?.mihomo || BUILTIN_MIHOMO_TEMPLATE;
+  const effectiveDefaultSingbox = opts?.defaultTemplates?.singbox || BUILTIN_SINGBOX_TEMPLATE;
+
+  const builtInFiles = (opts?.builtInTemplates ?? []).map(builtInTemplateToStoredFile);
+  const templateEntries = [...builtInFiles, ...g.templates.filter((f) => !isBuiltinTemplatePath(f.path))]
+    .sort((a, b) => a.path.localeCompare(b.path))
+    .map((f) => {
+      const client = templateClientForPath(f.path);
+      const isDefault =
+        (client === "mihomo" && f.path === effectiveDefaultMihomo) ||
+        (client === "singbox" && f.path === effectiveDefaultSingbox);
+      return {
+        file: f,
+        rel: f.path.slice(TEMPLATES_PREFIX.length),
+        prefix: TEMPLATES_PREFIX,
+        tag: client,
+        readOnly: Boolean(f.readOnly),
+        builtIn: Boolean(f.builtIn),
+        isDefault,
+      };
+    });
+
   return [
     {
       key: "sec:ruleSets",
@@ -183,6 +268,19 @@ export function buildProxyTreeNodes(files: Iterable<StoredFile>, extraDirs: Iter
         "rule-sets/",
         ruleSetDirs,
       ),
+    },
+    {
+      key: "sec:templates",
+      label: "TEMPLATES",
+      icon: "pi pi-file",
+      selectable: false,
+      data: {
+        kind: "section",
+        section: "templates",
+        dir: TEMPLATES_PREFIX,
+        count: templateEntries.length,
+      } satisfies ExplorerNodeData,
+      children: buildRelativeTreeNodes(templateEntries, "sec:templates:", TEMPLATES_PREFIX, templateDirs),
     },
   ];
 }
@@ -218,7 +316,17 @@ export function buildGenericTreeNodes(stored: Map<string, StoredFile>, extraDirs
 
 /** Build a nested ExplorerTreeNode[] from relative paths inside a section or dotfiles layer. */
 export function buildRelativeTreeNodes(
-  entries: { file: StoredFile; rel: string; prefix: string; tag?: "local" | "remote" | "override" | "common"; inherited?: boolean; unlayered?: boolean }[],
+  entries: {
+    file: StoredFile;
+    rel: string;
+    prefix: string;
+    tag?: "local" | "remote" | "override" | "common" | "mihomo" | "singbox";
+    readOnly?: boolean;
+    builtIn?: boolean;
+    isDefault?: boolean;
+    inherited?: boolean;
+    unlayered?: boolean;
+  }[],
   keyPrefix: string,
   dirPrefix = "",
   extraDirs: Iterable<string> = [],
@@ -228,12 +336,17 @@ export function buildRelativeTreeNodes(
   const convert = (nodes: TreeNode[]): PrimeTreeNode[] =>
     nodes.map((n) => {
       if (n.children) {
+        const dir = `${dirPrefix}${n.path}/`;
         return {
           key: `${keyPrefix}dir:${n.path}`,
           label: n.name,
           icon: "pi pi-folder",
           selectable: false,
-          data: { kind: "folder", dir: `${dirPrefix}${n.path}/` } satisfies ExplorerNodeData,
+          data: {
+            kind: "folder",
+            dir,
+            readOnly: isBuiltinTemplatePath(dir),
+          } satisfies ExplorerNodeData,
           children: convert(n.children),
         };
       }
@@ -251,6 +364,9 @@ export function buildRelativeTreeNodes(
           label: n.name,
           prefix: filePrefix,
           tag: e.tag,
+          readOnly: e.readOnly,
+          builtIn: e.builtIn,
+          isDefault: e.isDefault,
           inherited: e.inherited,
           unlayered: e.unlayered,
         } satisfies ExplorerNodeData,

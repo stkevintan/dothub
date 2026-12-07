@@ -2,11 +2,17 @@
 
 use crate::crypto::{decrypt_text as decrypt, encrypt_text as encrypt, random_token, sha256_hex};
 use crate::schema::{is_valid_rules_name, is_valid_sub_name, NodeSelection, ProxyNode};
+use crate::templates::{
+    normalize_default_template, normalize_sub_template_override, template_matches_builtin,
+    TemplateClient, LEGACY_MIHOMO_BASE_PATH, LEGACY_SINGBOX_BASE_PATH,
+    SETTING_DEFAULT_MIHOMO_TEMPLATE, SETTING_DEFAULT_SINGBOX_TEMPLATE,
+    SETTING_LEGACY_BASE_MIGRATED,
+};
 use anyhow::{anyhow, bail, Context, Result};
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -16,6 +22,15 @@ const MIGRATIONS: &[(&str, &str)] = &[
     ("0003_nodes_and_subs.sql", include_str!("../migrations/0003_nodes_and_subs.sql")),
     ("0004_dotfiles_tokens.sql", include_str!("../migrations/0004_dotfiles_tokens.sql")),
     ("0005_sub_routing_yaml.sql", include_str!("../migrations/0005_sub_routing_yaml.sql")),
+    ("0006_proxy_settings.sql", include_str!("../migrations/0006_proxy_settings.sql")),
+    (
+        "0007_sub_mihomo_template.sql",
+        include_str!("../migrations/0007_sub_mihomo_template.sql"),
+    ),
+    (
+        "0008_sub_singbox_template.sql",
+        include_str!("../migrations/0008_sub_singbox_template.sql"),
+    ),
 ];
 
 type NodeRow = (String, String, String, String, i64, String, String, String);
@@ -23,6 +38,8 @@ type SubRow = (
     String,
     i64,
     String,
+    Option<String>,
+    Option<String>,
     Option<String>,
     Option<String>,
     String,
@@ -107,6 +124,12 @@ impl StoredNode {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct DefaultTemplates {
+    pub mihomo: Option<String>,
+    pub singbox: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct StoredSubscription {
     pub name: String,
@@ -114,6 +137,8 @@ pub struct StoredSubscription {
     pub rules: String,
     pub routing_yaml: Option<String>,
     pub nodes: Option<NodeSelection>,
+    pub mihomo_template: Option<String>,
+    pub singbox_template: Option<String>,
     pub token_prefix: String,
     #[serde(skip_serializing)]
     pub token: Option<String>,
@@ -355,73 +380,196 @@ impl Db {
         Ok(changed > 0)
     }
 
-    pub fn rename_file(
+    /// Atomically rename one or more files in `space`, optionally updating global default and
+    /// per-subscription template references when moving files under `templates/`.
+    pub fn rename_files_batch(
         &self,
         space: &str,
-        from: &str,
-        to: &str,
+        pairs: &[(String, String)],
+        update_template_refs: bool,
         author: &str,
-    ) -> Result<StoredFile> {
-        if !is_valid_path(from) || !is_valid_path(to) {
-            bail!("invalid path");
+    ) -> Result<(Vec<StoredFile>, usize)> {
+        if pairs.is_empty() {
+            return Ok((Vec::new(), 0));
         }
-        if from == to {
-            bail!("destination is the same as source");
+        let mut from_set = HashSet::with_capacity(pairs.len());
+        let mut to_set = HashSet::with_capacity(pairs.len());
+        for (from, to) in pairs {
+            if !is_valid_path(from) || !is_valid_path(to) {
+                bail!("invalid path");
+            }
+            if from == to {
+                bail!("destination is the same as source");
+            }
+            if !from_set.insert(from.as_str()) {
+                bail!("duplicate source path: {from}");
+            }
+            if !to_set.insert(to.as_str()) {
+                bail!("duplicate destination path: {to}");
+            }
         }
         let now = now_iso();
         let conn = self.conn.lock().unwrap();
         let tx = conn.unchecked_transaction()?;
-        let cur: Option<String> = tx
-            .query_row(
-                "SELECT content FROM files WHERE space = ?1 AND path = ?2",
-                params![space, from],
-                |r| r.get(0),
-            )
-            .optional()?;
-        let Some(content) = cur else {
-            bail!("not found");
-        };
-        let exists: Option<i32> = tx
-            .query_row(
-                "SELECT 1 FROM files WHERE space = ?1 AND path = ?2",
-                params![space, to],
-                |r| r.get(0),
-            )
-            .optional()?;
-        if exists.is_some() {
-            bail!("target already exists: {to}");
+
+        let mut loaded: Vec<(String, String, String)> = Vec::with_capacity(pairs.len());
+        for (from, to) in pairs {
+            let cur: Option<String> = tx
+                .query_row(
+                    "SELECT content FROM files WHERE space = ?1 AND path = ?2",
+                    params![space, from],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let Some(content) = cur else {
+                bail!("not found");
+            };
+            if !from_set.contains(to.as_str()) {
+                let exists: Option<i32> = tx
+                    .query_row(
+                        "SELECT 1 FROM files WHERE space = ?1 AND path = ?2",
+                        params![space, to],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                if exists.is_some() {
+                    bail!("target already exists: {to}");
+                }
+            }
+            loaded.push((from.clone(), to.clone(), content));
         }
-        let to_ver = Self::next_file_version(&tx, space, to)?;
-        let from_ver = Self::next_file_version(&tx, space, from)?;
-        tx.execute(
-            "INSERT INTO files (space, path, content, version, updated_at, updated_by)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![space, to, content, to_ver, now, author],
-        )?;
-        tx.execute(
-            "DELETE FROM files WHERE space = ?1 AND path = ?2",
-            params![space, from],
-        )?;
-        tx.execute(
-            "INSERT INTO file_versions (space, path, version, content, deleted, updated_at, updated_by)
-             VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6)",
-            params![space, to, to_ver, content, now, author],
-        )?;
-        tx.execute(
-            "INSERT INTO file_versions (space, path, version, content, deleted, updated_at, updated_by)
-             VALUES (?1, ?2, ?3, NULL, 1, ?4, ?5)",
-            params![space, from, from_ver, now, author],
-        )?;
+
+        // Delete all sources first so swap/overlapping target names don't collide on PK.
+        for (from, _, _) in &loaded {
+            tx.execute(
+                "DELETE FROM files WHERE space = ?1 AND path = ?2",
+                params![space, from],
+            )?;
+            let from_ver = Self::next_file_version(&tx, space, from)?;
+            tx.execute(
+                "INSERT INTO file_versions (space, path, version, content, deleted, updated_at, updated_by)
+                 VALUES (?1, ?2, ?3, NULL, 1, ?4, ?5)",
+                params![space, from, from_ver, now, author],
+            )?;
+        }
+
+        let mut moved = Vec::with_capacity(loaded.len());
+        for (_, to, content) in &loaded {
+            let to_ver = Self::next_file_version(&tx, space, to)?;
+            tx.execute(
+                "INSERT INTO files (space, path, content, version, updated_at, updated_by)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![space, to, content, to_ver, now, author],
+            )?;
+            tx.execute(
+                "INSERT INTO file_versions (space, path, version, content, deleted, updated_at, updated_by)
+                 VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6)",
+                params![space, to, to_ver, content, now, author],
+            )?;
+            moved.push(StoredFile {
+                path: to.clone(),
+                content: content.clone(),
+                version: to_ver,
+                sha256: sha256_hex(content),
+                updated_at: now.clone(),
+                updated_by: author.to_string(),
+            });
+        }
+
+        let mut updated_refs = 0usize;
+        if update_template_refs {
+            for (from, to, _) in &loaded {
+                updated_refs += tx.execute(
+                    "UPDATE proxy_settings SET value = ?1, updated_at = ?2, updated_by = ?3
+                     WHERE key IN (?4, ?5) AND value = ?6",
+                    params![
+                        to,
+                        now,
+                        author,
+                        SETTING_DEFAULT_MIHOMO_TEMPLATE,
+                        SETTING_DEFAULT_SINGBOX_TEMPLATE,
+                        from
+                    ],
+                )?;
+                updated_refs += tx.execute(
+                    "UPDATE proxy_subscriptions
+                     SET mihomo_template = ?1, version = version + 1, updated_at = ?2, updated_by = ?3
+                     WHERE mihomo_template = ?4",
+                    params![to, now, author, from],
+                )?;
+                updated_refs += tx.execute(
+                    "UPDATE proxy_subscriptions
+                     SET singbox_template = ?1, version = version + 1, updated_at = ?2, updated_by = ?3
+                     WHERE singbox_template = ?4",
+                    params![to, now, author, from],
+                )?;
+            }
+        }
+
         tx.commit()?;
-        let sha = sha256_hex(&content);
-        Ok(StoredFile {
-            path: to.to_string(),
-            content,
-            version: to_ver,
-            sha256: sha,
-            updated_at: now,
-            updated_by: author.to_string(),
+        Ok((moved, updated_refs))
+    }
+
+    // -----------------------------------------------------------------------
+    // Proxy settings (schema: proxy_settings(key, value, updated_at, updated_by))
+    // -----------------------------------------------------------------------
+
+    pub fn get_setting(&self, key: &str) -> Result<Option<String>> {
+        let conn = self.conn.lock().unwrap();
+        let val: Option<String> = conn
+            .query_row(
+                "SELECT value FROM proxy_settings WHERE key = ?1",
+                params![key],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(val)
+    }
+
+    pub fn set_setting(&self, key: &str, value: Option<&str>, author: &str) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        match value.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(v) => {
+                let now = now_iso();
+                conn.execute(
+                    "INSERT INTO proxy_settings (key, value, updated_at, updated_by)
+                     VALUES (?1, ?2, ?3, ?4)
+                     ON CONFLICT(key) DO UPDATE SET
+                       value = excluded.value, updated_at = excluded.updated_at, updated_by = excluded.updated_by",
+                    params![key, v, now, author],
+                )?;
+            }
+            None => {
+                conn.execute("DELETE FROM proxy_settings WHERE key = ?1", params![key])?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn get_default_templates(&self) -> Result<DefaultTemplates> {
+        let mihomo = self.get_setting(SETTING_DEFAULT_MIHOMO_TEMPLATE)?;
+        let singbox = self.get_setting(SETTING_DEFAULT_SINGBOX_TEMPLATE)?;
+        Ok(DefaultTemplates {
+            mihomo: normalize_default_template(TemplateClient::Mihomo, mihomo.as_deref()),
+            singbox: normalize_default_template(TemplateClient::Singbox, singbox.as_deref()),
         })
+    }
+
+    pub fn set_default_templates(
+        &self,
+        mihomo: Option<Option<&str>>,
+        singbox: Option<Option<&str>>,
+        author: &str,
+    ) -> Result<DefaultTemplates> {
+        if let Some(opt) = mihomo {
+            let norm = normalize_default_template(TemplateClient::Mihomo, opt);
+            self.set_setting(SETTING_DEFAULT_MIHOMO_TEMPLATE, norm.as_deref(), author)?;
+        }
+        if let Some(opt) = singbox {
+            let norm = normalize_default_template(TemplateClient::Singbox, opt);
+            self.set_setting(SETTING_DEFAULT_SINGBOX_TEMPLATE, norm.as_deref(), author)?;
+        }
+        self.get_default_templates()
     }
 
     pub fn list_history(&self, space: &str, path: &str, limit: usize) -> Result<Vec<FileVersion>> {
@@ -688,7 +836,19 @@ impl Db {
     }
 
     fn parse_sub_row(&self, row: SubRow) -> StoredSubscription {
-        let (name, version, rules, routing_yaml, nodes_json, token_enc, token_hash, updated_at, updated_by) = row;
+        let (
+            name,
+            version,
+            rules,
+            routing_yaml,
+            nodes_json,
+            mihomo_template,
+            singbox_template,
+            token_enc,
+            token_hash,
+            updated_at,
+            updated_by,
+        ) = row;
         let nodes = nodes_json.and_then(|j| serde_json::from_str::<NodeSelection>(&j).ok());
         let token = self.decrypt_token_opt(&token_enc);
         let token_prefix = token
@@ -703,6 +863,8 @@ impl Db {
             rules,
             routing_yaml: routing_yaml.filter(|s| !s.trim().is_empty()),
             nodes: nodes.filter(|n| !n.is_empty()),
+            mihomo_template: normalize_sub_template_override(mihomo_template.as_deref()),
+            singbox_template: normalize_sub_template_override(singbox_template.as_deref()),
             token_prefix,
             token,
             updated_at,
@@ -713,7 +875,8 @@ impl Db {
     pub fn list_subscriptions(&self) -> Result<Vec<StoredSubscription>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT name, version, rules, routing_yaml, nodes_json, token_enc, token_hash, updated_at, updated_by
+            "SELECT name, version, rules, routing_yaml, nodes_json, mihomo_template, singbox_template,
+                    token_enc, token_hash, updated_at, updated_by
              FROM proxy_subscriptions ORDER BY name",
         )?;
         let raw: Vec<SubRow> = stmt
@@ -728,6 +891,8 @@ impl Db {
                     r.get(6)?,
                     r.get(7)?,
                     r.get(8)?,
+                    r.get(9)?,
+                    r.get(10)?,
                 ))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -740,7 +905,8 @@ impl Db {
         let conn = self.conn.lock().unwrap();
         let raw: Option<SubRow> = conn
             .query_row(
-                "SELECT name, version, rules, routing_yaml, nodes_json, token_enc, token_hash, updated_at, updated_by
+                "SELECT name, version, rules, routing_yaml, nodes_json, mihomo_template, singbox_template,
+                        token_enc, token_hash, updated_at, updated_by
                  FROM proxy_subscriptions WHERE name = ?1",
                 params![name],
                 |r| {
@@ -754,6 +920,8 @@ impl Db {
                         r.get(6)?,
                         r.get(7)?,
                         r.get(8)?,
+                        r.get(9)?,
+                        r.get(10)?,
                     ))
                 },
             )
@@ -767,7 +935,8 @@ impl Db {
         let conn = self.conn.lock().unwrap();
         let raw: Option<SubRow> = conn
             .query_row(
-                "SELECT name, version, rules, routing_yaml, nodes_json, token_enc, token_hash, updated_at, updated_by
+                "SELECT name, version, rules, routing_yaml, nodes_json, mihomo_template, singbox_template,
+                        token_enc, token_hash, updated_at, updated_by
                  FROM proxy_subscriptions WHERE token_hash = ?1",
                 params![hash],
                 |r| {
@@ -781,6 +950,8 @@ impl Db {
                         r.get(6)?,
                         r.get(7)?,
                         r.get(8)?,
+                        r.get(9)?,
+                        r.get(10)?,
                     ))
                 },
             )
@@ -789,12 +960,15 @@ impl Db {
         Ok(raw.map(|row| self.parse_sub_row(row)))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn create_subscription(
         &self,
         name: &str,
         rules: &str,
         routing_yaml: Option<&str>,
         nodes: Option<&NodeSelection>,
+        mihomo_template: Option<&str>,
+        singbox_template: Option<&str>,
         author: &str,
     ) -> Result<(StoredSubscription, String)> {
         if !is_valid_sub_name(name) {
@@ -814,11 +988,26 @@ impl Db {
             .map(serde_json::to_string)
             .transpose()?;
         let r_yaml = routing_yaml.filter(|s| !s.trim().is_empty());
+        let m_tpl = normalize_sub_template_override(mihomo_template);
+        let s_tpl = normalize_sub_template_override(singbox_template);
         let conn = self.conn.lock().unwrap();
         conn.execute(
-            "INSERT INTO proxy_subscriptions (name, rules, routing_yaml, nodes_json, token_hash, token_enc, version, updated_at, updated_by)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7, ?8)",
-            params![name, rules_name, r_yaml, nodes_json, token_hash, token_enc, now, author],
+            "INSERT INTO proxy_subscriptions
+               (name, rules, routing_yaml, nodes_json, mihomo_template, singbox_template,
+                token_hash, token_enc, version, updated_at, updated_by)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1, ?9, ?10)",
+            params![
+                name,
+                rules_name,
+                r_yaml,
+                nodes_json,
+                m_tpl,
+                s_tpl,
+                token_hash,
+                token_enc,
+                now,
+                author
+            ],
         )
         .map_err(|e| {
             if e.to_string().contains("UNIQUE") || e.to_string().contains("PRIMARY KEY") {
@@ -834,6 +1023,8 @@ impl Db {
                 rules: rules_name.to_string(),
                 routing_yaml: r_yaml.map(String::from),
                 nodes: nodes.filter(|n| !n.is_empty()).cloned(),
+                mihomo_template: m_tpl,
+                singbox_template: s_tpl,
                 token_prefix,
                 token: Some(token.clone()),
                 updated_at: now,
@@ -843,12 +1034,15 @@ impl Db {
         ))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn update_subscription(
         &self,
         name: &str,
         rules: Option<&str>,
         routing_yaml: Option<Option<&str>>,
         nodes: Option<Option<&NodeSelection>>,
+        mihomo_template: Option<Option<&str>>,
+        singbox_template: Option<Option<&str>>,
         author: &str,
     ) -> Result<Option<StoredSubscription>> {
         let Some(cur) = self.get_subscription(name)? else {
@@ -871,6 +1065,14 @@ impl Db {
             Some(opt) => opt.filter(|n| !n.is_empty()).cloned(),
             None => cur.nodes,
         };
+        let next_mihomo_tpl = match mihomo_template {
+            Some(opt) => normalize_sub_template_override(opt),
+            None => cur.mihomo_template,
+        };
+        let next_singbox_tpl = match singbox_template {
+            Some(opt) => normalize_sub_template_override(opt),
+            None => cur.singbox_template,
+        };
         let nodes_json = next_nodes
             .as_ref()
             .map(serde_json::to_string)
@@ -879,9 +1081,22 @@ impl Db {
         let next_ver = cur.version + 1;
         let conn = self.conn.lock().unwrap();
         conn.execute(
-            "UPDATE proxy_subscriptions SET rules = ?1, routing_yaml = ?2, nodes_json = ?3,
-             version = ?4, updated_at = ?5, updated_by = ?6 WHERE name = ?7",
-            params![next_rules, next_routing, nodes_json, next_ver, now, author, name],
+            "UPDATE proxy_subscriptions
+             SET rules = ?1, routing_yaml = ?2, nodes_json = ?3,
+                 mihomo_template = ?4, singbox_template = ?5,
+                 version = ?6, updated_at = ?7, updated_by = ?8
+             WHERE name = ?9",
+            params![
+                next_rules,
+                next_routing,
+                nodes_json,
+                next_mihomo_tpl,
+                next_singbox_tpl,
+                next_ver,
+                now,
+                author,
+                name
+            ],
         )?;
         Ok(Some(StoredSubscription {
             name: cur.name,
@@ -889,6 +1104,8 @@ impl Db {
             rules: next_rules,
             routing_yaml: next_routing,
             nodes: next_nodes,
+            mihomo_template: next_mihomo_tpl,
+            singbox_template: next_singbox_tpl,
             token_prefix: cur.token_prefix,
             token: cur.token,
             updated_at: now,
@@ -1075,10 +1292,75 @@ impl Db {
             Ok(())
         }
         walk(dir, dir, &mut files)?;
+        let mut count = 0usize;
         for (rel, content) in &files {
+            // Built-in base templates are served read-only from `templates/base/*` rather than
+            // seeded as mutable `base/*` files.
+            if rel == LEGACY_MIHOMO_BASE_PATH || rel == LEGACY_SINGBOX_BASE_PATH {
+                continue;
+            }
             self.put_file(space, rel, content, "seed", Some("initial seed from defaults/"))?;
+            count += 1;
         }
-        Ok(files.len())
+        Ok(count)
+    }
+
+    /// One-time migration for existing databases that stored customized `base/mihomo.yaml` or
+    /// `base/singbox.json`. Customized copies are promoted into `templates/` and set as the
+    /// global default; unmodified copies are cleaned up so built-in read-only templates take over.
+    pub fn migrate_legacy_base_templates(&self, sub_space: &str) -> Result<usize> {
+        if self.get_setting(SETTING_LEGACY_BASE_MIGRATED)?.is_some() {
+            return Ok(0);
+        }
+        let mut migrated = 0usize;
+        let specs = [
+            (
+                TemplateClient::Mihomo,
+                LEGACY_MIHOMO_BASE_PATH,
+                SETTING_DEFAULT_MIHOMO_TEMPLATE,
+                "templates/custom-mihomo",
+                ".yaml",
+            ),
+            (
+                TemplateClient::Singbox,
+                LEGACY_SINGBOX_BASE_PATH,
+                SETTING_DEFAULT_SINGBOX_TEMPLATE,
+                "templates/custom-singbox",
+                ".json",
+            ),
+        ];
+
+        for (client, legacy_path, setting_key, target_stem, ext) in specs {
+            if let Some(file) = self.get_file(sub_space, legacy_path)? {
+                if !template_matches_builtin(client, &file.content) {
+                    let mut target = format!("{target_stem}{ext}");
+                    let mut n = 2usize;
+                    while self.get_file(sub_space, &target)?.is_some() {
+                        target = format!("{target_stem}-{n}{ext}");
+                        n += 1;
+                    }
+                    self.put_file(
+                        sub_space,
+                        &target,
+                        &file.content,
+                        "migration",
+                        Some("migrated customized legacy base template"),
+                    )?;
+                    if self.get_setting(setting_key)?.is_none() {
+                        self.set_setting(setting_key, Some(&target), "migration")?;
+                    }
+                    migrated += 1;
+                }
+                self.delete_file(
+                    sub_space,
+                    legacy_path,
+                    "migration",
+                    Some("replaced by read-only templates/base/"),
+                )?;
+            }
+        }
+        self.set_setting(SETTING_LEGACY_BASE_MIGRATED, Some("1"), "migration")?;
+        Ok(migrated)
     }
 
     pub fn count_nodes_and_subs(&self) -> Result<HashMap<&'static str, usize>> {
@@ -1119,7 +1401,7 @@ mod tests {
         assert_eq!(fetched.tags, vec!["hk"]);
 
         let (sub, tok) = db
-            .create_subscription("main", "default", None, None, "admin")
+            .create_subscription("main", "default", None, None, None, None, "admin")
             .unwrap();
         assert_eq!(sub.name, "main");
         assert!(db.find_subscription_by_token(&tok).unwrap().is_some());
@@ -1128,5 +1410,88 @@ mod tests {
         assert_eq!(dt.name, "macbook");
         assert_eq!(dt.system, "macos");
         assert_eq!(db.verify_dotfiles_token(&dtok).unwrap().as_deref(), Some("macos"));
+    }
+
+    #[test]
+    fn legacy_base_migration_promotes_customized_and_cleans_unmodified() {
+        let db = Db::open_in_memory("test-key-0123456789".into()).unwrap();
+        // Unmodified mihomo base + customized singbox base
+        db.put_file(
+            "proxy",
+            LEGACY_MIHOMO_BASE_PATH,
+            TemplateClient::Mihomo.builtin_content(),
+            "seed",
+            None,
+        )
+        .unwrap();
+        db.put_file(
+            "proxy",
+            LEGACY_SINGBOX_BASE_PATH,
+            r#"{"log":{"level":"debug"}}"#,
+            "admin",
+            None,
+        )
+        .unwrap();
+
+        let migrated = db.migrate_legacy_base_templates("proxy").unwrap();
+        assert_eq!(migrated, 1);
+        assert!(db.get_file("proxy", LEGACY_MIHOMO_BASE_PATH).unwrap().is_none());
+        assert!(db.get_file("proxy", LEGACY_SINGBOX_BASE_PATH).unwrap().is_none());
+        let custom_sb = db
+            .get_file("proxy", "templates/custom-singbox.json")
+            .unwrap()
+            .expect("customized singbox base should be promoted");
+        assert!(custom_sb.content.contains("\"debug\""));
+
+        let defaults = db.get_default_templates().unwrap();
+        assert_eq!(defaults.mihomo, None);
+        assert_eq!(
+            defaults.singbox.as_deref(),
+            Some("templates/custom-singbox.json")
+        );
+
+        // Idempotent second run
+        assert_eq!(db.migrate_legacy_base_templates("proxy").unwrap(), 0);
+    }
+
+    #[test]
+    fn rename_files_batch_updates_template_references_atomically() {
+        let db = Db::open_in_memory("test-key-0123456789".into()).unwrap();
+        db.put_file("proxy", "templates/home/mh.yaml", "mixed-port: 7891\n", "admin", None)
+            .unwrap();
+        db.put_file("proxy", "templates/home/sb.json", r#"{"log":{"level":"info"}}"#, "admin", None)
+            .unwrap();
+        db.set_default_templates(Some(Some("templates/home/mh.yaml")), None, "admin")
+            .unwrap();
+        db.create_subscription(
+            "laptop",
+            "default",
+            None,
+            None,
+            Some("templates/home/mh.yaml"),
+            Some("templates/home/sb.json"),
+            "admin",
+        )
+        .unwrap();
+
+        let (_, updated) = db
+            .rename_files_batch(
+                "proxy",
+                &[
+                    ("templates/home/mh.yaml".into(), "templates/work/mh.yaml".into()),
+                    ("templates/home/sb.json".into(), "templates/work/sb.json".into()),
+                ],
+                true,
+                "admin",
+            )
+            .unwrap();
+        assert_eq!(updated, 3);
+        assert_eq!(
+            db.get_default_templates().unwrap().mihomo.as_deref(),
+            Some("templates/work/mh.yaml")
+        );
+        let sub = db.get_subscription("laptop").unwrap().unwrap();
+        assert_eq!(sub.mihomo_template.as_deref(), Some("templates/work/mh.yaml"));
+        assert_eq!(sub.singbox_template.as_deref(), Some("templates/work/sb.json"));
     }
 }

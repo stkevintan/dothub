@@ -175,8 +175,7 @@ impl AppConfig {
             SpaceConfig {
                 name: "proxy".to_string(),
                 paths: vec![
-                    "base/mihomo.yaml".to_string(),
-                    "base/singbox.json".to_string(),
+                    "templates/**".to_string(),
                     "rules/**".to_string(),
                     "rule-sets/**".to_string(),
                     "lists/**".to_string(),

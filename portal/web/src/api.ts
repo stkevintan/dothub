@@ -9,6 +9,38 @@ export interface StoredFile {
   version: number;
   updated_at: string;
   updated_by: string;
+  readOnly?: boolean;
+  builtIn?: boolean;
+}
+
+export type TemplateClient = "mihomo" | "singbox";
+
+export interface TemplateBuiltInItem {
+  path: string;
+  client: TemplateClient;
+  readOnly: true;
+  content: string;
+}
+
+export interface TemplateDefaults {
+  mihomo: string | null;
+  singbox: string | null;
+}
+
+export interface TemplateSummary {
+  path: string;
+  client: TemplateClient;
+  builtIn: boolean;
+  readOnly: boolean;
+  version?: number;
+  updated_at?: string;
+  updated_by?: string;
+}
+
+export interface TemplatesListResponse {
+  builtIn: TemplateBuiltInItem[];
+  defaults: TemplateDefaults;
+  templates: TemplateSummary[];
 }
 
 export interface Version {
@@ -67,9 +99,17 @@ export const api = {
   remove: (space: string, path: string, baseVersion: number) =>
     send<{ ok: true }>("DELETE", `/files?${new URLSearchParams({ space, path })}`, { baseVersion }),
   rename: (space: string, from: string, to: string, baseVersion: number) =>
-    send<{ ok: true; version: number }>("POST", `/files/rename?${new URLSearchParams({ space })}`, { from, to, baseVersion }),
+    send<{ ok: true; version: number; updatedReferences?: number }>(
+      "POST",
+      `/files/rename?${new URLSearchParams({ space })}`,
+      { from, to, baseVersion },
+    ),
   renameFolder: (space: string, fromDir: string, toDir: string) =>
-    send<{ ok: true; count: number }>("POST", `/folders/rename?${new URLSearchParams({ space })}`, { fromDir, toDir }),
+    send<{ ok: true; count: number; updatedReferences?: number }>(
+      "POST",
+      `/folders/rename?${new URLSearchParams({ space })}`,
+      { fromDir, toDir },
+    ),
   deleteFolder: (space: string, dir: string) =>
     send<{ ok: true; count: number }>("POST", `/folders/delete?${new URLSearchParams({ space })}`, { dir }),
   history: (space: string, path: string) => get<{ versions: Version[] }>("/history", { space, path }),
@@ -178,30 +218,19 @@ export interface SubscriptionView {
   routingSource?: "inline" | "profile";
   routingSummary?: RuleProfileSummary;
   nodes?: SubSelection;
+  mihomoTemplate?: string | null;
+  singboxTemplate?: string | null;
+  effectiveTemplates?: { mihomo: string; singbox: string };
   matched: string[];
   unknown: string[];
   links?: { mihomo: string; singbox: string };
   error?: string;
 }
 
-export interface ClientDefaultItem {
-  content: string;
-  customized: boolean;
-  version: number;
-  defaultContent: string;
-}
-
-export interface ClientDefaultsResponse {
-  mihomo: ClientDefaultItem;
-  singbox: ClientDefaultItem;
-}
-
-export const clientDefaultsApi = {
-  get: () => get<ClientDefaultsResponse>("/client-defaults"),
-  save: (target: "mihomo" | "singbox", content: string, baseVersion: number) =>
-    send<{ ok: true; version: number }>("PUT", "/client-defaults", { target, content, baseVersion }),
-  reset: (target: "mihomo" | "singbox", baseVersion: number) =>
-    send<{ ok: true }>("DELETE", "/client-defaults", { target, baseVersion }),
+export const templatesApi = {
+  list: () => get<TemplatesListResponse>("/templates"),
+  updateDefaults: (body: { mihomo?: string | null; singbox?: string | null }) =>
+    send<{ ok: true; defaults: TemplateDefaults }>("PUT", "/templates/defaults", body),
 };
 
 export const subsApi = {
@@ -210,15 +239,32 @@ export const subsApi = {
       rules: string[];
       ruleSummaries?: RuleProfileSummary[];
       ruleSets?: AvailableRuleSet[];
+      templates?: TemplateSummary[];
+      defaultTemplates?: TemplateDefaults;
       nodes: SubNodeRef[];
       tags: string[];
       subscriptions: SubscriptionView[];
     }>("/subscriptions"),
-  create: (name: string, opts: { rules?: string; routingYaml?: string; nodes?: SubSelection }) =>
-    send<{ ok: true; version: number }>("POST", "/subscriptions", { name, ...opts }),
+  create: (
+    name: string,
+    opts: {
+      rules?: string;
+      routingYaml?: string;
+      nodes?: SubSelection;
+      mihomoTemplate?: string | null;
+      singboxTemplate?: string | null;
+    },
+  ) => send<{ ok: true; version: number }>("POST", "/subscriptions", { name, ...opts }),
   update: (
     name: string,
-    opts: { rules?: string; routingYaml?: string; nodes?: SubSelection; baseVersion: number },
+    opts: {
+      rules?: string;
+      routingYaml?: string;
+      nodes?: SubSelection;
+      mihomoTemplate?: string | null;
+      singboxTemplate?: string | null;
+      baseVersion: number;
+    },
   ) => send<{ ok: true; version: number }>("PUT", `/subscriptions/${encodeURIComponent(name)}`, opts),
   regenerate: (name: string) => send<{ ok: true }>("POST", `/subscriptions/${encodeURIComponent(name)}/token`),
   remove: (name: string) => send<{ ok: true }>("DELETE", `/subscriptions/${encodeURIComponent(name)}`),
