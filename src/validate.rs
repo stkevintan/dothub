@@ -62,16 +62,17 @@ pub fn validate_sub_file(
         let mut files = db.get_all_files(space)?;
         files.insert(path.to_string(), content.to_string());
         let defaults = db.get_default_templates()?;
-        let (_, base_mihomo) =
-            resolve_template_content(TemplateClient::Mihomo, None, defaults.mihomo.as_deref(), &files)?;
-        validate_rules_against_files_with_base(&rf, &files, &base_mihomo)?;
-        // Also check any subscription pointing to this rules file with a custom Mihomo template.
+        let subs = db.list_subscriptions()?;
         let rules_name = path
             .strip_prefix("rules/")
             .and_then(|s| s.strip_suffix(".yaml"))
             .unwrap_or("");
-        for sub in db.list_subscriptions()? {
-            if sub.routing_yaml.is_none() && sub.rules == rules_name && sub.mihomo_template.is_some() {
+
+        // Validate against each subscription referencing this rules file using its effective Mihomo template.
+        let mut referenced = false;
+        for sub in &subs {
+            if sub.routing_yaml.is_none() && sub.rules == rules_name {
+                referenced = true;
                 let (_, sub_mihomo) = resolve_template_content(
                     TemplateClient::Mihomo,
                     sub.mihomo_template.as_deref(),
@@ -81,6 +82,16 @@ pub fn validate_sub_file(
                 validate_rules_against_files_with_base(&rf, &files, &sub_mihomo)
                     .map_err(|e| anyhow!("subscription \"{}\" would break: {e}", sub.name))?;
             }
+        }
+        // Only fall back to validating against the global default when no subscription references this file.
+        if !referenced {
+            let (_, base_mihomo) = resolve_template_content(
+                TemplateClient::Mihomo,
+                None,
+                defaults.mihomo.as_deref(),
+                &files,
+            )?;
+            validate_rules_against_files_with_base(&rf, &files, &base_mihomo)?;
         }
         return Ok(());
     }
@@ -307,18 +318,34 @@ fn validate_all_subscriptions_and_rules(
         }
     }
 
-    // Validate all remaining rules/*.yaml files against the global default Mihomo template.
+    // Validate rules/*.yaml files against the global default only when unreferenced
+    // or referenced by at least one subscription inheriting the global default.
     let (_, default_mihomo) =
         resolve_template_content(TemplateClient::Mihomo, None, defaults.mihomo.as_deref(), files)?;
     for (p, c) in files {
-        if p.starts_with("rules/") && p.ends_with(".yaml") {
-            if let Ok(rf) = RulesFile::parse_yaml(c) {
-                validate_rules_against_files_with_base(&rf, files, &default_mihomo)
-                    .map_err(|e| anyhow!("routing file \"{p}\" would break: {e}"))?;
+        if let Some(rules_name) = p.strip_prefix("rules/").and_then(|s| s.strip_suffix(".yaml")) {
+            if rules_file_uses_global_default(rules_name, subs) {
+                if let Ok(rf) = RulesFile::parse_yaml(c) {
+                    validate_rules_against_files_with_base(&rf, files, &default_mihomo)
+                        .map_err(|e| anyhow!("routing file \"{p}\" would break: {e}"))?;
+                }
             }
         }
     }
     Ok(())
+}
+
+fn rules_file_uses_global_default(rules_name: &str, subs: &[StoredSubscription]) -> bool {
+    let mut referenced = false;
+    for sub in subs {
+        if sub.routing_yaml.is_none() && sub.rules == rules_name {
+            referenced = true;
+            if sub.mihomo_template.is_none() {
+                return true;
+            }
+        }
+    }
+    !referenced
 }
 
 /// Validate changing the global default Mihomo/sing-box templates before saving.
@@ -549,6 +576,71 @@ mod tests {
             )],
         )
         .unwrap();
+    }
+
+    #[test]
+    fn override_subscription_supplies_providers_for_file_based_rules() {
+        let db = Db::open(
+            std::path::Path::new(":memory:"),
+            "test-key-0123456789".to_string(),
+        )
+        .unwrap();
+
+        // Global default remains the built-in base (no `corp` provider).
+        db.put_file(
+            "proxy",
+            "templates/work.yaml",
+            "mixed-port: 7892\nproxy-providers:\n  corp:\n    type: http\n",
+            "admin",
+            None,
+        )
+        .unwrap();
+        db.put_file(
+            "proxy",
+            "rules/corp.yaml",
+            "groups:\n  - name: Proxy\n    type: select\nrules: []\nfinal: Proxy\n",
+            "admin",
+            None,
+        )
+        .unwrap();
+        db.create_subscription(
+            "office",
+            "corp",
+            None,
+            None,
+            Some("templates/work.yaml"),
+            None,
+            "admin",
+        )
+        .unwrap();
+
+        let corp_rules = "groups:\n  - name: Corp\n    type: select\n    providers: [corp]\nrules: []\nfinal: Corp\n";
+
+        // Saving rules/corp.yaml with `providers: [corp]` succeeds because the only referencing
+        // subscription (`office`) overrides mihomo_template with templates/work.yaml.
+        validate_sub_file(&db, "proxy", "rules/corp.yaml", corp_rules, "proxy").unwrap();
+        db.put_file("proxy", "rules/corp.yaml", corp_rules, "admin", None)
+            .unwrap();
+
+        // Updating global default (staying on built-in base) also succeeds while all referencing
+        // subscriptions override their Mihomo template.
+        validate_default_templates_update(&db, "proxy", Some(None), None).unwrap();
+
+        // Dropping `corp` from templates/work.yaml still fails because `office` depends on it.
+        let err = validate_sub_file(
+            &db,
+            "proxy",
+            "templates/work.yaml",
+            "mixed-port: 7892\n",
+            "proxy",
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("unknown proxy provider \"corp\""));
+
+        // An unreferenced rules file using an unknown provider is still rejected against global default.
+        let err = validate_sub_file(&db, "proxy", "rules/orphan.yaml", corp_rules, "proxy")
+            .unwrap_err();
+        assert!(err.to_string().contains("unknown proxy provider \"corp\""));
     }
 }
 
