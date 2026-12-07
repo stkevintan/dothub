@@ -1,8 +1,9 @@
 //! Portal file/folder validation: ensures edits, renames, and deletes never break active subscriptions.
 
 use crate::db::{Db, StoredSubscription};
+use crate::default_bases::DEFAULT_MIHOMO_BASE_YAML;
 use crate::lists::{collect_rule_sets, parse_rule_set_file, parse_rule_set_path};
-use crate::render::resolve_all_rule_sets;
+use crate::render::{resolve_all_rule_sets, validate_group_providers};
 use crate::schema::RulesFile;
 use anyhow::{anyhow, bail, Result};
 use std::collections::BTreeMap;
@@ -41,6 +42,9 @@ pub fn validate_sub_file(
         if !v.is_object() {
             bail!("base/mihomo.yaml must be a YAML mapping");
         }
+        let mut added = BTreeMap::new();
+        added.insert(path.to_string(), content.to_string());
+        validate_sub_mutations(db, space, sub_space, &[], &added)?;
         return Ok(());
     }
     if path == "base/singbox.json" {
@@ -74,6 +78,11 @@ pub fn validate_rules_against_files(rf: &RulesFile, files: &BTreeMap<String, Str
         srs_enabled: false,
     };
     let _ = resolve_all_rule_sets(&ctx)?;
+    let base_mihomo = files
+        .get("base/mihomo.yaml")
+        .map(String::as_str)
+        .unwrap_or(DEFAULT_MIHOMO_BASE_YAML);
+    validate_group_providers(rf, base_mihomo)?;
     Ok(())
 }
 
@@ -124,3 +133,56 @@ pub fn validate_sub_mutations(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saving_base_mihomo_rejects_dropping_used_provider() {
+        let db = Db::open(std::path::Path::new(":memory:"), "test-key".to_string()).unwrap();
+        db.put_file(
+            "proxy",
+            "base/mihomo.yaml",
+            "proxy-providers:\n  airport-a:\n    type: http\n",
+            "test@example.com",
+            None,
+        )
+        .unwrap();
+        db.put_file(
+            "proxy",
+            "rules/default.yaml",
+            "groups:\n  - name: Airport\n    type: select\n    providers: [airport-a]\nrules: []\nfinal: Airport\n",
+            "test@example.com",
+            None,
+        )
+        .unwrap();
+
+        // Keeping airport-a succeeds
+        validate_sub_file(
+            &db,
+            "proxy",
+            "base/mihomo.yaml",
+            "proxy-providers:\n  airport-a:\n    type: http\n    interval: 3600\n",
+            "proxy",
+        )
+        .unwrap();
+
+        // Dropping airport-a is rejected
+        let err = validate_sub_file(&db, "proxy", "base/mihomo.yaml", "mixed-port: 7890\n", "proxy")
+            .unwrap_err();
+        assert!(err.to_string().contains("unknown proxy provider \"airport-a\""));
+
+        // Deleting/resetting base/mihomo.yaml falls back to DEFAULT_MIHOMO_BASE_YAML and is also rejected
+        let err = validate_sub_mutations(
+            &db,
+            "proxy",
+            "proxy",
+            &["base/mihomo.yaml".to_string()],
+            &BTreeMap::new(),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("unknown proxy provider \"airport-a\""));
+    }
+}
+

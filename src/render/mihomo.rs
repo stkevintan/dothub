@@ -3,7 +3,7 @@
 use crate::lists::infer_mihomo_format;
 use crate::render::{
     encode_path_segments, mirror_url, resolve_all_rule_sets, resolve_group_members,
-    validate_targets, RenderContext, ResolvedRuleSet,
+    validate_group_providers, validate_targets, RenderContext, ResolvedRuleSet,
 };
 use crate::schema::{ProxyNode, TlsConfig, Transport};
 use anyhow::{anyhow, bail, Result};
@@ -163,6 +163,7 @@ fn render_proxy(node: &ProxyNode) -> Value {
 
 pub fn render_mihomo(ctx: &RenderContext<'_>) -> Result<String> {
     validate_targets(ctx.rules, ctx.nodes)?;
+    validate_group_providers(ctx.rules, ctx.base_mihomo_yaml)?;
     let resolved_sets = resolve_all_rule_sets(ctx)?;
 
     let mut base: Map<String, Value> = serde_yaml::from_str::<Value>(ctx.base_mihomo_yaml)
@@ -181,7 +182,14 @@ pub fn render_mihomo(ctx: &RenderContext<'_>) -> Result<String> {
         let mut go = Map::new();
         go.insert("name".into(), json!(g.name));
         go.insert("type".into(), json!(g.kind));
-        go.insert("proxies".into(), json!(members));
+        if !members.is_empty() {
+            go.insert("proxies".into(), json!(members));
+        }
+        if let Some(ref provs) = g.providers {
+            if !provs.is_empty() {
+                go.insert("use".into(), json!(provs));
+            }
+        }
         if g.kind == "url-test" || g.kind == "fallback" {
             go.insert(
                 "url".into(),

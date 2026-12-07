@@ -525,10 +525,11 @@ pub async fn delete_client_defaults(
         "singbox" => "base/singbox.json",
         _ => return json_err(StatusCode::BAD_REQUEST, "target must be mihomo or singbox"),
     };
+    let sub_space = &state.config.sub_space;
     if let Some(base_ver) = body.base_version {
         let cur_ver = state
             .db
-            .get_file(&state.config.sub_space, path)
+            .get_file(sub_space, path)
             .ok()
             .flatten()
             .map(|f| f.version)
@@ -540,8 +541,17 @@ pub async fn delete_client_defaults(
             );
         }
     }
+    if let Err(e) = validate_sub_mutations(
+        &state.db,
+        sub_space,
+        sub_space,
+        &[path.to_string()],
+        &BTreeMap::new(),
+    ) {
+        return json_err(StatusCode::BAD_REQUEST, e.to_string());
+    }
     let _ = state
         .db
-        .delete_file(&state.config.sub_space, path, &user.email, Some("reset client defaults"));
+        .delete_file(sub_space, path, &user.email, Some("reset client defaults"));
     Json(json!({ "ok": true })).into_response()
 }

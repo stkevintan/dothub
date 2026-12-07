@@ -302,7 +302,11 @@ pub fn render_singbox(ctx: &RenderContext<'_>) -> Result<String> {
     let group_names: HashSet<&str> = ctx.rules.groups.iter().map(|g| g.name.as_str()).collect();
     let mut outbounds: Vec<Value> = Vec::new();
     for g in &ctx.rules.groups {
-        let members = resolve_group_members(g, ctx.nodes, &group_names)?;
+        let mut members = resolve_group_members(g, ctx.nodes, &group_names)?;
+        if members.is_empty() {
+            // sing-box has no mihomo proxy-providers; keep outbound list non-empty
+            members.push("DIRECT".to_string());
+        }
         let mut go = Map::new();
         go.insert("tag".into(), json!(g.name));
         if g.kind == "select" {
