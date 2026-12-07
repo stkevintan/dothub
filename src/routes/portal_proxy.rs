@@ -1,6 +1,7 @@
 //! Portal proxy nodes and subscriptions API routes (`/v1/nodes*`, `/v1/subscriptions*`).
 
 use crate::import::parse_pasted;
+use crate::lists::{parse_rule_set_file, parse_rule_set_path, StoredRuleSet};
 use crate::routes::{check_portal_auth, json_err, AppState};
 use crate::schema::{merge_node_secrets, select_nodes, NodeSelection, ProxyNode, RulesFile};
 use crate::validate::validate_rules_against_files;
@@ -12,7 +13,7 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 pub async fn list_nodes(State(state): State<AppState>, headers: HeaderMap) -> Response {
     if let Err(r) = check_portal_auth(&state, &headers, &Method::GET) {
@@ -194,27 +195,111 @@ pub async fn delete_node(
 // Subscriptions
 // ---------------------------------------------------------------------------
 
-fn summarize_rules_yaml(yaml: &str) -> Option<Value> {
-    let rf = RulesFile::parse_yaml(yaml).ok()?;
-    let rule_count = rf.rules.len();
-    let final_target = rf.final_target.clone();
-    let mode = if final_target.eq_ignore_ascii_case("DIRECT") {
-        "blacklist"
-    } else {
-        "whitelist"
+fn collect_available_rule_sets(
+    all_files: &BTreeMap<String, String>,
+) -> (Vec<Value>, BTreeMap<String, &'static str>) {
+    let mut kinds: BTreeMap<String, &'static str> = BTreeMap::new();
+    let mut available: Vec<Value> = Vec::new();
+
+    for (path, content) in all_files {
+        if let Some((name, ext)) = parse_rule_set_path(path) {
+            let kind = match parse_rule_set_file(&name, content, "rule-sets", ext) {
+                Ok(StoredRuleSet::Remote(_)) => "remote",
+                _ => "local",
+            };
+            kinds.insert(name.clone(), kind);
+            available.push(json!({
+                "name": name,
+                "path": path,
+                "kind": kind,
+            }));
+        }
+    }
+
+    // Include legacy `lists/<name>.yaml` if not shadowed by `rule-sets/`.
+    for (path, content) in all_files {
+        if let Some(name) = path
+            .strip_prefix("lists/")
+            .and_then(|s| s.strip_suffix(".yaml"))
+        {
+            if !kinds.contains_key(name) {
+                let kind = match parse_rule_set_file(name, content, "lists", "yaml") {
+                    Ok(StoredRuleSet::Remote(_)) => "remote",
+                    _ => "local",
+                };
+                kinds.insert(name.to_string(), kind);
+                available.push(json!({
+                    "name": name,
+                    "path": path,
+                    "kind": kind,
+                }));
+            }
+        }
+    }
+
+    available.sort_by(|a, b| {
+        a.get("name")
+            .and_then(|v| v.as_str())
+            .cmp(&b.get("name").and_then(|v| v.as_str()))
+    });
+    (available, kinds)
+}
+
+fn summarize_rules_yaml(
+    name: &str,
+    yaml: &str,
+    rule_set_kinds: &BTreeMap<String, &'static str>,
+) -> Value {
+    let rf = match RulesFile::parse_yaml(yaml) {
+        Ok(rf) => rf,
+        Err(e) => {
+            return json!({
+                "name": name,
+                "groups": [],
+                "ruleSets": [],
+                "ruleCount": 0,
+                "error": e.to_string(),
+            });
+        }
     };
-    let custom_groups: Vec<String> = rf
+
+    let groups: Vec<Value> = rf
         .groups
         .iter()
-        .map(|g| g.name.clone())
-        .filter(|g| !matches!(g.as_str(), "Proxy" | "DIRECT" | "REJECT"))
+        .map(|g| json!({ "name": g.name, "type": g.kind }))
         .collect();
-    Some(json!({
-        "mode": mode,
-        "final": final_target,
-        "ruleCount": rule_count,
-        "customGroups": custom_groups,
-    }))
+
+    let mut seen = HashSet::new();
+    let mut rule_sets: Vec<Value> = Vec::new();
+    for r in &rf.rules {
+        if let Some(ref sets) = r.rule_set {
+            for rs_name in sets {
+                if seen.insert(rs_name.clone()) {
+                    let kind = if rf.rule_sets.contains_key(rs_name) {
+                        "inline"
+                    } else if let Some(k) = rule_set_kinds.get(rs_name) {
+                        *k
+                    } else {
+                        "missing"
+                    };
+                    rule_sets.push(json!({ "name": rs_name, "kind": kind }));
+                }
+            }
+        }
+    }
+    for rs_name in rf.rule_sets.keys() {
+        if seen.insert(rs_name.clone()) {
+            rule_sets.push(json!({ "name": rs_name, "kind": "inline" }));
+        }
+    }
+
+    json!({
+        "name": name,
+        "groups": groups,
+        "ruleSets": rule_sets,
+        "ruleCount": rf.rules.len(),
+        "final": rf.final_target,
+    })
 }
 
 pub async fn list_subscriptions(State(state): State<AppState>, headers: HeaderMap) -> Response {
@@ -229,21 +314,22 @@ pub async fn list_subscriptions(State(state): State<AppState>, headers: HeaderMa
     let enabled_nodes: Vec<_> = all_nodes.iter().filter(|n| n.enabled).collect();
     let all_files = state.db.get_all_files(&state.config.sub_space).unwrap_or_default();
 
+    let (rule_sets, rule_set_kinds) = collect_available_rule_sets(&all_files);
+
     let mut rules_list: Vec<String> = Vec::new();
-    let mut rule_summaries: BTreeMap<String, Value> = BTreeMap::new();
-    let mut rule_sets: Vec<String> = Vec::new();
+    let mut rule_summary_map: BTreeMap<String, Value> = BTreeMap::new();
     for (path, content) in &all_files {
         if let Some(name) = path.strip_prefix("rules/").and_then(|s| s.strip_suffix(".yaml")) {
             rules_list.push(name.to_string());
-            if let Some(summary) = summarize_rules_yaml(content) {
-                rule_summaries.insert(name.to_string(), summary);
-            }
-        } else if let Some(name) = path.strip_prefix("rule-sets/").and_then(|s| s.strip_suffix(".yaml")) {
-            rule_sets.push(name.to_string());
+            let summary = summarize_rules_yaml(name, content, &rule_set_kinds);
+            rule_summary_map.insert(name.to_string(), summary);
         }
     }
     rules_list.sort();
-    rule_sets.sort();
+    let rule_summaries: Vec<Value> = rules_list
+        .iter()
+        .filter_map(|name| rule_summary_map.get(name).cloned())
+        .collect();
 
     let mut tags_set = BTreeSet::new();
     let node_refs: Vec<Value> = all_nodes
@@ -278,12 +364,19 @@ pub async fn list_subscriptions(State(state): State<AppState>, headers: HeaderMa
             Err(_) => (Vec::new(), Vec::new()),
         };
 
-        let routing_source = if s.routing_yaml.is_some() { "inline" } else { "preset" };
-        let routing_summary = s
-            .routing_yaml
-            .as_deref()
-            .and_then(summarize_rules_yaml)
-            .or_else(|| rule_summaries.get(&s.rules).cloned());
+        let routing_source = if s.routing_yaml.is_some() { "inline" } else { "profile" };
+        let routing_summary = match s.routing_yaml.as_deref() {
+            Some(ry) => summarize_rules_yaml(&s.name, ry, &rule_set_kinds),
+            None => rule_summary_map.get(&s.rules).cloned().unwrap_or_else(|| {
+                json!({
+                    "name": s.rules,
+                    "groups": [],
+                    "ruleSets": [],
+                    "ruleCount": 0,
+                    "error": format!("rules/{}.yaml not found", s.rules),
+                })
+            }),
+        };
 
         let tok = s.token.as_deref().unwrap_or("<token>");
         enriched.push(json!({
@@ -525,4 +618,73 @@ pub async fn preview_subscription(
         Err(e) => return json_err(StatusCode::BAD_REQUEST, e.to_string()),
     };
     Json(json!({ "name": name, "mihomo": mihomo, "singbox": singbox })).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn summarize_rules_yaml_matches_frontend_shape() {
+        let mut files = BTreeMap::new();
+        files.insert(
+            "rule-sets/my-local.yaml".to_string(),
+            "domain_suffix:\n  - example.com\n".to_string(),
+        );
+        files.insert(
+            "rule-sets/gfw.yaml".to_string(),
+            "behavior: domain\nmihomo: https://example.com/gfw.mrs\nsingbox: https://example.com/gfw.srs\n".to_string(),
+        );
+        let (available, kinds) = collect_available_rule_sets(&files);
+        assert_eq!(available.len(), 2);
+        assert_eq!(available[0]["name"], "gfw");
+        assert_eq!(available[0]["kind"], "remote");
+        assert_eq!(available[1]["name"], "my-local");
+        assert_eq!(available[1]["kind"], "local");
+
+        let yaml = r#"
+groups:
+  - name: Proxy
+    type: select
+  - name: AI
+    type: url-test
+    include: "JP|SG"
+rule_sets:
+  inline-set:
+    behavior: domain
+    mihomo: https://example.com/inline.mrs
+rules:
+  - rule_set: [my-local, gfw, inline-set, ghost]
+    target: Proxy
+final: DIRECT
+"#;
+        let summary = summarize_rules_yaml("default", yaml, &kinds);
+        assert_eq!(summary["name"], "default");
+        assert_eq!(summary["ruleCount"], 1);
+        assert_eq!(summary["final"], "DIRECT");
+        assert!(summary.get("error").is_none());
+        assert_eq!(
+            summary["groups"],
+            json!([
+                { "name": "Proxy", "type": "select" },
+                { "name": "AI", "type": "url-test" },
+            ])
+        );
+        assert_eq!(
+            summary["ruleSets"],
+            json!([
+                { "name": "my-local", "kind": "local" },
+                { "name": "gfw", "kind": "remote" },
+                { "name": "inline-set", "kind": "inline" },
+                { "name": "ghost", "kind": "missing" },
+            ])
+        );
+
+        let broken = summarize_rules_yaml("broken", "not: [valid", &kinds);
+        assert_eq!(broken["name"], "broken");
+        assert_eq!(broken["groups"], json!([]));
+        assert_eq!(broken["ruleSets"], json!([]));
+        assert_eq!(broken["ruleCount"], 0);
+        assert!(broken["error"].as_str().is_some_and(|s| !s.is_empty()));
+    }
 }
