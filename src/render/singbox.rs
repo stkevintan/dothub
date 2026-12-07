@@ -172,6 +172,18 @@ fn render_outbound(node: &ProxyNode) -> Value {
     Value::Object(o)
 }
 
+/// Detect the legacy default `base/singbox.json` bare private-IP direct rule
+/// (`{ "ip_is_private": true, "outbound": "DIRECT" }`) so explicit `ip_is_private`
+/// routing rules are not shadowed or duplicated by older stored base templates.
+fn is_bare_private_direct_rule(rule: &Value) -> bool {
+    let Some(obj) = rule.as_object() else {
+        return false;
+    };
+    obj.len() == 2
+        && obj.get("ip_is_private").and_then(|v| v.as_bool()) == Some(true)
+        && obj.get("outbound").and_then(|v| v.as_str()) == Some("DIRECT")
+}
+
 /// Recursively detect whether a sing-box route or DNS rule references `clash_mode`
 /// (either at top-level or nested inside a `{ type: "logical", rules: [...] }` rule).
 pub fn has_clash_mode(rule: &Value) -> bool {
@@ -398,8 +410,16 @@ pub fn render_singbox(ctx: &RenderContext<'_>) -> Result<String> {
         .cloned()
         .unwrap_or_default();
     let has_route_clash_mode = base_route_rules.iter().any(has_clash_mode);
+    let has_explicit_private_rule = ctx.rules.rules.iter().any(|r| r.ip_is_private == Some(true));
 
-    let mut route_rules = base_route_rules;
+    let mut route_rules: Vec<Value> = if has_explicit_private_rule {
+        base_route_rules
+            .into_iter()
+            .filter(|r| !is_bare_private_direct_rule(r))
+            .collect()
+    } else {
+        base_route_rules
+    };
     if !has_route_clash_mode {
         route_rules.push(json!({ "clash_mode": "Direct", "outbound": "DIRECT" }));
         route_rules.push(json!({ "clash_mode": "Global", "outbound": download_detour }));
@@ -426,6 +446,9 @@ pub fn render_singbox(ctx: &RenderContext<'_>) -> Result<String> {
             if !ip.is_empty() {
                 entry.insert("ip_cidr".into(), json!(ip));
             }
+        }
+        if r.ip_is_private == Some(true) {
+            entry.insert("ip_is_private".into(), json!(true));
         }
         if let Some(ref rs) = r.rule_set {
             if !rs.is_empty() {
@@ -581,5 +604,88 @@ final: DIRECT
         assert!(!doc2["route"]["rules"].as_array().unwrap().iter().any(|r| r.get("clash_mode").is_some()));
         assert!(!doc2["dns"]["rules"].as_array().unwrap().iter().any(|r| r.get("clash_mode").is_some()));
         assert!(doc2["dns"]["rules"].as_array().unwrap().iter().any(has_clash_mode));
+    }
+
+    #[test]
+    fn renders_explicit_ip_is_private_after_specific_cidr_and_strips_legacy_base_rule() {
+        let nodes = vec![ProxyNode::Ss {
+            name: "Home-SS".into(),
+            server: "1.2.3.4".into(),
+            port: 8388,
+            udp: None,
+            method: "aes-256-gcm".into(),
+            password: "pass".into(),
+        }];
+        let rules_yaml = r#"
+groups:
+  - name: Proxy
+    type: select
+    members: [Home-SS]
+  - name: Relay
+    type: select
+    members: [Home-SS]
+rules:
+  - ip_cidr: [192.168.50.0/24]
+    target: Relay
+  - ip_is_private: true
+    target: DIRECT
+final: DIRECT
+"#;
+        let rules = RulesFile::parse_yaml(rules_yaml).unwrap();
+        let empty_rs = BTreeMap::new();
+        let empty_lists = BTreeMap::new();
+
+        // Simulate a legacy stored base/singbox.json that still has ip_is_private in route.rules
+        let mut legacy_base: Value = serde_json::from_str(DEFAULT_SINGBOX_BASE_JSON).unwrap();
+        legacy_base["route"]["rules"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({ "ip_is_private": true, "outbound": "DIRECT" }));
+        let legacy_base_str = serde_json::to_string(&legacy_base).unwrap();
+
+        let ctx = RenderContext {
+            nodes: &nodes,
+            rules: &rules,
+            base_mihomo_yaml: DEFAULT_MIHOMO_BASE_YAML,
+            base_singbox_json: &legacy_base_str,
+            rule_sets: &empty_rs,
+            lists: &empty_lists,
+            list_base_url: None,
+            mirror_origin: None,
+            srs_enabled: true,
+        };
+        let rendered = render_singbox(&ctx).unwrap();
+        let doc: Value = serde_json::from_str(&rendered).unwrap();
+        let route_rules = doc["route"]["rules"].as_array().unwrap();
+
+        let relay_pos = route_rules
+            .iter()
+            .position(|r| r.get("ip_cidr") == Some(&json!(["192.168.50.0/24"])) && r["outbound"] == "Relay")
+            .expect("Relay CIDR rule present");
+        let priv_positions: Vec<usize> = route_rules
+            .iter()
+            .enumerate()
+            .filter_map(|(i, r)| (r.get("ip_is_private") == Some(&json!(true))).then_some(i))
+            .collect();
+        assert_eq!(priv_positions.len(), 1, "legacy base ip_is_private rule should be deduplicated");
+        assert!(relay_pos < priv_positions[0], "192.168.50.0/24 -> Relay must precede ip_is_private -> DIRECT");
+
+        // Without explicit ip_is_private in rules, a legacy base rule is kept for backwards compatibility
+        let rules_no_priv = RulesFile::parse_yaml(
+            "groups:\n  - name: Proxy\n    type: select\n    members: [Home-SS]\nrules: []\nfinal: Proxy\n",
+        )
+        .unwrap();
+        let ctx_no_priv = RenderContext {
+            rules: &rules_no_priv,
+            ..ctx
+        };
+        let doc_no_priv: Value = serde_json::from_str(&render_singbox(&ctx_no_priv).unwrap()).unwrap();
+        assert!(
+            doc_no_priv["route"]["rules"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r.get("ip_is_private") == Some(&json!(true)) && r["outbound"] == "DIRECT")
+        );
     }
 }

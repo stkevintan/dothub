@@ -10,6 +10,22 @@ use anyhow::{anyhow, bail, Result};
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
 
+const PRIVATE_IP_CIDRS: &[&str] = &[
+    "10.0.0.0/8",
+    "100.64.0.0/10",
+    "127.0.0.0/8",
+    "169.254.0.0/16",
+    "172.16.0.0/12",
+    "192.168.0.0/16",
+    "224.0.0.0/4",
+    "240.0.0.0/4",
+    "255.255.255.255/32",
+    "::1/128",
+    "fc00::/7",
+    "fe80::/10",
+    "ff00::/8",
+];
+
 fn apply_tls(obj: &mut Map<String, Value>, tls: &TlsConfig, sni_key: &str) {
     if let Some(ref sni) = tls.sni {
         obj.insert(sni_key.to_string(), json!(sni));
@@ -296,6 +312,13 @@ pub fn render_mihomo(ctx: &RenderContext<'_>) -> Result<String> {
                 rules_out.push(json!(format!("{kind},{c},{}{nr}", r.target)));
             }
         }
+        if r.ip_is_private == Some(true) {
+            let priv_nr = if r.no_resolve == Some(false) { "" } else { ",no-resolve" };
+            for c in PRIVATE_IP_CIDRS {
+                let kind = if c.contains(':') { "IP-CIDR6" } else { "IP-CIDR" };
+                rules_out.push(json!(format!("{kind},{c},{}{priv_nr}", r.target)));
+            }
+        }
         if let Some(ref sets) = r.rule_set {
             for s in sets {
                 let is_ip = matches!(
@@ -317,4 +340,71 @@ pub fn render_mihomo(ctx: &RenderContext<'_>) -> Result<String> {
 
     let yaml = serde_yaml::to_string(&Value::Object(base))?;
     Ok(yaml)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::default_bases::{DEFAULT_MIHOMO_BASE_YAML, DEFAULT_SINGBOX_BASE_JSON};
+    use crate::schema::RulesFile;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn renders_ip_is_private_after_specific_cidr_with_no_resolve() {
+        let nodes = vec![ProxyNode::Ss {
+            name: "Home-SS".into(),
+            server: "1.2.3.4".into(),
+            port: 8388,
+            udp: None,
+            method: "aes-256-gcm".into(),
+            password: "pass".into(),
+        }];
+        let rules_yaml = r#"
+groups:
+  - name: Proxy
+    type: select
+    members: [Home-SS]
+  - name: Relay
+    type: select
+    members: [Home-SS]
+rules:
+  - ip_cidr: [192.168.50.0/24]
+    target: Relay
+    no_resolve: true
+  - ip_is_private: true
+    target: DIRECT
+final: DIRECT
+"#;
+        let rules = RulesFile::parse_yaml(rules_yaml).unwrap();
+        let empty_rs = BTreeMap::new();
+        let empty_lists = BTreeMap::new();
+        let ctx = RenderContext {
+            nodes: &nodes,
+            rules: &rules,
+            base_mihomo_yaml: DEFAULT_MIHOMO_BASE_YAML,
+            base_singbox_json: DEFAULT_SINGBOX_BASE_JSON,
+            rule_sets: &empty_rs,
+            lists: &empty_lists,
+            list_base_url: None,
+            mirror_origin: None,
+            srs_enabled: true,
+        };
+        let rendered = render_mihomo(&ctx).unwrap();
+        let doc: Value = serde_yaml::from_str(&rendered).unwrap();
+        let out_rules = doc["rules"].as_array().unwrap();
+        let relay_pos = out_rules
+            .iter()
+            .position(|v| v.as_str() == Some("IP-CIDR,192.168.50.0/24,Relay,no-resolve"))
+            .expect("Relay CIDR rule present");
+        let priv_pos = out_rules
+            .iter()
+            .position(|v| v.as_str() == Some("IP-CIDR,192.168.0.0/16,DIRECT,no-resolve"))
+            .expect("Private IPv4 CIDR rule present");
+        let priv6_pos = out_rules
+            .iter()
+            .position(|v| v.as_str() == Some("IP-CIDR6,fc00::/7,DIRECT,no-resolve"))
+            .expect("Private IPv6 CIDR rule present");
+        assert!(relay_pos < priv_pos);
+        assert!(priv_pos < priv6_pos);
+    }
 }

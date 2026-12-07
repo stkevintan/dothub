@@ -62,7 +62,7 @@ function starterRoutingDoc(): RoutingDoc {
       { name: "Proxy", type: "select", members: ["Auto"], include: ".*" },
       { name: "Auto", type: "url-test", include: ".*" },
     ],
-    rules: [],
+    rules: [{ matcher: "ip_is_private", values: [], target: "DIRECT" }],
     final: "Proxy",
   };
 }

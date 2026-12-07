@@ -243,6 +243,10 @@ export const YAML_SCHEMAS: SchemaEntry[] = [
               domain_suffix: { ...DOMAIN_LIST, description: "Domain suffixes to match." },
               domain_keyword: { ...DOMAIN_LIST, description: "Domain keywords to match." },
               ip_cidr: { ...DOMAIN_LIST, description: "IPv4/IPv6 CIDRs to match." },
+              ip_is_private: {
+                type: "boolean",
+                description: "Match private, LAN, and loopback IP ranges (RFC 1918, CGNAT, ULA, link-local).",
+              },
               rule_set: { ...DOMAIN_LIST, description: "Rule-set names from rule-sets/ or inline rule_sets." },
               target: { type: "string", minLength: 1, description: "Target group, node name, DIRECT, or REJECT." },
             },

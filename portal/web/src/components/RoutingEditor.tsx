@@ -22,9 +22,10 @@ const MATCHER_LABELS: Record<RuleMatcherKind, string> = {
   domain: "Domain",
   domain_keyword: "Domain Keyword",
   ip_cidr: "IP CIDR",
+  ip_is_private: "Private IP",
 };
 
-const MATCHER_PLACEHOLDERS: Record<Exclude<RuleMatcherKind, "rule_set">, string> = {
+const MATCHER_PLACEHOLDERS: Record<Exclude<RuleMatcherKind, "rule_set" | "ip_is_private">, string> = {
   domain_suffix: "openai.com, claude.ai",
   domain: "example.com",
   domain_keyword: "google, github",
@@ -205,7 +206,7 @@ export function RoutingEditor({ doc, availableRuleSets, onChange }: RoutingEdito
   }
 
   function addRule(matcher: RuleMatcherKind) {
-    const defaultTarget = doc.groups[0]?.name || "DIRECT";
+    const defaultTarget = matcher === "ip_is_private" ? "DIRECT" : doc.groups[0]?.name || "DIRECT";
     const nextIdx = doc.rules.length;
     onChange({
       ...doc,
@@ -537,6 +538,13 @@ export function RoutingEditor({ doc, availableRuleSets, onChange }: RoutingEdito
                       <Plus className="h-3 w-3" />
                       Pick rule set
                     </Button>
+                  </div>
+                ) : r.matcher === "ip_is_private" ? (
+                  <div className="flex min-w-[180px] flex-1 items-center gap-1.5 text-xs text-muted-foreground">
+                    <Badge variant="secondary" className="font-mono text-[11px]">
+                      ip_is_private: true
+                    </Badge>
+                    <span>LAN / loopback / RFC 1918</span>
                   </div>
                 ) : (
                   <CommaListInput
