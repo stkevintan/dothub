@@ -172,6 +172,17 @@ mod tests {
         let err = validate_sub_file(&db, "proxy", "base/mihomo.yaml", "mixed-port: 7890\n", "proxy")
             .unwrap_err();
         assert!(err.to_string().contains("unknown proxy provider \"airport-a\""));
+
+        // Deleting/resetting base/mihomo.yaml falls back to DEFAULT_MIHOMO_BASE_YAML and is also rejected
+        let err = validate_sub_mutations(
+            &db,
+            "proxy",
+            "proxy",
+            &["base/mihomo.yaml".to_string()],
+            &BTreeMap::new(),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("unknown proxy provider \"airport-a\""));
     }
 }
 
