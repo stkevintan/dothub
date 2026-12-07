@@ -1,12 +1,19 @@
 import { useMemo, useState } from "react";
-import { api, type StoredFile } from "../api.js";
+import { api, type StoredFile, type TemplateBuiltInItem, type TemplateClient } from "../api.js";
+import {
+  BUILTIN_MIHOMO_TEMPLATE,
+  BUILTIN_SINGBOX_TEMPLATE,
+  TEMPLATES_PREFIX,
+  isBuiltinTemplatePath,
+  templateClientForPath,
+} from "../explorer.js";
 import { serializeRemoteRuleSetConfig, type RemoteBehavior, type RemoteFormat } from "../remote-preview.js";
 import { Button } from "./ui/button.js";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "./ui/dialog.js";
 import { Input } from "./ui/input.js";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select.js";
 
-export type FilePresetId = "rule-local" | "rule-remote" | "routing" | "custom";
+export type FilePresetId = "rule-local" | "rule-remote" | "routing" | "template-mihomo" | "template-singbox" | "custom";
 type LocalFormat = "yaml" | "json";
 type Behavior = RemoteBehavior;
 
@@ -41,39 +48,111 @@ rules:
   - { rule_set: [gfw], target: Proxy }
 `;
 
+export interface DuplicateFileSource {
+  path: string;
+  content: string;
+  client?: TemplateClient;
+}
+
 export interface NewFileDialogProps {
   space: string;
   initialDir?: string;
   lockedPreset?: FilePresetId;
   existing: Map<string, StoredFile>;
+  builtInTemplates?: TemplateBuiltInItem[];
+  duplicateSource?: DuplicateFileSource;
   onClose: () => void;
   onCreated: (path: string, version: number) => void;
 }
 
-export function NewFileDialog({ space, initialDir = "", lockedPreset, existing, onClose, onCreated }: NewFileDialogProps) {
-  const isProxy = space === "proxy";
-  const initialPreset: FilePresetId =
-    lockedPreset ??
-    (isProxy
-      ? initialDir.startsWith("rules/")
-        ? "routing"
-        : initialDir.startsWith("rule-sets/")
-          ? "rule-local"
-          : initialDir
-            ? "custom"
-            : "rule-local"
-      : "custom");
+function suggestCopyName(sourcePath: string, folderPrefix: string, existing: Map<string, StoredFile>): string {
+  const slash = sourcePath.lastIndexOf("/");
+  const base = slash >= 0 ? sourcePath.slice(slash + 1) : sourcePath;
+  const dot = base.lastIndexOf(".");
+  const stem = dot > 0 ? base.slice(0, dot) : base;
+  const ext = dot > 0 ? base.slice(dot) : "";
+  const first = `${stem}-copy${ext}`;
+  if (!existing.has(`${folderPrefix}${first}`)) return first;
+  for (let i = 2; i < 100; i++) {
+    const candidate = `${stem}-copy-${i}${ext}`;
+    if (!existing.has(`${folderPrefix}${candidate}`)) return candidate;
+  }
+  return first;
+}
 
-  const initialFolder =
-    initialPreset === "routing"
-      ? initialDir.replace(/^rules\/?/, "").replace(/\/+$/, "")
-      : initialPreset === "rule-local" || initialPreset === "rule-remote"
-        ? initialDir.replace(/^rule-sets\/?/, "").replace(/\/+$/, "")
-        : initialDir.replace(/^\/+/, "").replace(/\/+$/, "");
+export function NewFileDialog({
+  space,
+  initialDir = "",
+  lockedPreset,
+  existing,
+  builtInTemplates = [],
+  duplicateSource,
+  onClose,
+  onCreated,
+}: NewFileDialogProps) {
+  const isProxy = space === "proxy";
+  const isDuplicate = !!duplicateSource;
+
+  const duplicateClient = duplicateSource
+    ? duplicateSource.client ?? templateClientForPath(duplicateSource.path)
+    : undefined;
+  const isDuplicateTemplate = !!duplicateSource && duplicateSource.path.startsWith(TEMPLATES_PREFIX);
+
+  const initialPreset: FilePresetId = isDuplicate
+    ? isDuplicateTemplate
+      ? duplicateClient === "singbox"
+        ? "template-singbox"
+        : "template-mihomo"
+      : "custom"
+    : lockedPreset ??
+      (isProxy
+        ? initialDir.startsWith(TEMPLATES_PREFIX)
+          ? "template-mihomo"
+          : initialDir.startsWith("rules/")
+            ? "routing"
+            : initialDir.startsWith("rule-sets/")
+              ? "rule-local"
+              : initialDir
+                ? "custom"
+                : "rule-local"
+        : "custom");
+
+  const initialFolder = (() => {
+    if (duplicateSource) {
+      const slash = duplicateSource.path.lastIndexOf("/");
+      const srcDir = slash >= 0 ? duplicateSource.path.slice(0, slash + 1) : "";
+      if (isDuplicateTemplate) {
+        if (isBuiltinTemplatePath(srcDir)) return "";
+        return srcDir.replace(/^templates\/?/, "").replace(/\/+$/, "");
+      }
+      return srcDir.replace(/^\/+/, "").replace(/\/+$/, "");
+    }
+    if (initialPreset === "template-mihomo" || initialPreset === "template-singbox") {
+      if (isBuiltinTemplatePath(initialDir)) return "";
+      return initialDir.replace(/^templates\/?/, "").replace(/\/+$/, "");
+    }
+    if (initialPreset === "routing") return initialDir.replace(/^rules\/?/, "").replace(/\/+$/, "");
+    if (initialPreset === "rule-local" || initialPreset === "rule-remote") {
+      return initialDir.replace(/^rule-sets\/?/, "").replace(/\/+$/, "");
+    }
+    return initialDir.replace(/^\/+/, "").replace(/\/+$/, "");
+  })();
+
+  const initialName = (() => {
+    if (!duplicateSource) return "";
+    const folderPrefix = isDuplicateTemplate
+      ? initialFolder
+        ? `${TEMPLATES_PREFIX}${initialFolder}/`
+        : TEMPLATES_PREFIX
+      : initialFolder
+        ? `${initialFolder}/`
+        : "";
+    return suggestCopyName(duplicateSource.path, folderPrefix, existing);
+  })();
 
   const [preset, setPreset] = useState<FilePresetId>(initialPreset);
   const [folder, setFolder] = useState(initialFolder);
-  const [name, setName] = useState("");
+  const [name, setName] = useState(initialName);
   const [localFmt, setLocalFmt] = useState<LocalFormat>("yaml");
   const [behavior, setBehavior] = useState<Behavior>("domain");
   const [remoteFormat, setRemoteFormat] = useState<RemoteFormat | "__auto__">("__auto__");
@@ -92,11 +171,50 @@ export function NewFileDialog({ space, initialDir = "", lockedPreset, existing, 
   );
   const [copyFrom, setCopyFrom] = useState<string>(existingRoutes[0] ?? "__blank__");
 
+  const isTemplatePreset = preset === "template-mihomo" || preset === "template-singbox";
+  const templateClient: TemplateClient = preset === "template-singbox" ? "singbox" : "mihomo";
+  const builtInTemplatePath = templateClient === "singbox" ? BUILTIN_SINGBOX_TEMPLATE : BUILTIN_MIHOMO_TEMPLATE;
+
+  const templateCopySources = useMemo(() => {
+    const out: { path: string; label: string; content: string }[] = [];
+    const builtIn = builtInTemplates.find((b) => b.client === templateClient);
+    if (builtIn) {
+      out.push({
+        path: builtIn.path,
+        label: `Built-in ${templateClient === "mihomo" ? "Mihomo" : "sing-box"} base (read-only)`,
+        content: builtIn.content,
+      });
+    }
+    const customs = [...existing.values()]
+      .filter((f) => !f.readOnly && templateClientForPath(f.path) === templateClient)
+      .sort((a, b) => a.path.localeCompare(b.path));
+    for (const c of customs) {
+      out.push({ path: c.path, label: `Copy from ${c.path}`, content: c.content });
+    }
+    return out;
+  }, [builtInTemplates, existing, templateClient]);
+
+  const [templateCopyFrom, setTemplateCopyFrom] = useState<string>(builtInTemplatePath);
+  const effectiveTemplateCopyFrom =
+    templateCopyFrom === "__blank__" || templateCopySources.some((s) => s.path === templateCopyFrom)
+      ? templateCopyFrom
+      : templateCopySources[0]?.path ?? "__blank__";
+
   const targetPath = useMemo(() => {
     const cleanName = name.trim().replace(/^\/+/, "");
     if (!cleanName) return "";
     const cleanFolder = folder.trim().replace(/^\/+|\/+$/g, "");
     const raw = cleanFolder ? `${cleanFolder}/${cleanName}` : cleanName;
+    if (preset === "template-mihomo") {
+      const lower = raw.toLowerCase();
+      const withExt = lower.endsWith(".yaml") || lower.endsWith(".yml") ? raw : `${raw}.yaml`;
+      return `${TEMPLATES_PREFIX}${withExt}`;
+    }
+    if (preset === "template-singbox") {
+      const lower = raw.toLowerCase();
+      const withExt = lower.endsWith(".json") ? raw : `${raw}.json`;
+      return `${TEMPLATES_PREFIX}${withExt}`;
+    }
     if (preset === "rule-local") {
       if (raw.endsWith(".json")) return `rule-sets/${raw}`;
       if (raw.endsWith(".yaml")) return `rule-sets/${raw}`;
@@ -107,18 +225,26 @@ export function NewFileDialog({ space, initialDir = "", lockedPreset, existing, 
     return raw;
   }, [folder, name, preset, localFmt]);
 
-  const title =
-    preset === "routing"
-      ? "New Routing Profile"
-      : preset === "rule-local"
-        ? "New Local Rule List"
-        : preset === "rule-remote"
-          ? "New Remote Rule Set"
-          : lockedPreset === "custom"
-            ? "New File"
-            : `New file in ${space}`;
+  const title = isDuplicate
+    ? isDuplicateTemplate
+      ? "Duplicate Template"
+      : "Duplicate File"
+    : preset === "template-mihomo"
+      ? "New Mihomo Template"
+      : preset === "template-singbox"
+        ? "New sing-box Template"
+        : preset === "routing"
+          ? "New Routing Profile"
+          : preset === "rule-local"
+            ? "New Local Rule List"
+            : preset === "rule-remote"
+              ? "New Remote Rule Set"
+              : lockedPreset === "custom"
+                ? "New File"
+                : `New file in ${space}`;
 
   const isRulePresetLocked = lockedPreset === "rule-local" || lockedPreset === "rule-remote";
+  const isTemplatePresetLocked = lockedPreset === "template-mihomo" || lockedPreset === "template-singbox";
   const remoteJsonHint = preset === "rule-remote" && name.trim().toLowerCase().endsWith(".json");
 
   async function submit() {
@@ -126,6 +252,10 @@ export function NewFileDialog({ space, initialDir = "", lockedPreset, existing, 
     const segments = p.split("/");
     if (!p || p.endsWith("/") || segments.some((s) => !s || s === "." || s === "..")) {
       setError("Enter a valid folder and file name.");
+      return;
+    }
+    if (isProxy && isBuiltinTemplatePath(p)) {
+      setError("templates/base/ is reserved for read-only built-in templates. Choose another folder or leave Folder empty.");
       return;
     }
     if (existing.has(p)) {
@@ -148,24 +278,32 @@ export function NewFileDialog({ space, initialDir = "", lockedPreset, existing, 
         return;
       }
     }
-    const content =
-      preset === "rule-local"
-        ? p.endsWith(".json")
-          ? LOCAL_JSON_TPL
-          : LOCAL_YAML_TPL
-        : preset === "rule-remote"
-          ? serializeRemoteRuleSetConfig(
-              {
-                behavior,
-                format: remoteFormat === "__auto__" ? undefined : remoteFormat,
-                mihomo: mihomoUrl.trim() || undefined,
-                singbox: singboxUrl.trim() || undefined,
-              },
-              p,
-            )
-          : preset === "routing"
-            ? (copyFrom !== "__blank__" ? existing.get(copyFrom)?.content : undefined) ?? ROUTING_TPL
-            : "";
+    const content = isDuplicate
+      ? duplicateSource!.content
+      : isTemplatePreset
+        ? effectiveTemplateCopyFrom === "__blank__"
+          ? templateClient === "singbox"
+            ? "{\n}\n"
+            : "# Mihomo base template\n"
+          : templateCopySources.find((s) => s.path === effectiveTemplateCopyFrom)?.content ??
+            (templateClient === "singbox" ? "{\n}\n" : "# Mihomo base template\n")
+        : preset === "rule-local"
+          ? p.endsWith(".json")
+            ? LOCAL_JSON_TPL
+            : LOCAL_YAML_TPL
+          : preset === "rule-remote"
+            ? serializeRemoteRuleSetConfig(
+                {
+                  behavior,
+                  format: remoteFormat === "__auto__" ? undefined : remoteFormat,
+                  mihomo: mihomoUrl.trim() || undefined,
+                  singbox: singboxUrl.trim() || undefined,
+                },
+                p,
+              )
+            : preset === "routing"
+              ? (copyFrom !== "__blank__" ? existing.get(copyFrom)?.content : undefined) ?? ROUTING_TPL
+              : "";
     setBusy(true);
     setError(undefined);
     try {
@@ -185,14 +323,22 @@ export function NewFileDialog({ space, initialDir = "", lockedPreset, existing, 
         </DialogHeader>
 
         <div className="flex flex-col gap-3">
-          {isProxy && !lockedPreset && (
+          {isDuplicate && (
+            <p className="text-xs text-muted-foreground">
+              Copying from <code className="rounded bg-muted px-1 py-0.5">{duplicateSource!.path}</code>
+            </p>
+          )}
+
+          {!isDuplicate && isProxy && !lockedPreset && (
             <div className="flex flex-col gap-1.5">
-              <label className="text-xs font-medium">Rule set type</label>
+              <label className="text-xs font-medium">File type</label>
               <div className="grid grid-cols-2 gap-1.5">
                 {(
                   [
                     ["rule-local", "Local Rule"],
                     ["rule-remote", "Remote Rule"],
+                    ["template-mihomo", "Mihomo Template"],
+                    ["template-singbox", "sing-box Template"],
                   ] as const
                 ).map(([id, label]) => (
                   <Button
@@ -202,6 +348,8 @@ export function NewFileDialog({ space, initialDir = "", lockedPreset, existing, 
                     variant={preset === id ? "default" : "outline"}
                     onClick={() => {
                       setPreset(id);
+                      if (id === "template-mihomo") setTemplateCopyFrom(BUILTIN_MIHOMO_TEMPLATE);
+                      if (id === "template-singbox") setTemplateCopyFrom(BUILTIN_SINGBOX_TEMPLATE);
                     }}
                   >
                     {label}
@@ -211,7 +359,7 @@ export function NewFileDialog({ space, initialDir = "", lockedPreset, existing, 
             </div>
           )}
 
-          {isProxy && isRulePresetLocked && (
+          {!isDuplicate && isProxy && isRulePresetLocked && (
             <div className="flex flex-col gap-1.5">
               <label className="text-xs font-medium">Rule set type</label>
               <div className="grid grid-cols-2 gap-1.5">
@@ -235,17 +383,49 @@ export function NewFileDialog({ space, initialDir = "", lockedPreset, existing, 
             </div>
           )}
 
+          {!isDuplicate && isProxy && isTemplatePresetLocked && (
+            <div className="flex flex-col gap-1.5">
+              <label className="text-xs font-medium">Template client</label>
+              <div className="grid grid-cols-2 gap-1.5">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={preset === "template-mihomo" ? "default" : "outline"}
+                  onClick={() => {
+                    setPreset("template-mihomo");
+                    setTemplateCopyFrom(BUILTIN_MIHOMO_TEMPLATE);
+                  }}
+                >
+                  Mihomo (.yaml)
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={preset === "template-singbox" ? "default" : "outline"}
+                  onClick={() => {
+                    setPreset("template-singbox");
+                    setTemplateCopyFrom(BUILTIN_SINGBOX_TEMPLATE);
+                  }}
+                >
+                  sing-box (.json)
+                </Button>
+              </div>
+            </div>
+          )}
+
           <div className="flex flex-col gap-1.5">
             <label className="text-xs font-medium">Folder (optional)</label>
             <Input
               value={folder}
               onChange={(e) => setFolder(e.target.value)}
               placeholder={
-                preset === "rule-local" || preset === "rule-remote"
-                  ? "e.g. cn"
-                  : preset === "routing"
-                    ? "e.g. work"
-                    : "e.g. base"
+                isTemplatePreset
+                  ? "e.g. home or singbox (leave blank for templates/)"
+                  : preset === "rule-local" || preset === "rule-remote"
+                    ? "e.g. cn"
+                    : preset === "routing"
+                      ? "e.g. work"
+                      : "e.g. custom"
               }
               onKeyDown={(e) => e.key === "Enter" && submit()}
             />
@@ -258,21 +438,49 @@ export function NewFileDialog({ space, initialDir = "", lockedPreset, existing, 
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder={
-                preset === "rule-local"
-                  ? localFmt === "json"
-                    ? "e.g. my-singbox-rules"
-                    : "e.g. my-proxy"
-                  : preset === "rule-remote"
-                    ? "e.g. telegram"
-                    : preset === "routing"
-                      ? "e.g. office"
-                      : "e.g. custom.yaml"
+                preset === "template-mihomo"
+                  ? "e.g. router-tun"
+                  : preset === "template-singbox"
+                    ? "e.g. ios-tun"
+                    : preset === "rule-local"
+                      ? localFmt === "json"
+                        ? "e.g. my-singbox-rules"
+                        : "e.g. my-proxy"
+                      : preset === "rule-remote"
+                        ? "e.g. telegram"
+                        : preset === "routing"
+                          ? "e.g. office"
+                          : "e.g. custom.yaml"
               }
               onKeyDown={(e) => e.key === "Enter" && submit()}
             />
           </div>
 
-          {preset === "rule-local" && (
+          {!isDuplicate && isTemplatePreset && (
+            <div className="flex flex-col gap-1.5">
+              <label className="text-xs font-medium">Start from</label>
+              <Select value={effectiveTemplateCopyFrom} onValueChange={setTemplateCopyFrom}>
+                <SelectTrigger>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {templateCopySources.map((src) => (
+                    <SelectItem key={src.path} value={src.path}>
+                      {src.label}
+                    </SelectItem>
+                  ))}
+                  <SelectItem value="__blank__">Blank template</SelectItem>
+                </SelectContent>
+              </Select>
+              <p className="text-[11px] text-muted-foreground">
+                {templateClient === "mihomo"
+                  ? "Mihomo templates use .yaml/.yml and can be selected as Global Default or per-subscription."
+                  : "sing-box templates use .json and can be selected as Global Default or per-subscription."}
+              </p>
+            </div>
+          )}
+
+          {!isDuplicate && preset === "rule-local" && (
             <div className="flex flex-col gap-1.5">
               <label className="text-xs font-medium">Format</label>
               <div className="grid grid-cols-2 gap-1.5">
@@ -409,7 +617,7 @@ export function NewFileDialog({ space, initialDir = "", lockedPreset, existing, 
             Cancel
           </Button>
           <Button size="sm" disabled={busy || !targetPath} onClick={submit}>
-            {busy ? "Creating…" : "Create"}
+            {busy ? (isDuplicate ? "Duplicating…" : "Creating…") : isDuplicate ? "Duplicate" : "Create"}
           </Button>
         </DialogFooter>
       </DialogContent>

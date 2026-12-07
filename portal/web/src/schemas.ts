@@ -400,6 +400,10 @@ export const YAML_SCHEMAS: SchemaEntry[] = [
     uri: "https://sub-worker.local/schemas/mihomo-config.json",
     title: "Mihomo (Clash.Meta) Config",
     fileMatch: [
+      "**/templates/*.yaml",
+      "**/templates/**/*.yaml",
+      "**/templates/*.yml",
+      "**/templates/**/*.yml",
       "**/base/mihomo.yaml",
       "**/base/mihomo.yml",
       "**/mihomo/config.yaml",
@@ -720,6 +724,8 @@ export const JSON_SCHEMAS: SchemaEntry[] = [
     uri: "https://sub-worker.local/schemas/singbox-config.json",
     title: "sing-box Configuration",
     fileMatch: [
+      "**/templates/*.json",
+      "**/templates/**/*.json",
       "**/base/singbox.json",
       "**/sing-box/config.json",
       "**/singbox/config.json",

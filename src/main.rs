@@ -15,6 +15,7 @@ mod render;
 mod routes;
 mod schema;
 mod srs;
+mod templates;
 mod validate;
 mod verify;
 
@@ -61,6 +62,14 @@ async fn main() -> Result<()> {
     let seeded = db.seed_from_dir(&config.sub_space, &config.defaults_dir)?;
     if seeded > 0 {
         tracing::info!(space = %config.sub_space, files = seeded, "seeded empty store from defaults/");
+    }
+    let migrated_bases = db.migrate_legacy_base_templates(&config.sub_space)?;
+    if migrated_bases > 0 {
+        tracing::info!(
+            space = %config.sub_space,
+            templates = migrated_bases,
+            "migrated customized legacy base templates into templates/"
+        );
     }
     let srs = SrsCompiler::new(&config.singbox_bin, &config.cache_dir);
     let verifier = Verifier::new(&config.singbox_bin, &config.mihomo_bin);

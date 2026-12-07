@@ -8,12 +8,12 @@ pub mod public;
 use crate::auth;
 use crate::config::AppConfig;
 use crate::db::Db;
-use crate::default_bases::{DEFAULT_MIHOMO_BASE_YAML, DEFAULT_SINGBOX_BASE_JSON};
 use crate::lists::{collect_rule_sets, RuleSetEntry};
 use crate::oidc::{self, OidcDiscoveryCache};
 use crate::render::{mihomo::render_mihomo, singbox::render_singbox, RenderContext};
 use crate::schema::{select_nodes, ProxyNode, RulesFile};
 use crate::srs::SrsCompiler;
+use crate::templates::{resolve_template_content, TemplateClient};
 use crate::verify::Verifier;
 use anyhow::{anyhow, bail, Result};
 use axum::{
@@ -101,14 +101,19 @@ impl AppState {
                 .ok_or_else(|| anyhow!("routing file \"{rpath}\" not found"))?
         };
         let rules = RulesFile::parse_yaml(&rules_yaml)?;
-        let base_mihomo = files
-            .get("base/mihomo.yaml")
-            .cloned()
-            .unwrap_or_else(|| DEFAULT_MIHOMO_BASE_YAML.to_string());
-        let base_singbox = files
-            .get("base/singbox.json")
-            .cloned()
-            .unwrap_or_else(|| DEFAULT_SINGBOX_BASE_JSON.to_string());
+        let defaults = self.db.get_default_templates()?;
+        let (_, base_mihomo) = resolve_template_content(
+            TemplateClient::Mihomo,
+            sub.mihomo_template.as_deref(),
+            defaults.mihomo.as_deref(),
+            &files,
+        )?;
+        let (_, base_singbox) = resolve_template_content(
+            TemplateClient::Singbox,
+            sub.singbox_template.as_deref(),
+            defaults.singbox.as_deref(),
+            &files,
+        )?;
 
         let rule_sets = collect_rule_sets(files.iter().map(|(k, v)| (k.as_str(), v.as_str())))?;
         let mut lists = BTreeMap::new();
@@ -166,14 +171,19 @@ impl AppState {
             .into_iter()
             .map(|n| n.node)
             .collect();
-        let base_mh = files
-            .get("base/mihomo.yaml")
-            .cloned()
-            .unwrap_or_else(|| DEFAULT_MIHOMO_BASE_YAML.to_string());
-        let base_sb = files
-            .get("base/singbox.json")
-            .cloned()
-            .unwrap_or_else(|| DEFAULT_SINGBOX_BASE_JSON.to_string());
+        let defaults = self.db.get_default_templates()?;
+        let (_, base_mh) = resolve_template_content(
+            TemplateClient::Mihomo,
+            None,
+            defaults.mihomo.as_deref(),
+            &files,
+        )?;
+        let (_, base_sb) = resolve_template_content(
+            TemplateClient::Singbox,
+            None,
+            defaults.singbox.as_deref(),
+            &files,
+        )?;
         let rule_sets = collect_rule_sets(files.iter().map(|(k, v)| (k.as_str(), v.as_str())))?;
         let mut lists = BTreeMap::new();
         for (p, c) in &files {
@@ -479,11 +489,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/folders/rename", post(portal_files::rename_folder))
         .route("/folders/delete", post(portal_files::delete_folder))
         .route("/history", get(portal_files::get_history))
+        .route("/templates", get(portal_files::get_templates))
         .route(
-            "/client-defaults",
-            get(portal_files::get_client_defaults)
-                .put(portal_files::put_client_defaults)
-                .delete(portal_files::delete_client_defaults),
+            "/templates/defaults",
+            axum::routing::put(portal_files::put_template_defaults),
         )
         .route(
             "/nodes",
@@ -590,7 +599,7 @@ mod tests {
             spaces: vec![
                 SpaceConfig {
                     name: "sub".into(),
-                    paths: vec!["base/".into(), "rules/".into(), "rule-sets/".into()],
+                    paths: vec!["templates/".into(), "base/".into(), "rules/".into(), "rule-sets/".into()],
                     validate: "sub".into(),
                 },
                 SpaceConfig {
@@ -1003,6 +1012,290 @@ mod tests {
             .to_string();
         let fetched = client.get(&rs_url).send().await.unwrap();
         assert_eq!(fetched.status(), 200, "inline rule set URL {rs_url} failed");
+    }
+
+    #[tokio::test]
+    async fn templates_crud_defaults_and_subscription_override_flow() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = test_state(tmp.path());
+        let app = build_router(state.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let base = format!("http://{addr}");
+        let client = reqwest::Client::builder().build().unwrap();
+
+        // Login
+        let r = with_json(
+            client.post(format!("{base}/v1/login")),
+            json!({ "password": "secret-password" }),
+        )
+        .send()
+        .await
+        .unwrap();
+        assert_eq!(r.status(), 200);
+        let cookie = r
+            .headers()
+            .get(reqwest::header::SET_COOKIE)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+
+        // Seed minimal rules + node
+        let r = with_json(
+            client
+                .put(format!("{base}/v1/files?space=sub&path=rules/default.yaml"))
+                .header("Cookie", &cookie)
+                .header("X-Portal", "1"),
+            json!({ "content": "groups:\n  - name: Proxy\n    type: select\nrules: []\nfinal: Proxy\n" }),
+        )
+        .send()
+        .await
+        .unwrap();
+        assert_eq!(r.status(), 200);
+
+        let r = with_json(
+            client
+                .post(format!("{base}/v1/nodes"))
+                .header("Cookie", &cookie)
+                .header("X-Portal", "1"),
+            json!({ "text": "ss://YWVzLTI1Ni1nY206cGFzcw@1.2.3.4:8388#HK-1" }),
+        )
+        .send()
+        .await
+        .unwrap();
+        assert_eq!(r.status(), 201);
+
+        // 1. GET /v1/templates exposes read-only built-in templates
+        let tpls = read_json(
+            client
+                .get(format!("{base}/v1/templates"))
+                .header("Cookie", &cookie)
+                .send()
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(tpls["builtIn"].as_array().unwrap().len(), 2);
+        assert!(tpls["defaults"]["mihomo"].is_null());
+
+        // 2. Built-in templates under templates/base/ are read-only (403 on PUT/DELETE)
+        let r = with_json(
+            client
+                .put(format!("{base}/v1/files?space=sub&path=templates/base/mihomo.yaml"))
+                .header("Cookie", &cookie)
+                .header("X-Portal", "1"),
+            json!({ "content": "mixed-port: 9999\n" }),
+        )
+        .send()
+        .await
+        .unwrap();
+        assert_eq!(r.status(), 403);
+
+        let r = client
+            .delete(format!("{base}/v1/files?space=sub&path=templates/base/mihomo.yaml"))
+            .header("Cookie", &cookie)
+            .header("X-Portal", "1")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 403);
+
+        // 3. Create custom templates in subfolders
+        let global_mh = "mixed-port: 17890\nallow-lan: false\nmode: rule\n";
+        let sub_mh = "mixed-port: 27890\nallow-lan: true\nmode: rule\n";
+        let global_sb = r#"{"log":{"level":"debug"},"inbounds":[],"outbounds":[],"route":{"rules":[],"rule_set":[]}}"#;
+        let sub_sb = r#"{"log":{"level":"error"},"inbounds":[],"outbounds":[],"route":{"rules":[],"rule_set":[]}}"#;
+
+        for (p, c) in [
+            ("templates/home/global.yaml", global_mh),
+            ("templates/home/custom.yaml", sub_mh),
+            ("templates/home/global.json", global_sb),
+            ("templates/home/custom.json", sub_sb),
+        ] {
+            let r = with_json(
+                client
+                    .put(format!("{base}/v1/files?space=sub&path={p}"))
+                    .header("Cookie", &cookie)
+                    .header("X-Portal", "1"),
+                json!({ "content": c }),
+            )
+            .send()
+            .await
+            .unwrap();
+            assert_eq!(r.status(), 200, "failed creating {p}");
+        }
+
+        // 4. Set global defaults
+        let r = with_json(
+            client
+                .put(format!("{base}/v1/templates/defaults"))
+                .header("Cookie", &cookie)
+                .header("X-Portal", "1"),
+            json!({
+                "mihomo": "templates/home/global.yaml",
+                "singbox": "templates/home/global.json",
+            }),
+        )
+        .send()
+        .await
+        .unwrap();
+        assert_eq!(r.status(), 200);
+
+        // 5. Create 3 subscriptions: inherit global, custom override, explicit built-in base override
+        let sub_inherit = read_json(
+            with_json(
+                client
+                    .post(format!("{base}/v1/subscriptions"))
+                    .header("Cookie", &cookie)
+                    .header("X-Portal", "1"),
+                json!({ "name": "inherit", "rules": "default" }),
+            )
+            .send()
+            .await
+            .unwrap(),
+        )
+        .await;
+        let tok_inherit = sub_inherit["token"].as_str().unwrap().to_string();
+
+        let sub_override = read_json(
+            with_json(
+                client
+                    .post(format!("{base}/v1/subscriptions"))
+                    .header("Cookie", &cookie)
+                    .header("X-Portal", "1"),
+                json!({
+                    "name": "override",
+                    "rules": "default",
+                    "mihomoTemplate": "templates/home/custom.yaml",
+                    "singboxTemplate": "templates/home/custom.json",
+                }),
+            )
+            .send()
+            .await
+            .unwrap(),
+        )
+        .await;
+        let tok_override = sub_override["token"].as_str().unwrap().to_string();
+
+        let sub_builtin = read_json(
+            with_json(
+                client
+                    .post(format!("{base}/v1/subscriptions"))
+                    .header("Cookie", &cookie)
+                    .header("X-Portal", "1"),
+                json!({
+                    "name": "pinned-base",
+                    "rules": "default",
+                    "mihomoTemplate": "templates/base/mihomo.yaml",
+                }),
+            )
+            .send()
+            .await
+            .unwrap(),
+        )
+        .await;
+        let tok_builtin = sub_builtin["token"].as_str().unwrap().to_string();
+
+        // Verify render precedence
+        let mh_inherit = client.get(format!("{base}/{tok_inherit}/mihomo")).send().await.unwrap().text().await.unwrap();
+        assert!(mh_inherit.contains("mixed-port: 17890"), "expected global template: {mh_inherit}");
+        let sb_inherit = read_json(client.get(format!("{base}/{tok_inherit}/singbox")).send().await.unwrap()).await;
+        assert_eq!(sb_inherit["log"]["level"], "debug");
+
+        let mh_override = client.get(format!("{base}/{tok_override}/mihomo")).send().await.unwrap().text().await.unwrap();
+        assert!(mh_override.contains("mixed-port: 27890"), "expected sub override: {mh_override}");
+        let sb_override = read_json(client.get(format!("{base}/{tok_override}/singbox")).send().await.unwrap()).await;
+        assert_eq!(sb_override["log"]["level"], "error");
+
+        let mh_builtin = client.get(format!("{base}/{tok_builtin}/mihomo")).send().await.unwrap().text().await.unwrap();
+        assert!(mh_builtin.contains("mixed-port: 7890"), "expected built-in base: {mh_builtin}");
+
+        // 6. Moving folder templates/home -> templates/prod auto-updates global default & sub refs
+        let mv = read_json(
+            with_json(
+                client
+                    .post(format!("{base}/v1/folders/rename?space=sub"))
+                    .header("Cookie", &cookie)
+                    .header("X-Portal", "1"),
+                json!({ "fromDir": "templates/home", "toDir": "templates/prod" }),
+            )
+            .send()
+            .await
+            .unwrap(),
+        )
+        .await;
+        assert_eq!(mv["ok"], true);
+        assert_eq!(mv["updatedReferences"], 4);
+
+        // Rendering still succeeds after folder move
+        let mh_after_mv = client.get(format!("{base}/{tok_override}/mihomo")).send().await.unwrap().text().await.unwrap();
+        assert!(mh_after_mv.contains("mixed-port: 27890"));
+
+        // 7. Deleting a referenced template or folder is rejected (400)
+        let r = client
+            .delete(format!("{base}/v1/files?space=sub&path=templates/prod/global.yaml"))
+            .header("Cookie", &cookie)
+            .header("X-Portal", "1")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 400);
+
+        let r = with_json(
+            client
+                .post(format!("{base}/v1/folders/delete?space=sub"))
+                .header("Cookie", &cookie)
+                .header("X-Portal", "1"),
+            json!({ "dir": "templates/prod" }),
+        )
+        .send()
+        .await
+        .unwrap();
+        assert_eq!(r.status(), 400);
+
+        // 8. Clearing references allows deleting the folder
+        let r = with_json(
+            client
+                .put(format!("{base}/v1/templates/defaults"))
+                .header("Cookie", &cookie)
+                .header("X-Portal", "1"),
+            json!({ "mihomo": null, "singbox": null }),
+        )
+        .send()
+        .await
+        .unwrap();
+        assert_eq!(r.status(), 200);
+
+        let r = with_json(
+            client
+                .put(format!("{base}/v1/subscriptions/override"))
+                .header("Cookie", &cookie)
+                .header("X-Portal", "1"),
+            json!({ "mihomoTemplate": null, "singboxTemplate": null }),
+        )
+        .send()
+        .await
+        .unwrap();
+        assert_eq!(r.status(), 200);
+
+        let r = with_json(
+            client
+                .post(format!("{base}/v1/folders/delete?space=sub"))
+                .header("Cookie", &cookie)
+                .header("X-Portal", "1"),
+            json!({ "dir": "templates/prod" }),
+        )
+        .send()
+        .await
+        .unwrap();
+        assert_eq!(r.status(), 200);
     }
 
     #[tokio::test]

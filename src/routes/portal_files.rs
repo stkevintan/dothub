@@ -1,10 +1,17 @@
-//! Portal file tree, history, and client-defaults API routes (`/v1/spaces`, `/files`, `/folders`, `/history`, `/client-defaults`).
+//! Portal file tree, history, and templates API routes (`/v1/spaces`, `/files`, `/folders`, `/history`, `/templates`).
 
 use crate::config::SpaceConfig;
+use crate::crypto::sha256_hex;
 use crate::db::is_valid_path;
-use crate::default_bases::{DEFAULT_MIHOMO_BASE_YAML, DEFAULT_SINGBOX_BASE_JSON};
 use crate::routes::{check_portal_auth, json_err, AppState};
-use crate::validate::{validate_sub_file, validate_sub_mutations};
+use crate::templates::{
+    builtin_template_content, is_readonly_template_path, template_client_for_path, TemplateClient,
+    BUILTIN_MIHOMO_TEMPLATE, BUILTIN_SINGBOX_TEMPLATE, TEMPLATES_PREFIX,
+};
+use crate::validate::{
+    validate_default_templates_update, validate_sub_file, validate_sub_mutations,
+    validate_sub_mutations_with_renames,
+};
 use axum::{
     extract::{Query, State},
     http::{HeaderMap, Method, StatusCode},
@@ -51,6 +58,16 @@ fn check_editable(cfg: &SpaceConfig, path: &str) -> Result<(), Response> {
     }
 }
 
+fn check_not_readonly_template(space: &str, sub_space: &str, path: &str) -> Result<(), Response> {
+    if space == sub_space && is_readonly_template_path(path) {
+        return Err(json_err(
+            StatusCode::FORBIDDEN,
+            "built-in base templates under templates/base/ are read-only",
+        ));
+    }
+    Ok(())
+}
+
 pub async fn get_spaces(State(state): State<AppState>, headers: HeaderMap) -> Response {
     if let Err(r) = check_portal_auth(&state, &headers, &Method::GET) {
         return r;
@@ -78,6 +95,21 @@ pub async fn get_files(
         return r;
     }
     if let Some(path) = q.path.filter(|s| !s.is_empty()) {
+        if space == state.config.sub_space {
+            if let Some(content) = builtin_template_content(&path) {
+                return Json(json!({
+                    "path": path,
+                    "content": content,
+                    "version": 0,
+                    "sha256": sha256_hex(content),
+                    "updated_at": "",
+                    "updated_by": "built-in",
+                    "readOnly": true,
+                    "builtIn": true,
+                }))
+                .into_response();
+            }
+        }
         match state.db.get_file(&space, &path) {
             Ok(Some(f)) => Json(f).into_response(),
             Ok(None) => json_err(StatusCode::NOT_FOUND, "not found"),
@@ -119,6 +151,9 @@ pub async fn put_file(
     };
     if !is_valid_path(&path) {
         return json_err(StatusCode::BAD_REQUEST, "invalid path");
+    }
+    if let Err(r) = check_not_readonly_template(&space, &state.config.sub_space, &path) {
+        return r;
     }
     if let Err(r) = check_editable(space_cfg, &path) {
         return r;
@@ -168,6 +203,9 @@ pub async fn delete_file(
     let Some(path) = q.path.filter(|s| !s.is_empty()) else {
         return json_err(StatusCode::BAD_REQUEST, "path is required");
     };
+    if let Err(r) = check_not_readonly_template(&space, &state.config.sub_space, &path) {
+        return r;
+    }
     if let Err(r) = check_editable(space_cfg, &path) {
         return r;
     }
@@ -225,6 +263,12 @@ pub async fn rename_file(
     let (Some(from), Some(to)) = (body.from, body.to) else {
         return json_err(StatusCode::BAD_REQUEST, "from and to are required");
     };
+    if let Err(r) = check_not_readonly_template(&space, &state.config.sub_space, &from) {
+        return r;
+    }
+    if let Err(r) = check_not_readonly_template(&space, &state.config.sub_space, &to) {
+        return r;
+    }
     if let Err(r) = check_editable(space_cfg, &from) {
         return r;
     }
@@ -249,17 +293,29 @@ pub async fn rename_file(
     }
     let mut added = BTreeMap::new();
     added.insert(to.clone(), cur.content.clone());
-    if let Err(e) = validate_sub_mutations(
+    let moves = vec![(from.clone(), to.clone())];
+    if let Err(e) = validate_sub_mutations_with_renames(
         &state.db,
         &space,
         &state.config.sub_space,
         std::slice::from_ref(&from),
         &added,
+        &moves,
     ) {
         return json_err(StatusCode::BAD_REQUEST, e.to_string());
     }
-    match state.db.rename_file(&space, &from, &to, &user.email) {
-        Ok(f) => Json(json!({ "ok": true, "version": f.version, "file": f })).into_response(),
+    let update_refs = space == state.config.sub_space;
+    match state.db.rename_files_batch(&space, &moves, update_refs, &user.email) {
+        Ok((mut moved, updated_refs)) => {
+            let f = moved.remove(0);
+            Json(json!({
+                "ok": true,
+                "version": f.version,
+                "file": f,
+                "updatedReferences": updated_refs,
+            }))
+            .into_response()
+        }
         Err(e) => json_err(StatusCode::BAD_REQUEST, e.to_string()),
     }
 }
@@ -291,8 +347,18 @@ pub async fn rename_folder(
         .unwrap_or_default()
         .trim_matches('/')
         .to_string();
-    if from.is_empty() || to.is_empty() || from == to {
+    if from.is_empty() || to.is_empty() || from == to || to.starts_with(&format!("{from}/")) {
         return json_err(StatusCode::BAD_REQUEST, "invalid folder path");
+    }
+    if space == state.config.sub_space
+        && (from == "templates"
+            || is_readonly_template_path(&from)
+            || is_readonly_template_path(&to))
+    {
+        return json_err(
+            StatusCode::FORBIDDEN,
+            "built-in base templates under templates/base/ are read-only",
+        );
     }
     let prefix = format!("{from}/");
     let entries = match state.db.list_files(&space, Some(&prefix)) {
@@ -311,6 +377,12 @@ pub async fn rename_folder(
         if !is_valid_path(&dest) {
             return json_err(StatusCode::BAD_REQUEST, format!("invalid target path {dest}"));
         }
+        if let Err(r) = check_not_readonly_template(&space, &state.config.sub_space, &e.path) {
+            return r;
+        }
+        if let Err(r) = check_not_readonly_template(&space, &state.config.sub_space, &dest) {
+            return r;
+        }
         if let Err(r) = check_editable(space_cfg, &e.path) {
             return r;
         }
@@ -321,15 +393,27 @@ pub async fn rename_folder(
         added.insert(dest.clone(), e.content);
         moves.push((e.path, dest));
     }
-    if let Err(e) = validate_sub_mutations(&state.db, &space, &state.config.sub_space, &removed, &added) {
+    if let Err(e) = validate_sub_mutations_with_renames(
+        &state.db,
+        &space,
+        &state.config.sub_space,
+        &removed,
+        &added,
+        &moves,
+    ) {
         return json_err(StatusCode::BAD_REQUEST, e.to_string());
     }
-    for (src, dst) in &moves {
-        if let Err(e) = state.db.rename_file(&space, src, dst, &user.email) {
-            return json_err(StatusCode::BAD_REQUEST, e.to_string());
-        }
+    let update_refs = space == state.config.sub_space;
+    match state.db.rename_files_batch(&space, &moves, update_refs, &user.email) {
+        Ok((moved, updated_refs)) => Json(json!({
+            "ok": true,
+            "count": moved.len(),
+            "moved": moved.len(),
+            "updatedReferences": updated_refs,
+        }))
+        .into_response(),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e.to_string()),
     }
-    Json(json!({ "ok": true, "count": moves.len(), "moved": moves.len() })).into_response()
 }
 
 #[derive(Deserialize)]
@@ -359,12 +443,21 @@ pub async fn delete_folder(
     if clean.is_empty() {
         return json_err(StatusCode::BAD_REQUEST, "dir is required");
     }
+    if space == state.config.sub_space && (clean == "templates" || is_readonly_template_path(clean)) {
+        return json_err(
+            StatusCode::FORBIDDEN,
+            "built-in base templates under templates/base/ are read-only",
+        );
+    }
     let prefix = format!("{clean}/");
     let entries = match state.db.list_files(&space, Some(&prefix)) {
         Ok(v) => v,
         Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     };
     for e in &entries {
+        if let Err(r) = check_not_readonly_template(&space, &state.config.sub_space, &e.path) {
+            return r;
+        }
         if let Err(r) = check_editable(space_cfg, &e.path) {
             return r;
         }
@@ -419,139 +512,121 @@ pub async fn get_history(
     }
 }
 
-pub async fn get_client_defaults(State(state): State<AppState>, headers: HeaderMap) -> Response {
+pub async fn get_templates(State(state): State<AppState>, headers: HeaderMap) -> Response {
     if let Err(r) = check_portal_auth(&state, &headers, &Method::GET) {
         return r;
     }
-    let sub_space = &state.config.sub_space;
-    let mh = state.db.get_file(sub_space, "base/mihomo.yaml").ok().flatten();
-    let sb = state.db.get_file(sub_space, "base/singbox.json").ok().flatten();
-    Json(json!({
-        "mihomo": {
-            "content": mh.as_ref().map(|f| f.content.as_str()).unwrap_or(DEFAULT_MIHOMO_BASE_YAML),
-            "customized": mh.is_some(),
-            "version": mh.as_ref().map(|f| f.version),
-            "defaultContent": DEFAULT_MIHOMO_BASE_YAML,
-            "updatedAt": mh.as_ref().map(|f| &f.updated_at),
-            "updatedBy": mh.as_ref().map(|f| &f.updated_by),
-        },
-        "singbox": {
-            "content": sb.as_ref().map(|f| f.content.as_str()).unwrap_or(DEFAULT_SINGBOX_BASE_JSON),
-            "customized": sb.is_some(),
-            "version": sb.as_ref().map(|f| f.version),
-            "defaultContent": DEFAULT_SINGBOX_BASE_JSON,
-            "updatedAt": sb.as_ref().map(|f| &f.updated_at),
-            "updatedBy": sb.as_ref().map(|f| &f.updated_by),
+    let defaults = match state.db.get_default_templates() {
+        Ok(d) => d,
+        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+    let stored = match state
+        .db
+        .list_files(&state.config.sub_space, Some(TEMPLATES_PREFIX))
+    {
+        Ok(v) => v,
+        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+
+    let built_in = vec![
+        json!({
+            "path": BUILTIN_MIHOMO_TEMPLATE,
+            "client": TemplateClient::Mihomo.as_str(),
+            "readOnly": true,
+            "content": TemplateClient::Mihomo.builtin_content(),
+        }),
+        json!({
+            "path": BUILTIN_SINGBOX_TEMPLATE,
+            "client": TemplateClient::Singbox.as_str(),
+            "readOnly": true,
+            "content": TemplateClient::Singbox.builtin_content(),
+        }),
+    ];
+
+    let mut templates = vec![
+        json!({
+            "path": BUILTIN_MIHOMO_TEMPLATE,
+            "client": TemplateClient::Mihomo.as_str(),
+            "builtIn": true,
+            "readOnly": true,
+        }),
+        json!({
+            "path": BUILTIN_SINGBOX_TEMPLATE,
+            "client": TemplateClient::Singbox.as_str(),
+            "builtIn": true,
+            "readOnly": true,
+        }),
+    ];
+
+    for f in stored {
+        if is_readonly_template_path(&f.path) {
+            continue;
         }
+        let Some(client) = template_client_for_path(&f.path) else {
+            continue;
+        };
+        templates.push(json!({
+            "path": f.path,
+            "client": client.as_str(),
+            "builtIn": false,
+            "readOnly": false,
+            "version": f.version,
+            "updated_at": f.updated_at,
+            "updated_by": f.updated_by,
+        }));
+    }
+
+    Json(json!({
+        "builtIn": built_in,
+        "defaults": defaults,
+        "templates": templates,
     }))
     .into_response()
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct PutClientDefaultBody {
-    pub target: Option<String>,
-    pub client: Option<String>,
-    pub content: String,
-    pub base_version: Option<i64>,
+pub struct PutTemplateDefaultsBody {
+    #[serde(default, deserialize_with = "deserialize_optional_string_patch")]
+    pub mihomo: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_optional_string_patch")]
+    pub singbox: Option<Option<String>>,
 }
 
-pub async fn put_client_defaults(
+fn deserialize_optional_string_patch<'de, D>(
+    deserializer: D,
+) -> Result<Option<Option<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<String>::deserialize(deserializer).map(Some)
+}
+
+pub async fn put_template_defaults(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(body): Json<PutClientDefaultBody>,
+    Json(body): Json<PutTemplateDefaultsBody>,
 ) -> Response {
     let user = match check_portal_auth(&state, &headers, &Method::PUT) {
         Ok(u) => u,
         Err(r) => return r,
     };
-    let target = body.target.or(body.client).unwrap_or_default();
-    let path = match target.as_str() {
-        "mihomo" => "base/mihomo.yaml",
-        "singbox" => "base/singbox.json",
-        _ => return json_err(StatusCode::BAD_REQUEST, "target must be mihomo or singbox"),
-    };
-    let sub_space = &state.config.sub_space;
-    if let Some(base_ver) = body.base_version {
-        let cur_ver = state.db.get_file(sub_space, path).ok().flatten().map(|f| f.version).unwrap_or(0);
-        if cur_ver != base_ver {
-            return json_err(
-                StatusCode::CONFLICT,
-                format!("version conflict: expected {base_ver}, current is {cur_ver}"),
-            );
-        }
-    }
-    if let Err(e) = validate_sub_file(&state.db, sub_space, path, &body.content, sub_space) {
-        return json_err(StatusCode::BAD_REQUEST, e.to_string());
-    }
-    match state
-        .db
-        .put_file(sub_space, path, &body.content, &user.email, Some("update client defaults"))
-    {
-        Ok(f) => Json(json!({ "ok": true, "version": f.version, "file": f })).into_response(),
-        Err(e) => json_err(StatusCode::BAD_REQUEST, e.to_string()),
-    }
-}
-
-#[derive(Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-pub struct DeleteClientDefaultQuery {
-    pub target: Option<String>,
-    pub client: Option<String>,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-pub struct DeleteClientDefaultBody {
-    pub target: Option<String>,
-    pub client: Option<String>,
-    pub base_version: Option<i64>,
-}
-
-pub async fn delete_client_defaults(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Query(q): Query<DeleteClientDefaultQuery>,
-    body: Option<Json<DeleteClientDefaultBody>>,
-) -> Response {
-    let user = match check_portal_auth(&state, &headers, &Method::DELETE) {
-        Ok(u) => u,
-        Err(r) => return r,
-    };
-    let body = body.map(|b| b.0).unwrap_or_default();
-    let target = body.target.or(body.client).or(q.target).or(q.client).unwrap_or_default();
-    let path = match target.as_str() {
-        "mihomo" => "base/mihomo.yaml",
-        "singbox" => "base/singbox.json",
-        _ => return json_err(StatusCode::BAD_REQUEST, "target must be mihomo or singbox"),
-    };
-    let sub_space = &state.config.sub_space;
-    if let Some(base_ver) = body.base_version {
-        let cur_ver = state
-            .db
-            .get_file(sub_space, path)
-            .ok()
-            .flatten()
-            .map(|f| f.version)
-            .unwrap_or(0);
-        if cur_ver != base_ver {
-            return json_err(
-                StatusCode::CONFLICT,
-                format!("version conflict: expected {base_ver}, current is {cur_ver}"),
-            );
-        }
-    }
-    if let Err(e) = validate_sub_mutations(
+    let mihomo_opt = body.mihomo;
+    let singbox_opt = body.singbox;
+    if let Err(e) = validate_default_templates_update(
         &state.db,
-        sub_space,
-        sub_space,
-        &[path.to_string()],
-        &BTreeMap::new(),
+        &state.config.sub_space,
+        mihomo_opt.as_ref().map(|o| o.as_deref()),
+        singbox_opt.as_ref().map(|o| o.as_deref()),
     ) {
         return json_err(StatusCode::BAD_REQUEST, e.to_string());
     }
-    let _ = state
-        .db
-        .delete_file(sub_space, path, &user.email, Some("reset client defaults"));
-    Json(json!({ "ok": true })).into_response()
+    match state.db.set_default_templates(
+        mihomo_opt.as_ref().map(|o| o.as_deref()),
+        singbox_opt.as_ref().map(|o| o.as_deref()),
+        &user.email,
+    ) {
+        Ok(defaults) => Json(json!({ "ok": true, "defaults": defaults })).into_response(),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e.to_string()),
+    }
 }
