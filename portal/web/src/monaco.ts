@@ -133,7 +133,46 @@ export function ensureMonaco(): typeof monaco {
     })),
   });
 
-  configureMonacoYaml(monaco, {
+  // monaco-editor >=0.53 changed `monaco.editor.createWebWorker` to expect
+  // `{ worker }` instead of the legacy `{ label, moduleId, createData }` shape
+  // still used by `monaco-yaml` / `monaco-worker-manager`. Adapt legacy calls
+  // the same way monaco-editor's built-in language workers do.
+  type CreateWorkerOpts = Parameters<typeof monaco.editor.createWebWorker>[0];
+  const editorForYaml = new Proxy(monaco.editor, {
+    get(target, prop, receiver) {
+      if (prop === "createWebWorker") {
+        return (opts: Record<string, unknown>) => {
+          if (opts && "worker" in opts && opts.worker) {
+            return target.createWebWorker(opts as unknown as CreateWorkerOpts);
+          }
+          const label = typeof opts?.label === "string" ? opts.label : "yaml";
+          const moduleId = typeof opts?.moduleId === "string" ? opts.moduleId : "workerMain.js";
+          const env = (self as unknown as { MonacoEnvironment?: monaco.Environment }).MonacoEnvironment;
+          const workerPromise = Promise.resolve(
+            env?.getWorker ? env.getWorker(moduleId, label) : new YamlWorker(),
+          ).then((w) => {
+            w.postMessage("ignore");
+            w.postMessage(opts?.createData);
+            return w;
+          });
+          return target.createWebWorker({
+            worker: workerPromise,
+            host: opts?.host,
+            keepIdleModels: opts?.keepIdleModels as boolean | undefined,
+          } as CreateWorkerOpts);
+        };
+      }
+      return Reflect.get(target, prop, receiver);
+    },
+  });
+  const monacoForYaml = new Proxy(monaco, {
+    get(target, prop, receiver) {
+      if (prop === "editor") return editorForYaml;
+      return Reflect.get(target, prop, receiver);
+    },
+  });
+
+  configureMonacoYaml(monacoForYaml, {
     enableSchemaRequest: false,
     validate: true,
     hover: true,

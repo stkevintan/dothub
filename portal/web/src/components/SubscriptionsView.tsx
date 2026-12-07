@@ -445,7 +445,9 @@ export function SubscriptionsView() {
           {data?.subscriptions.map((s) => {
             const chk = subCheckState(s.name);
             const rs = s.routingSummary;
-            const missingRuleSets = rs?.ruleSets.filter((x) => x.kind === "missing") ?? [];
+            const rsRuleSets = rs?.ruleSets ?? [];
+            const rsGroups = rs?.groups ?? [];
+            const missingRuleSets = rsRuleSets.filter((x) => x.kind === "missing");
             return (
               <div
                 key={s.name}
@@ -457,7 +459,7 @@ export function SubscriptionsView() {
                     <Badge variant={s.matched.length > 0 ? "success" : "warning"}>{s.matched.length} nodes</Badge>
                     {rs && !rs.error && (
                       <Badge variant="outline" className="font-mono text-[10px]">
-                        {rs.groups.length} groups · {rs.ruleCount} rules · {rs.ruleSets.length} rule sets
+                        {rsGroups.length} groups · {rs.ruleCount} rules · {rsRuleSets.length} rule sets
                       </Badge>
                     )}
                     {rs?.final && (
@@ -499,9 +501,9 @@ export function SubscriptionsView() {
                     {rs?.error && rs.error !== s.error && <span className="text-destructive"> · {rs.error}</span>}
                   </p>
 
-                  {rs && rs.ruleSets.length > 0 && (
+                  {rs && rsRuleSets.length > 0 && (
                     <div className="mt-1.5 flex flex-wrap items-center gap-1">
-                      {rs.ruleSets.slice(0, 10).map((item) => (
+                      {rsRuleSets.slice(0, 10).map((item) => (
                         <Badge
                           key={item.name}
                           variant={item.kind === "missing" ? "destructive" : "outline"}
@@ -513,8 +515,8 @@ export function SubscriptionsView() {
                           </span>
                         </Badge>
                       ))}
-                      {rs.ruleSets.length > 10 && (
-                        <span className="text-[11px] text-muted-foreground">+{rs.ruleSets.length - 10}</span>
+                      {rsRuleSets.length > 10 && (
+                        <span className="text-[11px] text-muted-foreground">+{rsRuleSets.length - 10}</span>
                       )}
                     </div>
                   )}
