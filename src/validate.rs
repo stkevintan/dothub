@@ -1,8 +1,9 @@
 //! Portal file/folder validation: ensures edits, renames, and deletes never break active subscriptions.
 
 use crate::db::{Db, StoredSubscription};
+use crate::default_bases::DEFAULT_MIHOMO_BASE_YAML;
 use crate::lists::{collect_rule_sets, parse_rule_set_file, parse_rule_set_path};
-use crate::render::resolve_all_rule_sets;
+use crate::render::{resolve_all_rule_sets, validate_group_providers};
 use crate::schema::RulesFile;
 use anyhow::{anyhow, bail, Result};
 use std::collections::BTreeMap;
@@ -74,6 +75,11 @@ pub fn validate_rules_against_files(rf: &RulesFile, files: &BTreeMap<String, Str
         srs_enabled: false,
     };
     let _ = resolve_all_rule_sets(&ctx)?;
+    let base_mihomo = files
+        .get("base/mihomo.yaml")
+        .map(String::as_str)
+        .unwrap_or(DEFAULT_MIHOMO_BASE_YAML);
+    validate_group_providers(rf, base_mihomo)?;
     Ok(())
 }
 

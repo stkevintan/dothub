@@ -202,17 +202,49 @@ pub fn resolve_group_members(
         }
     }
 
-    if (has_include && !expanded_all) || group.members.is_none() {
+    let has_providers = group.providers.as_ref().is_some_and(|p| !p.is_empty());
+    if (has_include && !expanded_all) || (group.members.is_none() && !has_providers) {
         for n in &matched_nodes {
             push(n.clone());
         }
     }
 
-    if members.is_empty() {
+    if members.is_empty() && !has_providers {
         // Keep group valid even when node list is empty (e.g. preview with 0 nodes)
         members.push("DIRECT".to_string());
     }
     Ok(members)
+}
+
+/// Validate that every group `providers` reference exists in `base/mihomo.yaml`'s `proxy-providers`.
+pub fn validate_group_providers(rules: &RulesFile, base_mihomo_yaml: &str) -> Result<()> {
+    let any_providers = rules
+        .groups
+        .iter()
+        .any(|g| g.providers.as_ref().is_some_and(|p| !p.is_empty()));
+    if !any_providers {
+        return Ok(());
+    }
+    let base: serde_json::Value = serde_yaml::from_str(base_mihomo_yaml)
+        .map_err(|e| anyhow!("invalid base/mihomo.yaml: {e}"))?;
+    let defined: HashSet<&str> = base
+        .get("proxy-providers")
+        .and_then(|v| v.as_object())
+        .map(|m| m.keys().map(String::as_str).collect())
+        .unwrap_or_default();
+    for g in &rules.groups {
+        if let Some(ref provs) = g.providers {
+            for p in provs {
+                if !defined.contains(p.as_str()) {
+                    bail!(
+                        "group \"{}\": unknown proxy provider \"{p}\" (not defined in base proxy-providers)",
+                        g.name
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Validate target references in `rules.rules` and `rules.final_target`.
@@ -299,6 +331,56 @@ final: Proxy
         let self_names: HashSet<&str> = self_ref.groups.iter().map(|g| g.name.as_str()).collect();
         let err = resolve_group_members(&self_ref.groups[0], &nodes, &self_names).unwrap_err();
         assert!(err.to_string().contains("lists itself"));
+    }
+
+    #[test]
+    fn providers_only_group_skips_local_nodes_and_validates_against_base() {
+        let yaml = r#"
+groups:
+  - name: Airport
+    type: select
+    providers: [airport-a]
+rules: []
+final: Airport
+"#;
+        let rf = RulesFile::parse_yaml(yaml).unwrap();
+        let nodes = vec![ss_node("Local-1")];
+        let group_names: HashSet<&str> = rf.groups.iter().map(|g| g.name.as_str()).collect();
+
+        // Provider-only group must not implicitly pull in local nodes
+        let members = resolve_group_members(&rf.groups[0], &nodes, &group_names).unwrap();
+        assert!(members.is_empty());
+
+        let base_with_provider = "proxy-providers:\n  airport-a:\n    type: http\n";
+        let ctx_ok = RenderContext {
+            nodes: &nodes,
+            rules: &rf,
+            base_mihomo_yaml: base_with_provider,
+            base_singbox_json: "{}",
+            rule_sets: &BTreeMap::new(),
+            lists: &BTreeMap::new(),
+            list_base_url: None,
+            mirror_origin: None,
+            srs_enabled: false,
+        };
+        let rendered_mh = mihomo::render_mihomo(&ctx_ok).unwrap();
+        let mh_val: serde_json::Value = serde_yaml::from_str(&rendered_mh).unwrap();
+        let grp = &mh_val["proxy-groups"][0];
+        assert_eq!(grp["use"], serde_json::json!(["airport-a"]));
+        assert!(grp.get("proxies").is_none());
+
+        // sing-box still gets a valid non-empty outbound list
+        let rendered_sb = singbox::render_singbox(&ctx_ok).unwrap();
+        let sb_val: serde_json::Value = serde_json::from_str(&rendered_sb).unwrap();
+        assert_eq!(sb_val["outbounds"][0]["outbounds"], serde_json::json!(["DIRECT"]));
+
+        // Missing provider in base/mihomo.yaml is rejected
+        let ctx_missing = RenderContext {
+            base_mihomo_yaml: "{}\n",
+            ..ctx_ok
+        };
+        let err = mihomo::render_mihomo(&ctx_missing).unwrap_err();
+        assert!(err.to_string().contains("unknown proxy provider \"airport-a\""));
     }
 }
 
