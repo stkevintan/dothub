@@ -42,6 +42,9 @@ pub fn validate_sub_file(
         if !v.is_object() {
             bail!("base/mihomo.yaml must be a YAML mapping");
         }
+        let mut added = BTreeMap::new();
+        added.insert(path.to_string(), content.to_string());
+        validate_sub_mutations(db, space, sub_space, &[], &added)?;
         return Ok(());
     }
     if path == "base/singbox.json" {
@@ -130,3 +133,45 @@ pub fn validate_sub_mutations(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saving_base_mihomo_rejects_dropping_used_provider() {
+        let db = Db::open(std::path::Path::new(":memory:"), "test-key".to_string()).unwrap();
+        db.put_file(
+            "proxy",
+            "base/mihomo.yaml",
+            "proxy-providers:\n  airport-a:\n    type: http\n",
+            "test@example.com",
+            None,
+        )
+        .unwrap();
+        db.put_file(
+            "proxy",
+            "rules/default.yaml",
+            "groups:\n  - name: Airport\n    type: select\n    providers: [airport-a]\nrules: []\nfinal: Airport\n",
+            "test@example.com",
+            None,
+        )
+        .unwrap();
+
+        // Keeping airport-a succeeds
+        validate_sub_file(
+            &db,
+            "proxy",
+            "base/mihomo.yaml",
+            "proxy-providers:\n  airport-a:\n    type: http\n    interval: 3600\n",
+            "proxy",
+        )
+        .unwrap();
+
+        // Dropping airport-a is rejected
+        let err = validate_sub_file(&db, "proxy", "base/mihomo.yaml", "mixed-port: 7890\n", "proxy")
+            .unwrap_err();
+        assert!(err.to_string().contains("unknown proxy provider \"airport-a\""));
+    }
+}
+
