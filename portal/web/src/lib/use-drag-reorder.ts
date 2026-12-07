@@ -13,6 +13,13 @@ export interface DragItemMetric {
   height: number;
 }
 
+export interface DragBoxMetric {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
 /**
  * Given the pointer's Y coordinate relative to the list container and each item's
  * initial {top, height} in list coordinates, return the target index for `fromIdx`.
@@ -27,6 +34,45 @@ export function computeDragTargetIndex(
   for (let i = 0; i < metrics.length; i++) {
     const m = metrics[i]!;
     if (pointerYInList > m.top + m.height / 2) {
+      slot = i + 1;
+    }
+  }
+  return Math.max(0, Math.min(metrics.length - 1, slot > fromIdx ? slot - 1 : slot));
+}
+
+/**
+ * Given the pointer's (x, y) coordinates relative to a flex-wrap container and each
+ * item's initial box metrics, return the target index for `fromIdx`.
+ */
+export function computeInlineDragTargetIndex(
+  pointerX: number,
+  pointerY: number,
+  metrics: readonly DragBoxMetric[],
+  fromIdx: number,
+): number {
+  if (metrics.length <= 1) return fromIdx;
+  let bestRowDist = Infinity;
+  for (const m of metrics) {
+    const dy =
+      pointerY < m.top ? m.top - pointerY : pointerY > m.top + m.height ? pointerY - (m.top + m.height) : 0;
+    if (dy < bestRowDist) bestRowDist = dy;
+  }
+  let firstInRow = -1;
+  let lastInRow = -1;
+  for (let i = 0; i < metrics.length; i++) {
+    const m = metrics[i]!;
+    const dy =
+      pointerY < m.top ? m.top - pointerY : pointerY > m.top + m.height ? pointerY - (m.top + m.height) : 0;
+    if (dy <= bestRowDist + 4) {
+      if (firstInRow === -1) firstInRow = i;
+      lastInRow = i;
+    }
+  }
+  if (firstInRow === -1) return fromIdx;
+  let slot = firstInRow;
+  for (let i = firstInRow; i <= lastInRow; i++) {
+    const m = metrics[i]!;
+    if (pointerX > m.left + m.width / 2) {
       slot = i + 1;
     }
   }
@@ -281,6 +327,179 @@ export function useDragReorder(itemCount: number, onReorder: (fromIdx: number, t
       return {
         transform: offset ? `translate3d(0, ${offset}px, 0)` : undefined,
         transition: "transform 150ms cubic-bezier(0.2, 0, 0, 1)",
+      };
+    },
+    [dragState],
+  );
+
+  return {
+    listRef,
+    setItemRef,
+    dragState,
+    getHandleProps,
+    getItemStyle,
+  };
+}
+
+export interface InlineDragReorderState {
+  fromIdx: number;
+  overIdx: number;
+  deltaX: number;
+  deltaY: number;
+}
+
+interface ActiveInlineDragSession {
+  pointerId: number;
+  handleEl: HTMLElement;
+  fromIdx: number;
+  overIdx: number;
+  startX: number;
+  startY: number;
+  metrics: DragBoxMetric[];
+}
+
+/**
+ * Pointer-events based drag-to-reorder hook for horizontal / flex-wrap chip lists
+ * (desktop mouse + mobile touch).
+ */
+export function useInlineDragReorder(itemCount: number, onReorder: (fromIdx: number, toIdx: number) => void) {
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const itemRefs = useRef<Array<HTMLElement | null>>([]);
+  const activeRef = useRef<ActiveInlineDragSession | null>(null);
+  const onReorderRef = useRef(onReorder);
+  onReorderRef.current = onReorder;
+
+  const [dragState, setDragState] = useState<InlineDragReorderState | null>(null);
+
+  const cleanupSession = useCallback(() => {
+    const s = activeRef.current;
+    if (!s) return;
+    try {
+      if (s.handleEl.hasPointerCapture(s.pointerId)) {
+        s.handleEl.releasePointerCapture(s.pointerId);
+      }
+    } catch {
+      // Ignore synthetic events or detached elements.
+    }
+    activeRef.current = null;
+    setDragState(null);
+  }, []);
+
+  useEffect(() => {
+    itemRefs.current.length = itemCount;
+    cleanupSession();
+  }, [itemCount, cleanupSession]);
+
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape" && activeRef.current) {
+        e.preventDefault();
+        e.stopPropagation();
+        cleanupSession();
+      }
+    }
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown, true);
+      cleanupSession();
+    };
+  }, [cleanupSession]);
+
+  const setItemRef = useCallback((idx: number, el: HTMLElement | null) => {
+    itemRefs.current[idx] = el;
+  }, []);
+
+  const getHandleProps = useCallback(
+    (idx: number) => ({
+      onDragStart: (e: ReactDragEvent) => e.preventDefault(),
+      onPointerDown: (e: ReactPointerEvent<HTMLElement>) => {
+        if (itemCount <= 1 || activeRef.current) return;
+        if (e.pointerType === "mouse" && e.button !== 0) return;
+
+        const listEl = listRef.current;
+        if (!listEl) return;
+
+        const listRect = listEl.getBoundingClientRect();
+        const metrics: DragBoxMetric[] = [];
+        for (let i = 0; i < itemCount; i++) {
+          const el = itemRefs.current[i];
+          if (!el) return;
+          const rect = el.getBoundingClientRect();
+          metrics.push({
+            left: rect.left - listRect.left,
+            top: rect.top - listRect.top,
+            width: rect.width,
+            height: rect.height,
+          });
+        }
+
+        e.preventDefault();
+        const handleEl = e.currentTarget;
+        try {
+          handleEl.setPointerCapture(e.pointerId);
+        } catch {
+          // Fallback if pointer capture isn't supported on synthetic events.
+        }
+
+        activeRef.current = {
+          pointerId: e.pointerId,
+          handleEl,
+          fromIdx: idx,
+          overIdx: idx,
+          startX: e.clientX - listRect.left,
+          startY: e.clientY - listRect.top,
+          metrics,
+        };
+        setDragState({ fromIdx: idx, overIdx: idx, deltaX: 0, deltaY: 0 });
+      },
+      onPointerMove: (e: ReactPointerEvent<HTMLElement>) => {
+        const s = activeRef.current;
+        const listEl = listRef.current;
+        if (!s || !listEl || s.pointerId !== e.pointerId) return;
+        e.preventDefault();
+        const listRect = listEl.getBoundingClientRect();
+        const px = e.clientX - listRect.left;
+        const py = e.clientY - listRect.top;
+        const overIdx = computeInlineDragTargetIndex(px, py, s.metrics, s.fromIdx);
+        s.overIdx = overIdx;
+        setDragState({
+          fromIdx: s.fromIdx,
+          overIdx,
+          deltaX: px - s.startX,
+          deltaY: py - s.startY,
+        });
+      },
+      onPointerUp: (e: ReactPointerEvent<HTMLElement>) => {
+        const s = activeRef.current;
+        if (!s || s.pointerId !== e.pointerId) return;
+        const { fromIdx, overIdx } = s;
+        cleanupSession();
+        if (fromIdx !== overIdx) {
+          onReorderRef.current(fromIdx, overIdx);
+        }
+      },
+      onPointerCancel: (e: ReactPointerEvent<HTMLElement>) => {
+        const s = activeRef.current;
+        if (!s || s.pointerId !== e.pointerId) return;
+        cleanupSession();
+      },
+      onLostPointerCapture: (e: ReactPointerEvent<HTMLElement>) => {
+        const s = activeRef.current;
+        if (!s || s.pointerId !== e.pointerId) return;
+        cleanupSession();
+      },
+    }),
+    [cleanupSession, itemCount],
+  );
+
+  const getItemStyle = useCallback(
+    (idx: number): CSSProperties | undefined => {
+      if (!dragState || idx !== dragState.fromIdx) return undefined;
+      return {
+        transform: `translate3d(${dragState.deltaX}px, ${dragState.deltaY}px, 0)`,
+        zIndex: 20,
+        position: "relative",
+        willChange: "transform",
       };
     },
     [dragState],

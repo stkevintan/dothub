@@ -1,4 +1,4 @@
-import { ArrowDown, ArrowRight, ArrowUp, ChevronDown, GripVertical, Plus, Trash2, X } from "lucide-react";
+import { ArrowRight, ChevronDown, GripVertical, Plus, Trash2, X } from "lucide-react";
 import { useCallback, useMemo, useState } from "react";
 import {
   type AvailableRuleSet,
@@ -8,7 +8,7 @@ import {
   type RoutingRule,
   type RuleMatcherKind,
 } from "../routing-editor.js";
-import { reorderArray, useDragReorder } from "../lib/use-drag-reorder.js";
+import { reorderArray, useDragReorder, useInlineDragReorder } from "../lib/use-drag-reorder.js";
 import { cn } from "../lib/utils.js";
 import { Badge } from "./ui/badge.js";
 import { Button } from "./ui/button.js";
@@ -80,6 +80,72 @@ function CommaListInput({
   );
 }
 
+function SortableMemberBadges({
+  members,
+  onReorder,
+  onRemove,
+}: {
+  members: string[];
+  onReorder: (fromIdx: number, toIdx: number) => void;
+  onRemove: (member: string) => void;
+}) {
+  const drag = useInlineDragReorder(members.length, onReorder);
+  if (members.length === 0) return null;
+  const ds = drag.dragState;
+
+  return (
+    <div ref={drag.listRef} className="flex flex-wrap items-center gap-1.5">
+      {members.map((m, idx) => {
+        const isDragging = ds?.fromIdx === idx;
+        const isTargetBefore = !!ds && !isDragging && ds.overIdx === idx && ds.fromIdx > idx;
+        const isTargetAfter = !!ds && !isDragging && ds.overIdx === idx && ds.fromIdx < idx;
+        return (
+          <div
+            key={m}
+            ref={(el) => drag.setItemRef(idx, el)}
+            style={drag.getItemStyle(idx)}
+            className={cn(
+              "relative inline-flex items-center",
+              isTargetBefore && "before:absolute before:-left-1 before:top-0.5 before:bottom-0.5 before:w-0.5 before:rounded-full before:bg-primary",
+              isTargetAfter && "after:absolute after:-right-1 after:top-0.5 after:bottom-0.5 after:w-0.5 after:rounded-full after:bg-primary",
+            )}
+          >
+            <Badge
+              variant="secondary"
+              className={cn(
+                "gap-1 pr-1 font-mono text-[11px]",
+                members.length > 1 && "pl-1",
+                isDragging && "shadow-md ring-2 ring-primary/40 select-none",
+              )}
+            >
+              {members.length > 1 && (
+                <button
+                  type="button"
+                  title="Drag to reorder"
+                  aria-label={`Drag member ${m} to reorder`}
+                  className="flex h-4 w-3.5 shrink-0 cursor-grab items-center justify-center rounded text-muted-foreground/70 hover:text-foreground active:cursor-grabbing touch-none select-none"
+                  {...drag.getHandleProps(idx)}
+                >
+                  <GripVertical className="h-3 w-3" />
+                </button>
+              )}
+              <span>{m}</span>
+              <button
+                type="button"
+                className="rounded hover:bg-muted-foreground/20 cursor-pointer"
+                aria-label={`Remove member ${m}`}
+                onClick={() => onRemove(m)}
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </Badge>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 interface RoutingEditorProps {
   doc: RoutingDoc;
   availableRuleSets: AvailableRuleSet[];
@@ -89,7 +155,7 @@ interface RoutingEditorProps {
 export function RoutingEditor({ doc, availableRuleSets, onChange }: RoutingEditorProps) {
   const [pickerRuleIdx, setPickerRuleIdx] = useState<number>();
   const [pickerQuery, setPickerQuery] = useState("");
-  const [expandedGroupIdx, setExpandedGroupIdx] = useState<Record<number, boolean>>({});
+  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
   const [groupNameDrafts, setGroupNameDrafts] = useState<Record<number, string>>({});
 
   const ruleSetByName = useMemo(() => {
@@ -138,6 +204,13 @@ export function RoutingEditor({ doc, availableRuleSets, onChange }: RoutingEdito
     if (newName === "DIRECT" || newName === "REJECT") return;
     if (doc.groups.some((g, i) => i !== idx && g.name === newName)) return;
 
+    setExpandedGroups((prev) => {
+      if (!(oldName in prev)) return prev;
+      const next = { ...prev };
+      next[newName] = next[oldName]!;
+      delete next[oldName];
+      return next;
+    });
     const groups = doc.groups.map((g, i) => {
       const members = g.members?.map((m) => (m === oldName ? newName : m));
       if (i === idx) {
@@ -150,20 +223,29 @@ export function RoutingEditor({ doc, availableRuleSets, onChange }: RoutingEdito
     onChange({ ...doc, groups, rules, final });
   }
 
-  function moveGroup(idx: number, delta: -1 | 1) {
-    const target = idx + delta;
-    if (target < 0 || target >= doc.groups.length) return;
-    setGroupNameDrafts({});
-    const groups = [...doc.groups];
-    const [item] = groups.splice(idx, 1);
-    groups.splice(target, 0, item!);
-    onChange({ ...doc, groups });
-  }
+  const reorderGroup = useCallback(
+    (fromIdx: number, toIdx: number) => {
+      if (fromIdx === toIdx) return;
+      setGroupNameDrafts({});
+      onChange({ ...doc, groups: reorderArray(doc.groups, fromIdx, toIdx) });
+    },
+    [doc, onChange],
+  );
+
+  const groupDrag = useDragReorder(doc.groups.length, reorderGroup);
 
   function removeGroup(idx: number) {
     if (doc.groups.length <= 1) return;
     setGroupNameDrafts({});
     const removedName = doc.groups[idx]?.name;
+    if (removedName) {
+      setExpandedGroups((prev) => {
+        if (!(removedName in prev)) return prev;
+        const next = { ...prev };
+        delete next[removedName];
+        return next;
+      });
+    }
     const remaining = doc.groups.filter((_, i) => i !== idx);
     const fallbackTarget = remaining[0]?.name || "DIRECT";
     const groups = remaining.map((g) => {
@@ -202,12 +284,6 @@ export function RoutingEditor({ doc, availableRuleSets, onChange }: RoutingEdito
   );
 
   const ruleDrag = useDragReorder(doc.rules.length, reorderRule);
-
-  function moveRule(idx: number, delta: -1 | 1) {
-    const target = idx + delta;
-    if (target < 0 || target >= doc.rules.length) return;
-    reorderRule(idx, target);
-  }
 
   function removeRule(idx: number) {
     onChange({ ...doc, rules: doc.rules.filter((_, i) => i !== idx) });
@@ -251,7 +327,7 @@ export function RoutingEditor({ doc, availableRuleSets, onChange }: RoutingEdito
                 Proxy Groups ({doc.groups.length})
               </h4>
               <p className="text-xs text-muted-foreground">
-                Outbound groups shown in your client. Subscription nodes match via Include / Exclude regex.
+                Outbound groups shown in your client. Drag the grip handle to reorder; nodes match via Include / Exclude regex.
               </p>
             </div>
             <Button type="button" variant="outline" size="xs" onClick={addGroup}>
@@ -260,7 +336,7 @@ export function RoutingEditor({ doc, availableRuleSets, onChange }: RoutingEdito
             </Button>
           </div>
 
-          <div className="flex flex-col gap-2">
+          <div ref={groupDrag.listRef} className="flex flex-col gap-2">
             {doc.groups.map((g, idx) => {
               const memberChoices = targetOptions.filter(
                 (t) =>
@@ -268,10 +344,34 @@ export function RoutingEditor({ doc, availableRuleSets, onChange }: RoutingEdito
                   !(g.members ?? []).includes(t) &&
                   (g.type === "select" || (t !== "DIRECT" && t !== "REJECT")),
               );
-              const showAdvanced = !!expandedGroupIdx[idx] || !!g.exclude || !!g.url || (g.providers?.length ?? 0) > 0;
+              const showAdvanced = !!expandedGroups[g.name] || !!g.exclude || !!g.url || (g.providers?.length ?? 0) > 0;
+              const isDraggingGroup = groupDrag.dragState?.fromIdx === idx;
               return (
-                <div key={idx} className="rounded-lg border bg-card p-3">
+                <div
+                  key={idx}
+                  ref={(el) => groupDrag.setItemRef(idx, el)}
+                  style={groupDrag.getItemStyle(idx)}
+                  className={cn(
+                    "rounded-lg border bg-card p-3",
+                    isDraggingGroup && "border-primary/60 bg-card/95 shadow-lg ring-2 ring-primary/30 select-none",
+                  )}
+                >
                   <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={doc.groups.length <= 1}
+                      title="Drag to reorder"
+                      aria-label={`Drag group ${g.name || `#${idx + 1}`} to reorder`}
+                      className={cn(
+                        "-ml-1 flex h-8 w-6 shrink-0 items-center justify-center rounded text-muted-foreground touch-none select-none",
+                        doc.groups.length > 1
+                          ? "cursor-grab hover:bg-muted hover:text-foreground active:cursor-grabbing"
+                          : "cursor-default opacity-30",
+                      )}
+                      {...groupDrag.getHandleProps(idx)}
+                    >
+                      <GripVertical className="h-4 w-4" />
+                    </button>
                     <Input
                       value={groupNameDrafts[idx] ?? g.name}
                       onChange={(e) => setGroupNameDrafts((prev) => ({ ...prev, [idx]: e.target.value }))}
@@ -330,26 +430,6 @@ export function RoutingEditor({ doc, availableRuleSets, onChange }: RoutingEdito
                       <Button
                         variant="ghost"
                         size="icon-xs"
-                        disabled={idx === 0}
-                        title="Move up"
-                        aria-label="Move group up"
-                        onClick={() => moveGroup(idx, -1)}
-                      >
-                        <ArrowUp className="h-3.5 w-3.5" />
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="icon-xs"
-                        disabled={idx === doc.groups.length - 1}
-                        title="Move down"
-                        aria-label="Move group down"
-                        onClick={() => moveGroup(idx, 1)}
-                      >
-                        <ArrowDown className="h-3.5 w-3.5" />
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="icon-xs"
                         disabled={doc.groups.length <= 1}
                         className="text-destructive hover:text-destructive"
                         title="Delete group"
@@ -363,22 +443,17 @@ export function RoutingEditor({ doc, availableRuleSets, onChange }: RoutingEdito
 
                   <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
                     <span className="text-[11px] font-medium text-muted-foreground">Members:</span>
-                    {(g.members ?? []).map((m) => (
-                      <Badge key={m} variant="secondary" className="gap-1 pr-1 font-mono text-[11px]">
-                        {m}
-                        <button
-                          type="button"
-                          className="rounded hover:bg-muted-foreground/20 cursor-pointer"
-                          aria-label={`Remove member ${m}`}
-                          onClick={() => {
-                            const next = (g.members ?? []).filter((x) => x !== m);
-                            updateGroup(idx, { members: next.length ? next : undefined });
-                          }}
-                        >
-                          <X className="h-3 w-3" />
-                        </button>
-                      </Badge>
-                    ))}
+                    <SortableMemberBadges
+                      members={g.members ?? []}
+                      onReorder={(fromIdx, toIdx) => {
+                        const next = reorderArray(g.members ?? [], fromIdx, toIdx);
+                        updateGroup(idx, { members: next.length ? next : undefined });
+                      }}
+                      onRemove={(m) => {
+                        const next = (g.members ?? []).filter((x) => x !== m);
+                        updateGroup(idx, { members: next.length ? next : undefined });
+                      }}
+                    />
                     {memberChoices.length > 0 && (
                       <Select
                         value=""
@@ -424,7 +499,7 @@ export function RoutingEditor({ doc, availableRuleSets, onChange }: RoutingEdito
                         "inline-flex items-center gap-0.5 text-[11px] text-muted-foreground hover:text-foreground cursor-pointer",
                         !(g.type === "url-test" || g.type === "fallback") && "ml-auto",
                       )}
-                      onClick={() => setExpandedGroupIdx((prev) => ({ ...prev, [idx]: !showAdvanced }))}
+                      onClick={() => setExpandedGroups((prev) => ({ ...prev, [g.name]: !showAdvanced }))}
                     >
                       <ChevronDown className={cn("h-3 w-3 transition-transform", showAdvanced && "rotate-180")} />
                       {showAdvanced ? "Less" : "More"}
@@ -619,26 +694,6 @@ export function RoutingEditor({ doc, availableRuleSets, onChange }: RoutingEdito
                 </div>
 
                 <div className="flex items-center gap-0.5">
-                  <Button
-                    variant="ghost"
-                    size="icon-xs"
-                    disabled={idx === 0}
-                    title="Move up"
-                    aria-label="Move rule up"
-                    onClick={() => moveRule(idx, -1)}
-                  >
-                    <ArrowUp className="h-3.5 w-3.5" />
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="icon-xs"
-                    disabled={idx === doc.rules.length - 1}
-                    title="Move down"
-                    aria-label="Move rule down"
-                    onClick={() => moveRule(idx, 1)}
-                  >
-                    <ArrowDown className="h-3.5 w-3.5" />
-                  </Button>
                   <Button
                     variant="ghost"
                     size="icon-xs"
