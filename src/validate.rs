@@ -189,7 +189,8 @@ pub fn validate_sub_mutations_with_renames(
         .map(|(from, to)| (from.as_str(), to.as_str()))
         .collect();
 
-    let mut defaults = db.get_default_templates()?;
+    let before_defaults = db.get_default_templates()?;
+    let mut defaults = before_defaults.clone();
     let mut subs: Vec<StoredSubscription> = db.list_subscriptions()?;
 
     // Validate rename compatibility for template files and simulate reference rewrites.
@@ -268,7 +269,8 @@ pub fn validate_sub_mutations_with_renames(
         }
     }
 
-    let mut files = db.get_all_files(space)?;
+    let before_files = db.get_all_files(space)?;
+    let mut files = before_files.clone();
     for p in removed_paths {
         files.remove(p);
     }
@@ -276,13 +278,23 @@ pub fn validate_sub_mutations_with_renames(
         files.insert(p.clone(), c.clone());
     }
 
-    validate_all_subscriptions_and_rules(&files, &defaults, &subs)
+    validate_all_subscriptions_and_rules(
+        &before_files,
+        &before_defaults,
+        &files,
+        &defaults,
+        &subs,
+        added_files,
+    )
 }
 
 fn validate_all_subscriptions_and_rules(
+    before_files: &BTreeMap<String, String>,
+    before_defaults: &DefaultTemplates,
     files: &BTreeMap<String, String>,
     defaults: &DefaultTemplates,
     subs: &[StoredSubscription],
+    added_files: &BTreeMap<String, String>,
 ) -> Result<()> {
     // Validate every subscription's templates and routing rules.
     for s in subs {
@@ -318,34 +330,52 @@ fn validate_all_subscriptions_and_rules(
         }
     }
 
-    // Validate rules/*.yaml files against the global default only when unreferenced
-    // or referenced by at least one subscription inheriting the global default.
+    // Validate unreferenced rules/*.yaml files against the global default when they are part
+    // of this mutation or were already valid against the pre-mutation global default (so
+    // mutations cannot break valid standalone rules files, while an orphaned rules file left
+    // behind after deleting an override subscription does not block unrelated edits).
+    // Referenced rules files were already validated above against each referencing subscription's
+    // effective Mihomo template.
     let (_, default_mihomo) =
         resolve_template_content(TemplateClient::Mihomo, None, defaults.mihomo.as_deref(), files)?;
+    let before_default_mihomo = resolve_template_content(
+        TemplateClient::Mihomo,
+        None,
+        before_defaults.mihomo.as_deref(),
+        before_files,
+    )
+    .ok()
+    .map(|(_, content)| content);
     for (p, c) in files {
-        if let Some(rules_name) = p.strip_prefix("rules/").and_then(|s| s.strip_suffix(".yaml")) {
-            if rules_file_uses_global_default(rules_name, subs) {
-                if let Ok(rf) = RulesFile::parse_yaml(c) {
-                    validate_rules_against_files_with_base(&rf, files, &default_mihomo)
-                        .map_err(|e| anyhow!("routing file \"{p}\" would break: {e}"))?;
-                }
-            }
+        let Some(rules_name) = p.strip_prefix("rules/").and_then(|s| s.strip_suffix(".yaml")) else {
+            continue;
+        };
+        if is_rules_file_referenced(rules_name, subs) {
+            continue;
+        }
+        let was_valid_before = before_default_mihomo
+            .as_deref()
+            .and_then(|before_base| {
+                before_files
+                    .get(p)
+                    .and_then(|raw| RulesFile::parse_yaml(raw).ok())
+                    .map(|rf| validate_rules_against_files_with_base(&rf, before_files, before_base).is_ok())
+            })
+            .unwrap_or(false);
+        if !added_files.contains_key(p) && !was_valid_before {
+            continue;
+        }
+        if let Ok(rf) = RulesFile::parse_yaml(c) {
+            validate_rules_against_files_with_base(&rf, files, &default_mihomo)
+                .map_err(|e| anyhow!("routing file \"{p}\" would break: {e}"))?;
         }
     }
     Ok(())
 }
 
-fn rules_file_uses_global_default(rules_name: &str, subs: &[StoredSubscription]) -> bool {
-    let mut referenced = false;
-    for sub in subs {
-        if sub.routing_yaml.is_none() && sub.rules == rules_name {
-            referenced = true;
-            if sub.mihomo_template.is_none() {
-                return true;
-            }
-        }
-    }
-    !referenced
+fn is_rules_file_referenced(rules_name: &str, subs: &[StoredSubscription]) -> bool {
+    subs.iter()
+        .any(|sub| sub.routing_yaml.is_none() && sub.rules == rules_name)
 }
 
 /// Validate changing the global default Mihomo/sing-box templates before saving.
@@ -356,7 +386,8 @@ pub fn validate_default_templates_update(
     next_singbox: Option<Option<&str>>,
 ) -> Result<()> {
     let files = db.get_all_files(sub_space)?;
-    let mut defaults = db.get_default_templates()?;
+    let before_defaults = db.get_default_templates()?;
+    let mut defaults = before_defaults.clone();
     if let Some(opt) = next_mihomo {
         let norm = normalize_default_template(TemplateClient::Mihomo, opt);
         if let Some(ref p) = norm {
@@ -372,7 +403,15 @@ pub fn validate_default_templates_update(
         defaults.singbox = norm;
     }
     let subs = db.list_subscriptions()?;
-    validate_all_subscriptions_and_rules(&files, &defaults, &subs)
+    let empty = BTreeMap::new();
+    validate_all_subscriptions_and_rules(
+        &files,
+        &before_defaults,
+        &files,
+        &defaults,
+        &subs,
+        &empty,
+    )
 }
 
 /// Validate per-subscription template overrides and routing compatibility.
@@ -641,6 +680,30 @@ mod tests {
         let err = validate_sub_file(&db, "proxy", "rules/orphan.yaml", corp_rules, "proxy")
             .unwrap_err();
         assert!(err.to_string().contains("unknown proxy provider \"corp\""));
+
+        // Deleting the override subscription leaves rules/corp.yaml unreferenced,
+        // but must not block unrelated file deletions, template saves, or default updates.
+        db.put_file("proxy", "lists/x.yaml", "payload:\n  - DOMAIN,example.com\n", "admin", None)
+            .unwrap();
+        db.delete_subscription("office").unwrap();
+
+        validate_sub_mutations(
+            &db,
+            "proxy",
+            "proxy",
+            &["lists/x.yaml".to_string()],
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        validate_sub_file(
+            &db,
+            "proxy",
+            "templates/other.yaml",
+            "mixed-port: 7893\n",
+            "proxy",
+        )
+        .unwrap();
+        validate_default_templates_update(&db, "proxy", Some(None), None).unwrap();
     }
 }
 
