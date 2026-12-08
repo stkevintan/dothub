@@ -1,7 +1,7 @@
 services:
-  sub-worker:
-    image: ghcr.io/stkevintan/sub-worker:latest
-    container_name: sub-worker
+  dothub:
+    image: ghcr.io/stkevintan/dothub:latest
+    container_name: dothub
     restart: unless-stopped
     ports:
       - "127.0.0.1:8080:8080"
@@ -10,7 +10,7 @@ services:
     environment:
       PORT: "8080"
       DATA_DIR: /data
-      SUB_BASE_URL: ${SUB_BASE_URL:-https://dothub.flyfly.top}
+      SUB_BASE_URL: ${SUB_BASE_URL:-https://dothub.example.com}
       ENCRYPTION_KEY: ${ENCRYPTION_KEY:?set ENCRYPTION_KEY}
       SESSION_SECRET: ${SESSION_SECRET:-}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
