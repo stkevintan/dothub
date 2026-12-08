@@ -4,44 +4,40 @@
 
 # DotHub
 
-A self-hosted **proxy subscription & dotfiles portal** packaged as a single Rust container (`axum` + `tokio` + `rusqlite`) with a React/Monaco Web UI (`ghcr.io/stkevintan/dothub:latest`).
-
-- **Unified Proxy Subscriptions**: Manage nodes, rule sets, templates, and visual routing rules in one place; render live on every request for both **Mihomo (Clash.Meta)** and **sing-box**.
-- **Native `.srs` & Instant Verify**: Embedded `sing-box` and `mihomo` binaries compile rule sets to binary `.srs` on demand (disk-cached) and validate rendered configs in seconds.
-- **Per-System Dotfiles Sync**: Layer shared `common/` configs with OS-specific overrides (`macos/`, `linux/`, `windows/`, or custom), synced silently via one-line installers with `ETag` / `304` polling.
-- **Encrypted & Protected**: Node credentials and subscription/dotfiles tokens are encrypted at rest in SQLite with **AES-256-GCM**; portal access is gated by **OIDC** (Logto, Entra ID, or any standard IdP) and/or password login.
-
-## Architecture
+A self-hosted web portal for managing **proxy subscriptions** (Mihomo / sing-box) and **cross-platform dotfiles** in one place.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/architecture-dark.svg" />
   <source media="(prefers-color-scheme: light)" srcset="docs/assets/architecture-light.svg" />
-  <img alt="DotHub Architecture" src="docs/assets/architecture-light.svg" />
+  <img alt="DotHub Overview" src="docs/assets/architecture-light.svg" />
 </picture>
 
-## Quick Start
+## Install
+
+Requires Docker and Docker Compose.
+
+**1. Download `compose.yaml`**
 
 ```bash
-mkdir -p /opt/dothub/data
-cd /opt/dothub
+mkdir -p /opt/dothub/data && cd /opt/dothub
 curl -fsSLO https://raw.githubusercontent.com/stkevintan/dothub/main/compose.yaml
 ```
 
-Create `.env`:
+**2. Create `.env`**
 
 ```env
-ENCRYPTION_KEY=<base64-encoded 32-byte key, e.g. openssl rand -base64 32>
-ADMIN_PASSWORD=<portal-login-password>
+ENCRYPTION_KEY=<run: openssl rand -base64 32>
+ADMIN_PASSWORD=<your-portal-password>
 SUB_BASE_URL=https://dothub.example.com
 ```
 
-Start the container:
+**3. Start DotHub**
 
 ```bash
 docker compose pull && docker compose up -d
 ```
 
-Reverse proxy with Caddy (or any HTTPS terminator):
+Put it behind HTTPS with Caddy (or any reverse proxy):
 
 ```caddyfile
 dothub.example.com {
@@ -49,36 +45,39 @@ dothub.example.com {
 }
 ```
 
-## Configuration
+Open `https://dothub.example.com` and sign in with `ADMIN_PASSWORD`.
 
-| Variable | Required | Default | Description |
-| --- | --- | --- | --- |
-| `ENCRYPTION_KEY` | Yes | — | Base64-encoded 32-byte AES-256-GCM key for stored secrets |
-| `SUB_BASE_URL` | No | request origin | Public base URL embedded in rendered subscription & rule-set links |
-| `ADMIN_PASSWORD` | No | — | Password login for `/` (omit when using OIDC-only) |
-| `OIDC_ISSUER` / `OIDC_CLIENT_ID` / `OIDC_CLIENT_SECRET` | No | — | OIDC provider settings; register `https://<domain>/auth/callback` |
-| `OIDC_ALLOWED_EMAILS` / `OIDC_ALLOWED_SUBS` | No | — | Comma-separated allowlists for OIDC sign-in |
-| `DATA_DIR` | No | `./data` | Directory for SQLite database and rule-set cache |
-| `PORT` | No | `8080` | HTTP listen port |
-| `COOKIE_SECURE` | No | `true` | Set `Secure` flag on session cookies |
+## Usage
 
-## Key Endpoints
+### 1. Proxy Subscriptions (Mihomo & sing-box)
 
-| Endpoint | Purpose |
-| --- | --- |
-| `/` & `/v1/*` | Web Portal UI and authenticated REST API |
-| `/<token>/mihomo` · `/<token>/singbox` | Live-rendered proxy subscriptions |
-| `/<token>/lists/<name>.srs\|.json\|.list` | Compiled binary/text rule sets |
-| `/d/<token>/<system>/install.sh\|install.ps1` | One-line silent dotfiles sync installers |
-| `/gh/<owner>/<repo>/<ref>/<path>` | Disk-cached GitHub raw mirror for remote rule sets |
-| `/healthz` | Health check (`200 ok`) |
+1. **Add Nodes** — Open **Nodes** and paste your proxy links (`vless://`, `hysteria2://`, `trojan://`, `ss://`, etc.) with optional tags like `asia`, `us`, `eu`.
+2. **Create a Subscription** — Open **Subs → + New Subscription**, choose nodes by name or tags, and click **Mihomo URL**, **sing-box URL**, or **QR Code** to import into your client.
 
-## Local Development
+![Subscriptions](docs/assets/screenshot-subscriptions.png)
 
-```bash
-npm ci
-npm run build:portal
-cargo test --locked
-cargo run
-```
+3. **Edit Routing Visually** — Click **Edit** on any subscription to drag-and-drop **Proxy Groups** and **Routing Rules** (works on desktop and mobile), then click **Check** to validate before using.
+
+![Visual Routing Editor](docs/assets/screenshot-routing.png)
+
+### 2. Dotfiles Sync
+
+1. **Organize by OS Layer** — Open **Dotfiles** and place shared files under `common/` and OS-specific overrides under `macos/`, `linux/`, or `windows/`.
+2. **Bootstrap Any Machine** — Open **Dotfiles → Sync Tokens → + New Token**, pick the OS layer, and run the copied one-liner on your machine (`curl | sh` on macOS/Linux or PowerShell on Windows). Files sync automatically in the background.
+
+![Dotfiles Sync](docs/assets/screenshot-dotfiles.png)
+
+<details>
+<summary>Optional Configuration (OIDC, Port, Data Directory)</summary>
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `OIDC_ISSUER` / `OIDC_CLIENT_ID` / `OIDC_CLIENT_SECRET` | — | Enable OIDC sign-in (Logto, Entra ID, etc.); callback URL is `https://<domain>/auth/callback` |
+| `OIDC_ALLOWED_EMAILS` / `OIDC_ALLOWED_SUBS` | — | Comma-separated allowlists for OIDC users (omit `ADMIN_PASSWORD` for OIDC-only mode) |
+| `DATA_DIR` | `./data` | SQLite database and rule-set cache directory |
+| `PORT` | `8080` | HTTP listen port |
+| `COOKIE_SECURE` | `true` | Set to `false` only for plain HTTP local testing |
+
+</details>
+
 
