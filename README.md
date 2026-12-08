@@ -1,3 +1,7 @@
+<p>
+  <img src="docs/assets/icon.svg" alt="DotHub" width="56" height="56" />
+</p>
+
 # DotHub
 
 A self-hosted **proxy subscription & dotfiles portal** packaged as a single Rust container (`axum` + `tokio` + `rusqlite`) with a React/Monaco Web UI (`ghcr.io/stkevintan/dothub:latest`).
