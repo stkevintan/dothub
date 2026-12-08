@@ -155,7 +155,7 @@ interface RoutingEditorProps {
 export function RoutingEditor({ doc, availableRuleSets, onChange }: RoutingEditorProps) {
   const [pickerRuleIdx, setPickerRuleIdx] = useState<number>();
   const [pickerQuery, setPickerQuery] = useState("");
-  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
+  const [expandedGroups, setExpandedGroups] = useState<ReadonlySet<string>>(() => new Set());
   const [groupNameDrafts, setGroupNameDrafts] = useState<Record<number, string>>({});
 
   const ruleSetByName = useMemo(() => {
@@ -205,10 +205,10 @@ export function RoutingEditor({ doc, availableRuleSets, onChange }: RoutingEdito
     if (doc.groups.some((g, i) => i !== idx && g.name === newName)) return;
 
     setExpandedGroups((prev) => {
-      if (!(oldName in prev)) return prev;
-      const next = { ...prev };
-      next[newName] = next[oldName]!;
-      delete next[oldName];
+      if (!prev.has(oldName)) return prev;
+      const next = new Set(prev);
+      next.delete(oldName);
+      next.add(newName);
       return next;
     });
     const groups = doc.groups.map((g, i) => {
@@ -240,9 +240,9 @@ export function RoutingEditor({ doc, availableRuleSets, onChange }: RoutingEdito
     const removedName = doc.groups[idx]?.name;
     if (removedName) {
       setExpandedGroups((prev) => {
-        if (!(removedName in prev)) return prev;
-        const next = { ...prev };
-        delete next[removedName];
+        if (!prev.has(removedName)) return prev;
+        const next = new Set(prev);
+        next.delete(removedName);
         return next;
       });
     }
@@ -344,7 +344,7 @@ export function RoutingEditor({ doc, availableRuleSets, onChange }: RoutingEdito
                   !(g.members ?? []).includes(t) &&
                   (g.type === "select" || (t !== "DIRECT" && t !== "REJECT")),
               );
-              const showAdvanced = !!expandedGroups[g.name] || !!g.exclude || !!g.url || (g.providers?.length ?? 0) > 0;
+              const showAdvanced = expandedGroups.has(g.name) || !!g.exclude || !!g.url || (g.providers?.length ?? 0) > 0;
               const isDraggingGroup = groupDrag.dragState?.fromIdx === idx;
               return (
                 <div
@@ -499,7 +499,14 @@ export function RoutingEditor({ doc, availableRuleSets, onChange }: RoutingEdito
                         "inline-flex items-center gap-0.5 text-[11px] text-muted-foreground hover:text-foreground cursor-pointer",
                         !(g.type === "url-test" || g.type === "fallback") && "ml-auto",
                       )}
-                      onClick={() => setExpandedGroups((prev) => ({ ...prev, [g.name]: !showAdvanced }))}
+                      onClick={() =>
+                        setExpandedGroups((prev) => {
+                          const next = new Set(prev);
+                          if (showAdvanced) next.delete(g.name);
+                          else next.add(g.name);
+                          return next;
+                        })
+                      }
                     >
                       <ChevronDown className={cn("h-3 w-3 transition-transform", showAdvanced && "rotate-180")} />
                       {showAdvanced ? "Less" : "More"}
