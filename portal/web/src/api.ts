@@ -226,7 +226,7 @@ export interface SubscriptionView {
   effectiveTemplates?: { mihomo: string; singbox: string };
   matched: string[];
   unknown: string[];
-  links?: { mihomo: string; singbox: string };
+  links?: { auto?: string; mihomo: string; singbox: string };
   error?: string;
 }
 

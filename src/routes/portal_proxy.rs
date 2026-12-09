@@ -440,6 +440,7 @@ pub async fn list_subscriptions(State(state): State<AppState>, headers: HeaderMa
             "matched": matched,
             "unknown": unknown,
             "links": {
+                "auto": format!("{origin}/{tok}"),
                 "mihomo": format!("{origin}/{tok}/mihomo"),
                 "singbox": format!("{origin}/{tok}/singbox"),
             },
@@ -515,6 +516,7 @@ pub async fn create_subscription(
                     "subscription": sub,
                     "token": token,
                     "links": {
+                        "auto": format!("{origin}/{token}"),
                         "mihomo": format!("{origin}/{token}/mihomo"),
                         "singbox": format!("{origin}/{token}/singbox"),
                     }
@@ -666,6 +668,7 @@ pub async fn rotate_subscription_token(
                 "subscription": sub,
                 "token": token,
                 "links": {
+                    "auto": format!("{origin}/{token}"),
                     "mihomo": format!("{origin}/{token}/mihomo"),
                     "singbox": format!("{origin}/{token}/singbox"),
                 }

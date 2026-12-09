@@ -51,7 +51,7 @@ dothub.example.com {
 ### 1. Proxy Subscriptions (Mihomo & sing-box)
 
 1. **Add Nodes** — Open **Nodes** and paste your proxy links (`vless://`, `hysteria2://`, `trojan://`, `ss://`, etc.) with optional tags like `asia`, `us`, `eu`.
-2. **Create a Subscription** — Open **Subs → + New Subscription**, choose nodes by name or tags, and click **Mihomo URL**, **sing-box URL**, or **QR Code** to import into your client.
+2. **Create a Subscription** — Open **Subs → + New Subscription**, choose nodes by name or tags, and use **Auto URL** (`/<token>`, auto-detects Mihomo or sing-box by client `User-Agent`, or override with `?target=mihomo|singbox`), **Import Clash** / **Import sing-box** one-click deep links, explicit **Mihomo URL** / **sing-box URL**, or **QR Code** (responses include `Content-Disposition` so clients display the subscription name automatically).
 
 ![Subscriptions](docs/assets/screenshot-subscriptions.png)
 

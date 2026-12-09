@@ -5,10 +5,12 @@ import {
   ChevronRight,
   Copy,
   CopyPlus,
+  Download,
   ExternalLink,
   Eye,
   FileCode2,
   KeyRound,
+  Link2,
   Pencil,
   Plus,
   QrCode,
@@ -70,6 +72,14 @@ function shortTemplateLabel(path: string): string {
   return path.startsWith(TEMPLATES_PREFIX) ? path.slice(TEMPLATES_PREFIX.length) : path;
 }
 
+function clashDeepLink(url: string, name: string): string {
+  return `clash://install-config?url=${encodeURIComponent(url)}&name=${encodeURIComponent(name)}`;
+}
+
+function singboxDeepLink(url: string, name: string): string {
+  return `sing-box://import-remote-profile?url=${encodeURIComponent(url)}#${encodeURIComponent(name)}`;
+}
+
 function starterRoutingDoc(): RoutingDoc {
   return {
     groups: [
@@ -128,8 +138,8 @@ export function SubscriptionsView({ onOpenTemplates }: SubscriptionsViewProps) {
   const [preview, setPreview] = useState<{ name: string; format: "mihomo" | "singbox"; content: string }>();
   const [qrState, setQrState] = useState<{
     name: string;
-    format: "mihomo" | "singbox";
-    links: { mihomo: string; singbox: string };
+    format: "auto" | "mihomo" | "singbox";
+    links: { auto?: string; mihomo: string; singbox: string };
     dataUrl?: string;
   }>();
   const [editing, setEditing] = useState<SubscriptionView | "new">();
@@ -218,7 +228,12 @@ export function SubscriptionsView({ onOpenTemplates }: SubscriptionsViewProps) {
   useEffect(() => {
     if (!qrState) return;
     let cancelled = false;
-    const url = qrState.format === "mihomo" ? qrState.links.mihomo : qrState.links.singbox;
+    const url =
+      qrState.format === "auto"
+        ? (qrState.links.auto ?? qrState.links.mihomo)
+        : qrState.format === "mihomo"
+          ? qrState.links.mihomo
+          : qrState.links.singbox;
     QRCode.toDataURL(url, { width: 240, margin: 2 })
       .then((dataUrl) => {
         if (!cancelled) {
@@ -231,7 +246,7 @@ export function SubscriptionsView({ onOpenTemplates }: SubscriptionsViewProps) {
     return () => {
       cancelled = true;
     };
-  }, [qrState?.name, qrState?.format, qrState?.links.mihomo, qrState?.links.singbox]);
+  }, [qrState?.name, qrState?.format, qrState?.links.auto, qrState?.links.mihomo, qrState?.links.singbox]);
 
   function findLatestRun(name: string): Run | undefined {
     const localTitle = `verify: ${name}`;
@@ -703,6 +718,17 @@ export function SubscriptionsView({ onOpenTemplates }: SubscriptionsViewProps) {
                   <div className="mt-2.5 flex flex-wrap gap-1.5">
                     {s.links && (
                       <>
+                        {s.links.auto && (
+                          <Button
+                            variant="secondary"
+                            size="xs"
+                            title="Universal URL — auto-detects Mihomo / sing-box from client User-Agent (or ?target=mihomo|singbox)"
+                            onClick={() => copy(s.links!.auto!, `${s.name} Auto URL`)}
+                          >
+                            <Link2 className="h-3 w-3" />
+                            Auto URL
+                          </Button>
+                        )}
                         <Button variant="outline" size="xs" onClick={() => copy(s.links!.mihomo, `${s.name} Mihomo URL`)}>
                           <Copy className="h-3 w-3" />
                           Mihomo URL
@@ -714,7 +740,35 @@ export function SubscriptionsView({ onOpenTemplates }: SubscriptionsViewProps) {
                         <Button
                           variant="outline"
                           size="xs"
-                          onClick={() => setQrState({ name: s.name, format: "mihomo", links: s.links! })}
+                          asChild
+                          title="One-click import into Clash Verge / Mihomo Party / FlClash / Stash"
+                        >
+                          <a href={clashDeepLink(s.links.mihomo, s.name)}>
+                            <Download className="h-3 w-3" />
+                            Import Clash
+                          </a>
+                        </Button>
+                        <Button
+                          variant="outline"
+                          size="xs"
+                          asChild
+                          title="One-click import into sing-box (SFI / SFM / SFA / SFT)"
+                        >
+                          <a href={singboxDeepLink(s.links.singbox, s.name)}>
+                            <Download className="h-3 w-3" />
+                            Import sing-box
+                          </a>
+                        </Button>
+                        <Button
+                          variant="outline"
+                          size="xs"
+                          onClick={() =>
+                            setQrState({
+                              name: s.name,
+                              format: s.links!.auto ? "auto" : "mihomo",
+                              links: s.links!,
+                            })
+                          }
                         >
                           <QrCode className="h-3 w-3" />
                           QR Code
@@ -1075,11 +1129,23 @@ export function SubscriptionsView({ onOpenTemplates }: SubscriptionsViewProps) {
           {qrState && (
             <div className="flex flex-col items-center gap-3">
               <div className="inline-flex rounded-md border bg-muted/40 p-0.5">
+                {qrState.links.auto && (
+                  <button
+                    type="button"
+                    onClick={() => setQrState((prev) => (prev ? { ...prev, format: "auto" } : prev))}
+                    className={cn(
+                      "rounded-sm px-2.5 py-1 text-xs font-medium transition-colors",
+                      qrState.format === "auto" ? "bg-background text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground",
+                    )}
+                  >
+                    Auto (UA)
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setQrState((prev) => (prev ? { ...prev, format: "mihomo" } : prev))}
                   className={cn(
-                    "rounded-sm px-3 py-1 text-xs font-medium transition-colors",
+                    "rounded-sm px-2.5 py-1 text-xs font-medium transition-colors",
                     qrState.format === "mihomo" ? "bg-background text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground",
                   )}
                 >
@@ -1089,7 +1155,7 @@ export function SubscriptionsView({ onOpenTemplates }: SubscriptionsViewProps) {
                   type="button"
                   onClick={() => setQrState((prev) => (prev ? { ...prev, format: "singbox" } : prev))}
                   className={cn(
-                    "rounded-sm px-3 py-1 text-xs font-medium transition-colors",
+                    "rounded-sm px-2.5 py-1 text-xs font-medium transition-colors",
                     qrState.format === "singbox" ? "bg-background text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground",
                   )}
                 >
@@ -1110,18 +1176,40 @@ export function SubscriptionsView({ onOpenTemplates }: SubscriptionsViewProps) {
               </div>
 
               <p className="w-full break-all rounded-md border bg-muted/30 p-2 font-mono text-[10px] text-muted-foreground">
-                {qrState.format === "mihomo" ? qrState.links.mihomo : qrState.links.singbox}
+                {qrState.format === "auto"
+                  ? (qrState.links.auto ?? qrState.links.mihomo)
+                  : qrState.format === "mihomo"
+                    ? qrState.links.mihomo
+                    : qrState.links.singbox}
               </p>
             </div>
           )}
           <DialogFooter>
+            {qrState && qrState.format !== "auto" && (
+              <Button variant="outline" size="sm" asChild>
+                <a
+                  href={
+                    qrState.format === "mihomo"
+                      ? clashDeepLink(qrState.links.mihomo, qrState.name)
+                      : singboxDeepLink(qrState.links.singbox, qrState.name)
+                  }
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  Open in App
+                </a>
+              </Button>
+            )}
             <Button
               variant="outline"
               size="sm"
               onClick={() =>
                 qrState &&
                 copy(
-                  qrState.format === "mihomo" ? qrState.links.mihomo : qrState.links.singbox,
+                  qrState.format === "auto"
+                    ? (qrState.links.auto ?? qrState.links.mihomo)
+                    : qrState.format === "mihomo"
+                      ? qrState.links.mihomo
+                      : qrState.links.singbox,
                   `${qrState.name} ${qrState.format} URL`,
                 )
               }

@@ -1,5 +1,5 @@
 //! Public (token-authenticated or mirror) endpoints:
-//! - `/<token>/mihomo`, `/<token>/singbox`, `/<token>/lists/<name>.(srs|json|list)`
+//! - `/<token>` (UA auto-detect + `?target=`), `/<token>/mihomo`, `/<token>/singbox`, `/<token>/lists/<name>.(srs|json|list)`
 //! - `/gh/<upstream>`
 //! - `/dotfiles/<token>/(manifest|raw/*|install.sh|install.ps1)`
 
@@ -51,7 +51,7 @@ pub async fn sub_mihomo(
     Path(token): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    serve_subscription(&state, &token, "mihomo", &headers)
+    serve_subscription(&state, &token, "mihomo", &headers, false)
 }
 
 pub async fn sub_singbox(
@@ -59,10 +59,74 @@ pub async fn sub_singbox(
     Path(token): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    serve_subscription(&state, &token, "singbox", &headers)
+    serve_subscription(&state, &token, "singbox", &headers, false)
 }
 
-fn serve_subscription(state: &AppState, token: &str, target: &str, headers: &HeaderMap) -> Response {
+pub(crate) fn parse_target_param(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "mihomo" | "clash" | "clashmeta" | "clash.meta" | "meta" => Some("mihomo"),
+        "singbox" | "sing-box" | "sb" => Some("singbox"),
+        _ => None,
+    }
+}
+
+pub(crate) fn detect_target_from_ua(headers: &HeaderMap) -> &'static str {
+    let Some(ua) = headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok()) else {
+        return "mihomo";
+    };
+    let lower = ua.to_ascii_lowercase();
+    if lower.contains("sing-box")
+        || lower.contains("singbox")
+        || lower.contains("hiddify")
+        || lower.contains("nekobox")
+    {
+        return "singbox";
+    }
+    let is_sf_app = lower
+        .split(|c: char| c.is_whitespace() || c == ';' || c == ',' || c == '(' || c == ')')
+        .any(|tok| {
+            tok.starts_with("sfa/")
+                || tok.starts_with("sfi/")
+                || tok.starts_with("sfm/")
+                || tok.starts_with("sft/")
+        });
+    if is_sf_app {
+        return "singbox";
+    }
+    "mihomo"
+}
+
+pub fn sub_auto_for_loaded(
+    state: &AppState,
+    sub: &crate::db::StoredSubscription,
+    token: &str,
+    target_param: Option<&str>,
+    headers: &HeaderMap,
+) -> Response {
+    let target = match target_param {
+        Some(raw) if !raw.trim().is_empty() => match parse_target_param(raw) {
+            Some(t) => t,
+            None => {
+                return text_resp(
+                    StatusCode::BAD_REQUEST,
+                    "text/plain; charset=utf-8",
+                    "unknown target, expected \"mihomo\" or \"singbox\"",
+                    "no-store",
+                );
+            }
+        },
+        _ => detect_target_from_ua(headers),
+    };
+    serve_subscription_loaded(state, sub, token, target, headers, true)
+}
+
+fn serve_subscription(
+    state: &AppState,
+    token: &str,
+    target: &str,
+    headers: &HeaderMap,
+    vary_ua: bool,
+) -> Response {
     let sub = match state.db.find_subscription_by_token(token) {
         Ok(Some(s)) => s,
         Ok(None) => return text_resp(StatusCode::NOT_FOUND, "text/plain; charset=utf-8", "not found", "no-store"),
@@ -71,6 +135,17 @@ fn serve_subscription(state: &AppState, token: &str, target: &str, headers: &Hea
             return text_resp(StatusCode::INTERNAL_SERVER_ERROR, "text/plain; charset=utf-8", "internal error", "no-store");
         }
     };
+    serve_subscription_loaded(state, &sub, token, target, headers, vary_ua)
+}
+
+fn serve_subscription_loaded(
+    state: &AppState,
+    sub: &crate::db::StoredSubscription,
+    token: &str,
+    target: &str,
+    headers: &HeaderMap,
+    vary_ua: bool,
+) -> Response {
     let origin = state.origin_from_headers(headers);
     let list_base = format!("{origin}/{token}/lists");
     let singbox_http_clients = singbox_supports_http_clients(headers);
@@ -89,8 +164,15 @@ fn serve_subscription(state: &AppState, token: &str, target: &str, headers: &Hea
             };
             let mut resp_headers = HeaderMap::new();
             resp_headers.insert(header::CONTENT_TYPE, ct.parse().unwrap());
+            resp_headers.insert(
+                header::CONTENT_DISPOSITION,
+                content_disposition_header(&sub.name, target).parse().unwrap(),
+            );
             resp_headers.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
             resp_headers.insert("profile-update-interval", "24".parse().unwrap());
+            if vary_ua {
+                resp_headers.insert(header::VARY, "User-Agent".parse().unwrap());
+            }
             (StatusCode::OK, resp_headers, body).into_response()
         }
         Err(e) => {
@@ -103,6 +185,48 @@ fn serve_subscription(state: &AppState, token: &str, target: &str, headers: &Hea
             )
         }
     }
+}
+
+fn content_disposition_header(sub_name: &str, target: &str) -> String {
+    let ext = if target == "singbox" { "json" } else { "yaml" };
+    let cleaned: String = sub_name
+        .chars()
+        .filter(|c| !c.is_control() && *c != '/' && *c != '\\')
+        .collect();
+    let base = cleaned.trim();
+    let utf8_name = if base.is_empty() { "dothub" } else { base };
+
+    let ascii_raw: String = utf8_name
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(*c, '-' | '_' | '.' | ' '))
+        .collect();
+    let ascii_trimmed = ascii_raw.trim().trim_matches('.');
+    let ascii_name = if ascii_trimmed.is_empty() {
+        "dothub"
+    } else {
+        ascii_trimmed
+    };
+
+    let encoded = percent_encode_rfc5987(&format!("{utf8_name}.{ext}"));
+    format!("attachment; filename=\"{ascii_name}.{ext}\"; filename*=UTF-8''{encoded}")
+}
+
+fn percent_encode_rfc5987(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for b in input.as_bytes() {
+        let is_attr_char = b.is_ascii_alphanumeric()
+            || matches!(
+                *b,
+                b'!' | b'#' | b'$' | b'&' | b'+' | b'-' | b'.' | b'^' | b'_' | b'`' | b'|' | b'~'
+            );
+        if is_attr_char {
+            out.push(*b as char);
+        } else {
+            use std::fmt::Write;
+            let _ = write!(out, "%{b:02X}");
+        }
+    }
+    out
 }
 
 /// Whether the requesting sing-box client supports top-level `http_clients` /
@@ -619,8 +743,57 @@ pub async fn legacy_dotfiles_bundle(
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_version, singbox_supports_http_clients};
+    use super::{
+        content_disposition_header, detect_target_from_ua, parse_target_param, parse_version,
+        singbox_supports_http_clients,
+    };
     use axum::http::{header::USER_AGENT, HeaderMap};
+
+    #[test]
+    fn content_disposition_supports_ascii_and_utf8_names() {
+        assert_eq!(
+            content_disposition_header("my-home", "mihomo"),
+            "attachment; filename=\"my-home.yaml\"; filename*=UTF-8''my-home.yaml"
+        );
+        assert_eq!(
+            content_disposition_header("香港节点", "singbox"),
+            "attachment; filename=\"dothub.json\"; filename*=UTF-8''%E9%A6%99%E6%B8%AF%E8%8A%82%E7%82%B9.json"
+        );
+        let sanitized = content_disposition_header("bad/name\"x\r\n", "mihomo");
+        assert!(!sanitized.contains('\r'));
+        assert!(!sanitized.contains('\n'));
+        assert!(!sanitized.contains('/'));
+        assert!(sanitized.starts_with("attachment; filename=\"badnamex.yaml\";"));
+    }
+
+    #[test]
+    fn detect_target_from_ua_matches_clients() {
+        let check = |ua: Option<&str>| {
+            let mut h = HeaderMap::new();
+            if let Some(v) = ua {
+                h.insert(USER_AGENT, v.parse().unwrap());
+            }
+            detect_target_from_ua(&h)
+        };
+        assert_eq!(check(Some("sing-box/1.14.6")), "singbox");
+        assert_eq!(check(Some("SFA/1.14.6 (606; sing-box 1.14.6; language en)")), "singbox");
+        assert_eq!(check(Some("SFI/1.14.0")), "singbox");
+        assert_eq!(check(Some("SFM/1.14.0")), "singbox");
+        assert_eq!(check(Some("HiddifyNext/2.0.5")), "singbox");
+        assert_eq!(check(Some("NekoBox/1.3.0")), "singbox");
+        assert_eq!(check(Some("clash-verge/v2.2.3")), "mihomo");
+        assert_eq!(check(Some("mihomo/1.19.0")), "mihomo");
+        assert_eq!(check(Some("FlClash/0.8.0")), "mihomo");
+        assert_eq!(check(Some("Stash/2.6.0")), "mihomo");
+        assert_eq!(check(Some("curl/8.7.1")), "mihomo");
+        assert_eq!(check(None), "mihomo");
+
+        assert_eq!(parse_target_param("singbox"), Some("singbox"));
+        assert_eq!(parse_target_param("sing-box"), Some("singbox"));
+        assert_eq!(parse_target_param("Clash"), Some("mihomo"));
+        assert_eq!(parse_target_param("mihomo"), Some("mihomo"));
+        assert_eq!(parse_target_param("unknown"), None);
+    }
 
     #[test]
     fn parse_version_parses_singbox_versions() {
