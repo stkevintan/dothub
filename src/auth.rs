@@ -140,6 +140,7 @@ impl Default for AuthRateLimiter {
 }
 
 impl AuthRateLimiter {
+    #[cfg(test)]
     pub fn new(window: Duration, max_failures: usize) -> Self {
         Self::with_limits(window, max_failures, max_failures.saturating_mul(3).max(max_failures), 1024)
     }
