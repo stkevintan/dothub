@@ -169,20 +169,15 @@ impl AuthRateLimiter {
         state
             .global
             .retain(|t| now.saturating_duration_since(*t) < self.window);
-        if state.global.len() >= self.global_max_failures {
-            let oldest = state.global[0];
-            let retry_after = self
-                .window
-                .saturating_sub(now.saturating_duration_since(oldest))
-                .as_secs()
-                .max(1);
-            return Err(retry_after);
-        }
 
         let Some(times) = state.entries.get_mut(key) else {
             return Ok(());
         };
         times.retain(|t| now.saturating_duration_since(*t) < self.window);
+        if times.is_empty() {
+            state.entries.remove(key);
+            return Ok(());
+        }
         if times.len() >= self.max_failures {
             let oldest = times[0];
             let retry_after = self
@@ -192,8 +187,16 @@ impl AuthRateLimiter {
                 .max(1);
             return Err(retry_after);
         }
-        if times.is_empty() {
-            state.entries.remove(key);
+        // Only apply the global cap to keys that already have recent failures,
+        // so an unauthenticated attacker cannot lock out a clean admin IP.
+        if state.global.len() >= self.global_max_failures {
+            let oldest = state.global[0];
+            let retry_after = self
+                .window
+                .saturating_sub(now.saturating_duration_since(oldest))
+                .as_secs()
+                .max(1);
+            return Err(retry_after);
         }
         Ok(())
     }
@@ -243,6 +246,20 @@ fn is_trusted_proxy_ip(ip: IpAddr) -> bool {
     }
 }
 
+fn normalize_client_ip(ip: IpAddr) -> String {
+    match ip {
+        IpAddr::V4(v4) => v4.to_string(),
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return v4.to_string();
+            }
+            let s = v6.segments();
+            let prefix = std::net::Ipv6Addr::new(s[0], s[1], s[2], s[3], 0, 0, 0, 0);
+            format!("{prefix}/64")
+        }
+    }
+}
+
 pub fn rate_limit_client_key(headers: &HeaderMap, peer: Option<SocketAddr>) -> String {
     let trust_forwarded = peer.is_none_or(|p| is_trusted_proxy_ip(p.ip()));
     if trust_forwarded {
@@ -254,7 +271,7 @@ pub fn rate_limit_client_key(headers: &HeaderMap, peer: Option<SocketAddr>) -> S
                 .filter_map(|part| part.trim().parse::<IpAddr>().ok())
                 .find(|ip| !is_trusted_proxy_ip(*ip))
             {
-                return ip.to_string();
+                return normalize_client_ip(ip);
             }
         }
         if let Some(ip) = headers
@@ -263,10 +280,10 @@ pub fn rate_limit_client_key(headers: &HeaderMap, peer: Option<SocketAddr>) -> S
             .and_then(|v| v.trim().parse::<IpAddr>().ok())
             .filter(|ip| !is_trusted_proxy_ip(*ip))
         {
-            return ip.to_string();
+            return normalize_client_ip(ip);
         }
     }
-    peer.map(|p| p.ip().to_string())
+    peer.map(|p| normalize_client_ip(p.ip()))
         .unwrap_or_else(|| "global".to_string())
 }
 
@@ -553,8 +570,10 @@ mod tests {
             assert!(limiter.check(&key).is_ok());
             limiter.record_failure(&key);
         }
-        // Global cap blocks even a brand-new client key
-        assert!(limiter.check("203.0.113.99").is_err());
+        // A fresh client with no failures of its own is NOT locked out by the global cap
+        assert!(limiter.check("203.0.113.99").is_ok());
+        // A client that already recorded a failure IS blocked once the global cap is hit
+        assert!(limiter.check("198.51.100.3").is_err());
         // Tracked keys map stays bounded to max_keys
         assert!(limiter.state.lock().unwrap().entries.len() <= 2);
     }
@@ -579,6 +598,26 @@ mod tests {
             HeaderValue::from_static("not-an-ip, 8.8.8.8, 203.0.113.7, 127.0.0.1"),
         );
         assert_eq!(rate_limit_client_key(&h2, Some(trusted_peer)), "203.0.113.7");
+
+        // IPv6 addresses in the same /64 bucket together
+        let mut h_v6a = HeaderMap::new();
+        h_v6a.insert(
+            "x-forwarded-for",
+            HeaderValue::from_static("2001:db8:abcd:1234::1"),
+        );
+        let mut h_v6b = HeaderMap::new();
+        h_v6b.insert(
+            "x-forwarded-for",
+            HeaderValue::from_static("2001:db8:abcd:1234:ffff:eeee::9"),
+        );
+        assert_eq!(
+            rate_limit_client_key(&h_v6a, Some(trusted_peer)),
+            "2001:db8:abcd:1234::/64"
+        );
+        assert_eq!(
+            rate_limit_client_key(&h_v6a, Some(trusted_peer)),
+            rate_limit_client_key(&h_v6b, Some(trusted_peer))
+        );
 
         // Invalid XFF and X-Real-IP fall back to peer IP
         let mut h3 = HeaderMap::new();
