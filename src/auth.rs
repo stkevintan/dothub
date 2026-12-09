@@ -120,13 +120,16 @@ pub fn verify_password_hash(candidate: &str, phc_hash: &str) -> bool {
 struct RateLimiterState {
     entries: HashMap<String, Vec<Instant>>,
     global: Vec<Instant>,
+    trusted: HashMap<String, Instant>,
 }
 
 /// Sliding-window rate limiter for authentication & first-run setup endpoints.
 /// Enforces both a per-client cap and a bounded global failure cap so rotating
-/// spoofed headers cannot bypass rate limiting or grow memory without bound.
+/// client keys cannot bypass rate limiting or grow memory without bound, while
+/// exempting recently authenticated client keys from the global cap.
 pub struct AuthRateLimiter {
     window: Duration,
+    trusted_ttl: Duration,
     max_failures: usize,
     global_max_failures: usize,
     max_keys: usize,
@@ -153,12 +156,14 @@ impl AuthRateLimiter {
     ) -> Self {
         Self {
             window,
+            trusted_ttl: Duration::from_secs(24 * 60 * 60),
             max_failures,
             global_max_failures,
             max_keys: max_keys.max(1),
             state: Mutex::new(RateLimiterState {
                 entries: HashMap::new(),
                 global: Vec::new(),
+                trusted: HashMap::new(),
             }),
         }
     }
@@ -170,33 +175,39 @@ impl AuthRateLimiter {
             .global
             .retain(|t| now.saturating_duration_since(*t) < self.window);
 
-        let Some(times) = state.entries.get_mut(key) else {
-            return Ok(());
-        };
-        times.retain(|t| now.saturating_duration_since(*t) < self.window);
-        if times.is_empty() {
-            state.entries.remove(key);
-            return Ok(());
+        if let Some(times) = state.entries.get_mut(key) {
+            times.retain(|t| now.saturating_duration_since(*t) < self.window);
+            if times.is_empty() {
+                state.entries.remove(key);
+            } else if times.len() >= self.max_failures {
+                let oldest = times[0];
+                let retry_after = self
+                    .window
+                    .saturating_sub(now.saturating_duration_since(oldest))
+                    .as_secs()
+                    .max(1);
+                return Err(retry_after);
+            }
         }
-        if times.len() >= self.max_failures {
-            let oldest = times[0];
-            let retry_after = self
-                .window
-                .saturating_sub(now.saturating_duration_since(oldest))
-                .as_secs()
-                .max(1);
-            return Err(retry_after);
-        }
-        // Only apply the global cap to keys that already have recent failures,
-        // so an unauthenticated attacker cannot lock out a clean admin IP.
+
         if state.global.len() >= self.global_max_failures {
-            let oldest = state.global[0];
-            let retry_after = self
-                .window
-                .saturating_sub(now.saturating_duration_since(oldest))
-                .as_secs()
-                .max(1);
-            return Err(retry_after);
+            let is_trusted = match state.trusted.get(key).copied() {
+                Some(ts) if now.saturating_duration_since(ts) < self.trusted_ttl => true,
+                Some(_) => {
+                    state.trusted.remove(key);
+                    false
+                }
+                None => false,
+            };
+            if !is_trusted {
+                let oldest = state.global[0];
+                let retry_after = self
+                    .window
+                    .saturating_sub(now.saturating_duration_since(oldest))
+                    .as_secs()
+                    .max(1);
+                return Err(retry_after);
+            }
         }
         Ok(())
     }
@@ -231,7 +242,25 @@ impl AuthRateLimiter {
     }
 
     pub fn clear(&self, key: &str) {
-        self.state.lock().unwrap().entries.remove(key);
+        let now = Instant::now();
+        let mut state = self.state.lock().unwrap();
+        state.entries.remove(key);
+        if !state.trusted.contains_key(key) && state.trusted.len() >= self.max_keys {
+            state
+                .trusted
+                .retain(|_, ts| now.saturating_duration_since(*ts) < self.trusted_ttl);
+            if state.trusted.len() >= self.max_keys {
+                if let Some(oldest_key) = state
+                    .trusted
+                    .iter()
+                    .min_by_key(|(_, ts)| **ts)
+                    .map(|(k, _)| k.clone())
+                {
+                    state.trusted.remove(&oldest_key);
+                }
+            }
+        }
+        state.trusted.insert(key.to_string(), now);
     }
 }
 
@@ -564,18 +593,35 @@ mod tests {
 
     #[test]
     fn rate_limiter_enforces_global_cap_and_bounds_map() {
-        let limiter = AuthRateLimiter::with_limits(Duration::from_secs(60), 10, 4, 2);
+        let limiter = AuthRateLimiter::with_limits(Duration::from_secs(60), 2, 4, 2);
+        // Simulate a recently authenticated admin IP
+        limiter.clear("203.0.113.99");
+
         for i in 0..4 {
             let key = format!("198.51.100.{i}");
             assert!(limiter.check(&key).is_ok());
             limiter.record_failure(&key);
         }
-        // A fresh client with no failures of its own is NOT locked out by the global cap
-        assert!(limiter.check("203.0.113.99").is_ok());
-        // A client that already recorded a failure IS blocked once the global cap is hit
+        // Brand-new untrusted keys are blocked once the global cap is reached (no free guesses)
+        assert!(limiter.check("203.0.113.100").is_err());
+        assert!(limiter.check("203.0.113.101").is_err());
         assert!(limiter.check("198.51.100.3").is_err());
-        // Tracked keys map stays bounded to max_keys
-        assert!(limiter.state.lock().unwrap().entries.len() <= 2);
+
+        // Recently authenticated admin IP is still exempt from the global cap...
+        assert!(limiter.check("203.0.113.99").is_ok());
+        // ...but still subject to its own per-client cap
+        limiter.record_failure("203.0.113.99");
+        assert!(limiter.check("203.0.113.99").is_ok());
+        limiter.record_failure("203.0.113.99");
+        assert!(limiter.check("203.0.113.99").is_err());
+
+        // Tracked failure and trusted maps stay bounded to max_keys
+        limiter.clear("203.0.113.10");
+        limiter.clear("203.0.113.11");
+        limiter.clear("203.0.113.12");
+        let state = limiter.state.lock().unwrap();
+        assert!(state.entries.len() <= 2);
+        assert!(state.trusted.len() <= 2);
     }
 
     #[test]
