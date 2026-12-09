@@ -981,12 +981,18 @@ pub struct PatchRemoteSubBody {
     pub tags: Option<Vec<String>>,
     pub enabled: Option<bool>,
     pub refresh_interval_secs: Option<i64>,
+    #[serde(default, deserialize_with = "deserialize_optional_string_patch")]
     pub user_agent: Option<Option<String>>,
     pub filter_invalid: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_optional_string_patch")]
     pub include_pattern: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_optional_string_patch")]
     pub exclude_pattern: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_optional_string_patch")]
     pub rename_prefix: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_optional_string_patch")]
     pub rename_pattern: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_optional_string_patch")]
     pub rename_replacement: Option<Option<String>>,
     pub refetch: Option<bool>,
 }

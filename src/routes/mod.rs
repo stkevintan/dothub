@@ -2428,7 +2428,7 @@ proxies:
         assert!(yaml.contains("[A] JP 01"), "missing JP node: {yaml}");
         assert!(!yaml.contains("剩余流量"), "info node leaked: {yaml}");
 
-        // Manual refresh & delete endpoints work
+        // Manual refresh, PATCH clearing optional fields with null, and delete endpoints work
         let r_ref = client
             .post(format!("{base}/v1/remote-subs/{remote_id}/refresh"))
             .header("Cookie", &cookie)
@@ -2437,6 +2437,27 @@ proxies:
             .await
             .unwrap();
         assert_eq!(r_ref.status(), 200);
+
+        let r_patch = with_json(
+            client
+                .patch(format!("{base}/v1/remote-subs/{remote_id}"))
+                .header("Cookie", &cookie)
+                .header("X-Portal", "1"),
+            json!({ "renamePrefix": null, "refetch": true }),
+        )
+        .send()
+        .await
+        .unwrap();
+        assert_eq!(r_patch.status(), 200);
+        let patched = read_json(r_patch).await;
+        assert!(patched["remoteSub"]["renamePrefix"].is_null());
+        let names: Vec<&str> = patched["remoteSub"]["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| n["name"].as_str().unwrap())
+            .collect();
+        assert!(names.contains(&"HK 01"), "prefix was not cleared: {names:?}");
 
         let r_del = client
             .delete(format!("{base}/v1/remote-subs/{remote_id}"))

@@ -480,7 +480,7 @@ pub async fn fetch_remote_subscription(
         .timeout(Duration::from_secs(30))
         .send()
         .await
-        .map_err(|e| anyhow!("request failed: {e}"))?;
+        .map_err(|e| anyhow!("request failed: {}", e.without_url()))?;
 
     let status = resp.status();
     if !status.is_success() {
@@ -507,7 +507,7 @@ pub async fn fetch_remote_subscription(
     while let Some(chunk) = resp
         .chunk()
         .await
-        .map_err(|e| anyhow!("failed reading response body: {e}"))?
+        .map_err(|e| anyhow!("failed reading response body: {}", e.without_url()))?
     {
         if buf.len().saturating_add(chunk.len()) > MAX_REMOTE_SUB_BYTES {
             bail!("upstream response exceeds {} MiB limit", MAX_REMOTE_SUB_BYTES / (1024 * 1024));
@@ -602,5 +602,24 @@ proxies:
         assert!(clash_warnings.is_empty(), "warnings: {clash_warnings:?}");
         assert_eq!(clash_nodes.len(), 1);
         assert_eq!(clash_nodes[0].name(), "JP 01");
+    }
+
+    #[tokio::test]
+    async fn fetch_error_strips_secret_url_token() {
+        // Bind and immediately drop a TCP listener so the port refuses connections quickly
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+
+        let http = reqwest::Client::new();
+        let url = format!("http://{addr}/sub?token=super-secret-provider-token-xyz");
+        let err = fetch_remote_subscription(&http, &url, None, &NodeProcessOptions::default())
+            .await
+            .unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            !msg.contains("super-secret-provider-token-xyz"),
+            "error leaked upstream token: {msg}"
+        );
     }
 }
