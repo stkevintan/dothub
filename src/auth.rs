@@ -117,32 +117,68 @@ pub fn verify_password_hash(candidate: &str, phc_hash: &str) -> bool {
         .is_ok()
 }
 
+struct RateLimiterState {
+    entries: HashMap<String, Vec<Instant>>,
+    global: Vec<Instant>,
+}
+
 /// Sliding-window rate limiter for authentication & first-run setup endpoints.
+/// Enforces both a per-client cap and a bounded global failure cap so rotating
+/// spoofed headers cannot bypass rate limiting or grow memory without bound.
 pub struct AuthRateLimiter {
     window: Duration,
     max_failures: usize,
-    entries: Mutex<HashMap<String, Vec<Instant>>>,
+    global_max_failures: usize,
+    max_keys: usize,
+    state: Mutex<RateLimiterState>,
 }
 
 impl Default for AuthRateLimiter {
     fn default() -> Self {
-        Self::new(Duration::from_secs(15 * 60), 10)
+        Self::with_limits(Duration::from_secs(15 * 60), 10, 30, 1024)
     }
 }
 
 impl AuthRateLimiter {
     pub fn new(window: Duration, max_failures: usize) -> Self {
+        Self::with_limits(window, max_failures, max_failures.saturating_mul(3).max(max_failures), 1024)
+    }
+
+    pub fn with_limits(
+        window: Duration,
+        max_failures: usize,
+        global_max_failures: usize,
+        max_keys: usize,
+    ) -> Self {
         Self {
             window,
             max_failures,
-            entries: Mutex::new(HashMap::new()),
+            global_max_failures,
+            max_keys: max_keys.max(1),
+            state: Mutex::new(RateLimiterState {
+                entries: HashMap::new(),
+                global: Vec::new(),
+            }),
         }
     }
 
     pub fn check(&self, key: &str) -> std::result::Result<(), u64> {
         let now = Instant::now();
-        let mut map = self.entries.lock().unwrap();
-        let Some(times) = map.get_mut(key) else {
+        let mut state = self.state.lock().unwrap();
+        state
+            .global
+            .retain(|t| now.saturating_duration_since(*t) < self.window);
+        if state.global.len() >= self.global_max_failures {
+            let oldest = state.global[0];
+            let retry_after = self
+                .window
+                .saturating_sub(now.saturating_duration_since(oldest))
+                .as_secs()
+                .max(1);
+            return Err(retry_after);
+        }
+
+        let Some(times) = state.entries.get_mut(key) else {
             return Ok(());
         };
         times.retain(|t| now.saturating_duration_since(*t) < self.window);
@@ -156,27 +192,42 @@ impl AuthRateLimiter {
             return Err(retry_after);
         }
         if times.is_empty() {
-            map.remove(key);
+            state.entries.remove(key);
         }
         Ok(())
     }
 
     pub fn record_failure(&self, key: &str) {
         let now = Instant::now();
-        let mut map = self.entries.lock().unwrap();
-        if map.len() > 1024 {
-            map.retain(|_, v| {
+        let mut state = self.state.lock().unwrap();
+        state
+            .global
+            .retain(|t| now.saturating_duration_since(*t) < self.window);
+        state.global.push(now);
+
+        if !state.entries.contains_key(key) && state.entries.len() >= self.max_keys {
+            state.entries.retain(|_, v| {
                 v.retain(|t| now.saturating_duration_since(*t) < self.window);
                 !v.is_empty()
             });
+            if state.entries.len() >= self.max_keys {
+                if let Some(oldest_key) = state
+                    .entries
+                    .iter()
+                    .min_by_key(|(_, v)| v.last().copied().unwrap_or(now))
+                    .map(|(k, _)| k.clone())
+                {
+                    state.entries.remove(&oldest_key);
+                }
+            }
         }
-        let times = map.entry(key.to_string()).or_default();
+        let times = state.entries.entry(key.to_string()).or_default();
         times.retain(|t| now.saturating_duration_since(*t) < self.window);
         times.push(now);
     }
 
     pub fn clear(&self, key: &str) {
-        self.entries.lock().unwrap().remove(key);
+        self.state.lock().unwrap().entries.remove(key);
     }
 }
 
@@ -194,22 +245,24 @@ fn is_trusted_proxy_ip(ip: IpAddr) -> bool {
 pub fn rate_limit_client_key(headers: &HeaderMap, peer: Option<SocketAddr>) -> String {
     let trust_forwarded = peer.is_none_or(|p| is_trusted_proxy_ip(p.ip()));
     if trust_forwarded {
-        if let Some(xff) = headers
-            .get("x-forwarded-for")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.split(',').next())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            return xff.to_string();
+        if let Some(xff_hdr) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
+            // Walk from right to left (proxy-appended side) and pick the first valid IP
+            // that is not itself a trusted proxy, ignoring client-spoofed leftmost entries.
+            if let Some(ip) = xff_hdr
+                .rsplit(',')
+                .filter_map(|part| part.trim().parse::<IpAddr>().ok())
+                .find(|ip| !is_trusted_proxy_ip(*ip))
+            {
+                return ip.to_string();
+            }
         }
-        if let Some(xri) = headers
+        if let Some(ip) = headers
             .get("x-real-ip")
             .and_then(|v| v.to_str().ok())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
+            .and_then(|v| v.trim().parse::<IpAddr>().ok())
+            .filter(|ip| !is_trusted_proxy_ip(*ip))
         {
-            return xri.to_string();
+            return ip.to_string();
         }
     }
     peer.map(|p| p.ip().to_string())
@@ -484,10 +537,55 @@ mod tests {
         assert!(limiter.check("1.2.3.4").is_ok());
         limiter.record_failure("1.2.3.4");
         assert!(limiter.check("1.2.3.4").is_err());
-        // Other clients are unaffected
+        // Other clients are unaffected until global cap
         assert!(limiter.check("5.6.7.8").is_ok());
-        // Clearing resets the block
+        // Clearing resets the per-client block
         limiter.clear("1.2.3.4");
         assert!(limiter.check("1.2.3.4").is_ok());
+    }
+
+    #[test]
+    fn rate_limiter_enforces_global_cap_and_bounds_map() {
+        let limiter = AuthRateLimiter::with_limits(Duration::from_secs(60), 10, 4, 2);
+        for i in 0..4 {
+            let key = format!("198.51.100.{i}");
+            assert!(limiter.check(&key).is_ok());
+            limiter.record_failure(&key);
+        }
+        // Global cap blocks even a brand-new client key
+        assert!(limiter.check("203.0.113.99").is_err());
+        // Tracked keys map stays bounded to max_keys
+        assert!(limiter.state.lock().unwrap().entries.len() <= 2);
+    }
+
+    #[test]
+    fn rate_limit_client_key_walks_xff_from_right_and_validates_ip() {
+        let trusted_peer: SocketAddr = "172.17.0.1:43210".parse().unwrap();
+        let public_peer: SocketAddr = "198.51.100.50:43210".parse().unwrap();
+
+        // Spoofed leftmost XFF entry is ignored; rightmost untrusted IP wins
+        let mut h1 = HeaderMap::new();
+        h1.insert(
+            "x-forwarded-for",
+            HeaderValue::from_static("1.1.1.1, 203.0.113.7, 10.0.0.2"),
+        );
+        assert_eq!(rate_limit_client_key(&h1, Some(trusted_peer)), "203.0.113.7");
+
+        // Rotating the leftmost spoofed entry still maps to the same real client IP
+        let mut h2 = HeaderMap::new();
+        h2.insert(
+            "x-forwarded-for",
+            HeaderValue::from_static("not-an-ip, 8.8.8.8, 203.0.113.7, 127.0.0.1"),
+        );
+        assert_eq!(rate_limit_client_key(&h2, Some(trusted_peer)), "203.0.113.7");
+
+        // Invalid XFF and X-Real-IP fall back to peer IP
+        let mut h3 = HeaderMap::new();
+        h3.insert("x-forwarded-for", HeaderValue::from_static("garbage"));
+        h3.insert("x-real-ip", HeaderValue::from_static("also-garbage"));
+        assert_eq!(rate_limit_client_key(&h3, Some(trusted_peer)), "172.17.0.1");
+
+        // Untrusted (public) peer ignores forwarding headers completely
+        assert_eq!(rate_limit_client_key(&h1, Some(public_peer)), "198.51.100.50");
     }
 }

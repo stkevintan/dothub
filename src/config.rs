@@ -27,12 +27,11 @@ impl CookieSecureMode {
 /// If neither exists, generates a new 32-byte random key and persists it with mode 0600 (Unix).
 /// Returns `(key, Some(path))` if a new key file was created, or `(key, None)` otherwise.
 pub fn resolve_encryption_key(env_key: &str, data_dir: &Path) -> Result<(String, Option<PathBuf>)> {
-    let trimmed = env_key.trim();
-    if !trimmed.is_empty() {
-        if trimmed.len() < 16 {
+    if !env_key.trim().is_empty() {
+        if env_key.len() < 16 {
             bail!("ENCRYPTION_KEY must be at least 16 characters");
         }
-        return Ok((trimmed.to_string(), None));
+        return Ok((env_key.to_string(), None));
     }
 
     std::fs::create_dir_all(data_dir)
@@ -343,9 +342,10 @@ mod tests {
         assert_eq!(k1, k2);
         assert!(created2.is_none());
 
-        // Explicit env key takes precedence
-        let (k3, created3) = resolve_encryption_key("my-explicit-env-key-1234", tmp.path()).unwrap();
-        assert_eq!(k3, "my-explicit-env-key-1234");
+        // Explicit env key takes precedence and is preserved verbatim (no trimming)
+        let (k3, created3) =
+            resolve_encryption_key("my-explicit-env-key-1234\n", tmp.path()).unwrap();
+        assert_eq!(k3, "my-explicit-env-key-1234\n");
         assert!(created3.is_none());
 
         // Too-short env key is rejected

@@ -1900,11 +1900,12 @@ mod tests {
         let base = format!("http://{addr}");
         let client = reqwest::Client::new();
 
-        for _ in 0..3 {
+        for i in 0..3 {
+            // Rotating a spoofed leftmost X-Forwarded-For entry must not bypass the limit
             let r = with_json(
                 client
                     .post(format!("{base}/v1/login"))
-                    .header("X-Forwarded-For", "203.0.113.10"),
+                    .header("X-Forwarded-For", format!("198.51.100.{i}, 203.0.113.10, 10.0.0.1")),
                 json!({ "password": "wrong" }),
             )
             .send()
@@ -1913,11 +1914,11 @@ mod tests {
             assert_eq!(r.status(), 401);
         }
 
-        // 4th attempt is rate-limited even with correct password
+        // 4th attempt is rate-limited even with a new spoofed leftmost IP and correct password
         let blocked = with_json(
             client
                 .post(format!("{base}/v1/login"))
-                .header("X-Forwarded-For", "203.0.113.10"),
+                .header("X-Forwarded-For", "198.51.100.99, 203.0.113.10, 10.0.0.1"),
             json!({ "password": "secret-password" }),
         )
         .send()
