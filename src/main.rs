@@ -19,13 +19,15 @@ mod templates;
 mod validate;
 mod verify;
 
-use crate::config::AppConfig;
+use crate::auth::AuthRateLimiter;
+use crate::config::{resolve_encryption_key, AppConfig};
 use crate::db::Db;
 use crate::routes::{build_router, AppState};
 use crate::srs::SrsCompiler;
 use crate::verify::Verifier;
 use anyhow::Result;
-use std::sync::Arc;
+use std::net::SocketAddr;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 use tracing_subscriber::{fmt, EnvFilter};
 
@@ -38,27 +40,45 @@ async fn main() -> Result<()> {
         )
         .init();
 
-    let config = Arc::new(AppConfig::from_env());
-    if let Some(ref err) = config.oidc_error {
+    let mut cfg = AppConfig::from_env();
+    if let Some(ref err) = cfg.oidc_error {
         anyhow::bail!("invalid OIDC configuration: {err}");
     }
-    if !config.auth_disabled && config.admin_password.is_empty() && config.oidc.is_none() {
-        anyhow::bail!(
-            "ADMIN_PASSWORD or OIDC_ISSUER/OIDC_CLIENT_ID must be set (or set AUTH_DISABLED=1 explicitly for unauthenticated local dev)"
+    let (encryption_key, created_key_path) =
+        resolve_encryption_key(&cfg.encryption_key, &cfg.data_dir)?;
+    if let Some(ref path) = created_key_path {
+        tracing::warn!(
+            path = %path.display(),
+            "generated persistent encryption key; back up this file (or set ENCRYPTION_KEY) to preserve encrypted data"
         );
     }
-    if config.oidc.is_some()
-        && config.session_secret.is_empty()
-        && config.admin_password.is_empty()
-        && config.encryption_key.is_empty()
-    {
-        anyhow::bail!(
-            "SESSION_SECRET or ENCRYPTION_KEY must be set when OIDC is enabled without ADMIN_PASSWORD"
-        );
-    }
+    cfg.encryption_key = encryption_key;
+
+    let config = Arc::new(cfg);
     std::fs::create_dir_all(&config.cache_dir)?;
 
     let db = Db::open(&config.database_path, config.encryption_key.clone())?;
+    let db_password_hash = db.get_admin_password_hash()?;
+    let setup_token = if !config.auth_disabled
+        && config.admin_password.is_empty()
+        && config.oidc.is_none()
+        && db_password_hash.is_none()
+    {
+        let token = crate::crypto::random_token(18);
+        tracing::warn!(
+            "\n============================================================\n\
+             DotHub first-run setup required!\n\
+             Open the web UI and enter this one-time Setup Token to set\n\
+             your admin password:\n\n\
+               SETUP TOKEN: {token}\n\n\
+             (Or restart with ADMIN_PASSWORD=... or OIDC_* configured)\n\
+             ============================================================"
+        );
+        Some(token)
+    } else {
+        None
+    };
+
     let seeded = db.seed_from_dir(&config.sub_space, &config.defaults_dir)?;
     if seeded > 0 {
         tracing::info!(space = %config.sub_space, files = seeded, "seeded empty store from defaults/");
@@ -85,6 +105,7 @@ async fn main() -> Result<()> {
         srs_available = srs.is_available(),
         nodes = counts.get("nodes").copied().unwrap_or(0),
         subscriptions = counts.get("subscriptions").copied().unwrap_or(0),
+        setup_required = setup_token.is_some(),
         "starting sub-worker"
     );
 
@@ -95,14 +116,20 @@ async fn main() -> Result<()> {
         srs,
         verifier,
         oidc_cache: crate::oidc::OidcDiscoveryCache::default(),
+        admin_password_hash: Arc::new(RwLock::new(db_password_hash)),
+        setup_token: Arc::new(tokio::sync::Mutex::new(setup_token)),
+        auth_limiter: Arc::new(AuthRateLimiter::default()),
     };
 
     let app = build_router(state);
     let listener = tokio::net::TcpListener::bind(&config.bind).await?;
     tracing::info!("listening on http://{}", config.bind);
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await?;
     Ok(())
 }
 

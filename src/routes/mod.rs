@@ -5,8 +5,8 @@ pub mod portal_proxy;
 pub mod portal_tools;
 pub mod public;
 
-use crate::auth;
-use crate::config::AppConfig;
+use crate::auth::{self, AuthRateLimiter};
+use crate::config::{AppConfig, CookieSecureMode};
 use crate::db::Db;
 use crate::lists::{collect_rule_sets, RuleSetEntry};
 use crate::oidc::{self, OidcDiscoveryCache};
@@ -17,22 +17,23 @@ use crate::templates::{resolve_template_content, TemplateClient};
 use crate::verify::Verifier;
 use anyhow::{anyhow, bail, Result};
 use axum::{
-    extract::{Query, RawQuery, State},
+    extract::{ConnectInfo, Query, RawQuery, State},
     http::{header, HeaderMap, Method, StatusCode},
     response::{IntoResponse, Redirect, Response},
     routing::{get, post},
     Json, Router,
 };
 use serde_json::json;
+use std::collections::BTreeMap;
+use std::net::SocketAddr;
+use std::sync::{Arc, RwLock};
+use tower_http::services::ServeDir;
+use tower_http::trace::TraceLayer;
 
 #[derive(Debug, Clone)]
 pub struct AuthUser {
     pub email: String,
 }
-use std::collections::BTreeMap;
-use std::sync::Arc;
-use tower_http::services::ServeDir;
-use tower_http::trace::TraceLayer;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -42,6 +43,9 @@ pub struct AppState {
     pub srs: SrsCompiler,
     pub verifier: Verifier,
     pub oidc_cache: OidcDiscoveryCache,
+    pub admin_password_hash: Arc<RwLock<Option<String>>>,
+    pub setup_token: Arc<tokio::sync::Mutex<Option<String>>>,
+    pub auth_limiter: Arc<AuthRateLimiter>,
 }
 
 type SubBundle = (
@@ -53,19 +57,84 @@ type SubBundle = (
     BTreeMap<String, String>,
 );
 
+fn forwarded_proto(headers: &HeaderMap) -> Option<String> {
+    if let Some(proto) = headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(',').next())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| s == "http" || s == "https")
+    {
+        return Some(proto);
+    }
+    if let Some(fwd) = headers.get(header::FORWARDED).and_then(|v| v.to_str().ok()) {
+        if let Some(first) = fwd.split(',').next() {
+            for part in first.split(';') {
+                if let Some((k, v)) = part.split_once('=') {
+                    if k.trim().eq_ignore_ascii_case("proto") {
+                        let p = v.trim().trim_matches('"').to_ascii_lowercase();
+                        if p == "http" || p == "https" {
+                            return Some(p);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
 impl AppState {
+    pub fn effective_password_key(&self) -> String {
+        if !self.config.admin_password.is_empty() {
+            return self.config.admin_password.clone();
+        }
+        self.admin_password_hash
+            .read()
+            .unwrap()
+            .clone()
+            .unwrap_or_default()
+    }
+
+    pub fn is_password_enabled(&self) -> bool {
+        !self.config.admin_password.is_empty()
+            || self.admin_password_hash.read().unwrap().is_some()
+    }
+
+    pub fn is_setup_required(&self) -> bool {
+        !self.config.auth_disabled
+            && !self.is_password_enabled()
+            && self.config.oidc.is_none()
+    }
+
+    pub fn is_request_secure(&self, headers: &HeaderMap) -> bool {
+        match self.config.cookie_secure {
+            CookieSecureMode::Always => true,
+            CookieSecureMode::Never => false,
+            CookieSecureMode::Auto => {
+                if let Some(proto) = forwarded_proto(headers) {
+                    return proto == "https";
+                }
+                self.config
+                    .sub_base_url
+                    .as_deref()
+                    .is_some_and(|u| u.starts_with("https://"))
+            }
+        }
+    }
+
     pub fn origin_from_headers(&self, headers: &HeaderMap) -> String {
         if let Some(ref base) = self.config.sub_base_url {
             return base.clone();
         }
-        let proto = headers
-            .get("x-forwarded-proto")
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("https");
+        let proto = forwarded_proto(headers).unwrap_or_else(|| "http".to_string());
         let host = headers
             .get("x-forwarded-host")
             .or_else(|| headers.get(header::HOST))
             .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.split(',').next())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
             .unwrap_or("localhost:8080");
         format!("{proto}://{host}")
     }
@@ -232,10 +301,12 @@ pub fn check_portal_auth(
             return Err(json_err(StatusCode::FORBIDDEN, "missing X-Portal header"));
         }
     }
+    let password_key = state.effective_password_key();
     match auth::authenticate_request(
         headers,
         &state.config.session_secret,
         &state.config.admin_password,
+        &password_key,
         state.config.oidc.as_ref(),
         state.config.auth_disabled,
         &state.config.encryption_key,
@@ -246,6 +317,17 @@ pub fn check_portal_auth(
     }
 }
 
+fn rate_limited_response(retry_after: u64) -> Response {
+    let mut headers = HeaderMap::new();
+    headers.insert(header::RETRY_AFTER, retry_after.to_string().parse().unwrap());
+    (
+        StatusCode::TOO_MANY_REQUESTS,
+        headers,
+        Json(json!({ "error": "too many failed attempts; please try again later" })),
+    )
+        .into_response()
+}
+
 #[derive(serde::Deserialize)]
 struct LoginReq {
     password: String,
@@ -253,51 +335,171 @@ struct LoginReq {
 
 async fn api_login(
     State(state): State<AppState>,
+    peer: Option<axum::Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
     Json(body): Json<LoginReq>,
 ) -> Response {
-    if !auth::verify_password(&body.password, &state.config.admin_password) {
+    let client_key = auth::rate_limit_client_key(&headers, peer.map(|c| c.0 .0));
+    if let Err(retry_after) = state.auth_limiter.check(&client_key) {
+        return rate_limited_response(retry_after);
+    }
+
+    let ok = if !state.config.admin_password.is_empty() {
+        auth::verify_password(&body.password, &state.config.admin_password)
+    } else {
+        let db_hash = state.admin_password_hash.read().unwrap().clone();
+        if let Some(hash) = db_hash {
+            let candidate = body.password.clone();
+            tokio::task::spawn_blocking(move || auth::verify_password_hash(&candidate, &hash))
+                .await
+                .unwrap_or(false)
+        } else {
+            false
+        }
+    };
+
+    if !ok {
+        state.auth_limiter.record_failure(&client_key);
         return json_err(StatusCode::UNAUTHORIZED, "invalid password");
     }
+    state.auth_limiter.clear(&client_key);
+
+    let password_key = state.effective_password_key();
+    let secure = state.is_request_secure(&headers);
     let cookie = auth::issue_session_cookie(
         &state.config.admin_email,
         auth::SessionKind::Password,
         None,
         None,
         &state.config.session_secret,
-        &state.config.admin_password,
+        &password_key,
         &state.config.encryption_key,
-        state.config.cookie_secure,
+        secure,
     );
-    let mut headers = HeaderMap::new();
-    headers.insert(header::SET_COOKIE, cookie.parse().unwrap());
+    let mut resp_headers = HeaderMap::new();
+    resp_headers.insert(header::SET_COOKIE, cookie.parse().unwrap());
     (
         StatusCode::OK,
-        headers,
+        resp_headers,
         Json(json!({ "ok": true, "user": state.config.admin_email })),
     )
         .into_response()
 }
 
-async fn api_logout(State(state): State<AppState>) -> Response {
-    let mut headers = HeaderMap::new();
-    headers.insert(
+#[derive(serde::Deserialize)]
+struct SetupReq {
+    setup_token: String,
+    password: String,
+}
+
+async fn api_setup(
+    State(state): State<AppState>,
+    peer: Option<axum::Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
+    Json(body): Json<SetupReq>,
+) -> Response {
+    let client_key = auth::rate_limit_client_key(&headers, peer.map(|c| c.0 .0));
+    if let Err(retry_after) = state.auth_limiter.check(&client_key) {
+        return rate_limited_response(retry_after);
+    }
+
+    let mut token_guard = state.setup_token.lock().await;
+    let Some(ref expected_token) = *token_guard else {
+        return json_err(StatusCode::FORBIDDEN, "initial setup is already completed");
+    };
+    if !oidc::constant_time_str_eq(body.setup_token.trim(), expected_token) {
+        state.auth_limiter.record_failure(&client_key);
+        return json_err(StatusCode::UNAUTHORIZED, "invalid setup token");
+    }
+    if body.password.len() < 8 {
+        return json_err(
+            StatusCode::BAD_REQUEST,
+            "password must be at least 8 characters",
+        );
+    }
+    if body.password.len() > 256 {
+        return json_err(
+            StatusCode::BAD_REQUEST,
+            "password must be at most 256 characters",
+        );
+    }
+
+    let pw = body.password.clone();
+    let hash = match tokio::task::spawn_blocking(move || auth::hash_password(&pw)).await {
+        Ok(Ok(h)) => h,
+        Ok(Err(e)) => {
+            tracing::error!(error = %e, "failed to hash admin password during setup");
+            return json_err(StatusCode::INTERNAL_SERVER_ERROR, "failed to hash password");
+        }
+        Err(e) => {
+            tracing::error!(error = %e, "password hashing task failed");
+            return json_err(StatusCode::INTERNAL_SERVER_ERROR, "failed to hash password");
+        }
+    };
+
+    if let Err(e) = state
+        .db
+        .set_admin_password_hash(&hash, &state.config.admin_email)
+    {
+        tracing::error!(error = %e, "failed to persist admin password hash");
+        return json_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "failed to save admin password",
+        );
+    }
+
+    *state.admin_password_hash.write().unwrap() = Some(hash);
+    *token_guard = None;
+    drop(token_guard);
+
+    state.auth_limiter.clear(&client_key);
+    tracing::info!("initial admin password setup completed");
+
+    let password_key = state.effective_password_key();
+    let secure = state.is_request_secure(&headers);
+    let cookie = auth::issue_session_cookie(
+        &state.config.admin_email,
+        auth::SessionKind::Password,
+        None,
+        None,
+        &state.config.session_secret,
+        &password_key,
+        &state.config.encryption_key,
+        secure,
+    );
+    let mut resp_headers = HeaderMap::new();
+    resp_headers.insert(header::SET_COOKIE, cookie.parse().unwrap());
+    (
+        StatusCode::OK,
+        resp_headers,
+        Json(json!({ "ok": true, "user": state.config.admin_email })),
+    )
+        .into_response()
+}
+
+async fn api_logout(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let mut resp_headers = HeaderMap::new();
+    resp_headers.insert(
         header::SET_COOKIE,
-        auth::clear_session_cookie(state.config.cookie_secure)
+        auth::clear_session_cookie(state.is_request_secure(&headers))
             .parse()
             .unwrap(),
     );
-    (StatusCode::OK, headers, Json(json!({ "ok": true }))).into_response()
+    (StatusCode::OK, resp_headers, Json(json!({ "ok": true }))).into_response()
 }
 
 async fn api_me(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let auth_required = !state.config.auth_disabled;
-    let password_enabled = !state.config.admin_password.is_empty();
+    let setup_required = state.is_setup_required();
+    let password_enabled = state.is_password_enabled();
     let oidc_enabled = state.config.oidc.is_some();
     let oidc_label = state.config.oidc.as_ref().map(|c| c.label.as_str());
+    let password_key = state.effective_password_key();
     match auth::authenticate_request(
         &headers,
         &state.config.session_secret,
         &state.config.admin_password,
+        &password_key,
         state.config.oidc.as_ref(),
         state.config.auth_disabled,
         &state.config.encryption_key,
@@ -307,6 +509,7 @@ async fn api_me(State(state): State<AppState>, headers: HeaderMap) -> Response {
             "email": email,
             "user": email,
             "auth_required": auth_required,
+            "setup_required": setup_required,
             "password_enabled": password_enabled,
             "oidc_enabled": oidc_enabled,
             "oidc_label": oidc_label,
@@ -317,6 +520,7 @@ async fn api_me(State(state): State<AppState>, headers: HeaderMap) -> Response {
             Json(json!({
                 "error": "unauthorized",
                 "auth_required": auth_required,
+                "setup_required": setup_required,
                 "password_enabled": password_enabled,
                 "oidc_enabled": oidc_enabled,
                 "oidc_label": oidc_label,
@@ -342,14 +546,15 @@ fn redirect_ui_with_error(msg: &str, clear_tx: bool, secure: bool) -> Response {
 }
 
 async fn oidc_login(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let secure = state.is_request_secure(&headers);
     let Some(ref oidc_cfg) = state.config.oidc else {
-        return redirect_ui_with_error("OIDC login is not configured", false, state.config.cookie_secure);
+        return redirect_ui_with_error("OIDC login is not configured", false, secure);
     };
     let discovery = match state.oidc_cache.get_or_fetch(&state.http, &oidc_cfg.issuer).await {
         Ok(d) => d,
         Err(e) => {
             tracing::warn!(error = %e, "OIDC discovery failed");
-            return redirect_ui_with_error("OIDC provider unavailable", false, state.config.cookie_secure);
+            return redirect_ui_with_error("OIDC provider unavailable", false, secure);
         }
     };
     let redirect_uri = oidc_cfg
@@ -367,13 +572,16 @@ async fn oidc_login(State(state): State<AppState>, headers: HeaderMap) -> Respon
         Ok(u) => u,
         Err(e) => {
             tracing::warn!(error = %e, "failed to build OIDC authorize URL");
-            return redirect_ui_with_error("OIDC authorize URL error", false, state.config.cookie_secure);
+            return redirect_ui_with_error("OIDC authorize URL error", false, secure);
         }
     };
+    let password_key = state.effective_password_key();
     let mut resp_headers = HeaderMap::new();
     resp_headers.insert(
         header::SET_COOKIE,
-        oidc::issue_tx_cookie(&tx, &state.config).parse().unwrap(),
+        oidc::issue_tx_cookie(&tx, &state.config, &password_key, secure)
+            .parse()
+            .unwrap(),
     );
     resp_headers.insert(header::LOCATION, auth_url.parse().unwrap());
     (StatusCode::FOUND, resp_headers).into_response()
@@ -396,7 +604,7 @@ async fn oidc_callback(
     headers: HeaderMap,
     Query(q): Query<OidcCallbackQuery>,
 ) -> Response {
-    let secure = state.config.cookie_secure;
+    let secure = state.is_request_secure(&headers);
     let Some(ref oidc_cfg) = state.config.oidc else {
         return redirect_ui_with_error("OIDC login is not configured", true, secure);
     };
@@ -407,7 +615,8 @@ async fn oidc_callback(
             .unwrap_or(err);
         return redirect_ui_with_error(&msg, true, secure);
     }
-    let Some(tx) = oidc::verify_tx_cookie(&headers, &state.config) else {
+    let password_key = state.effective_password_key();
+    let Some(tx) = oidc::verify_tx_cookie(&headers, &state.config, &password_key) else {
         return redirect_ui_with_error("Login session expired; please try again", true, secure);
     };
     let (Some(code), Some(cb_state)) = (q.code, q.state) else {
@@ -448,7 +657,7 @@ async fn oidc_callback(
         Some(&user.sub),
         session_email_verified,
         &state.config.session_secret,
-        &state.config.admin_password,
+        &password_key,
         &state.config.encryption_key,
         secure,
     );
@@ -480,6 +689,7 @@ pub fn build_router(state: AppState) -> Router {
 
     let api = Router::new()
         .route("/login", post(api_login))
+        .route("/setup", post(api_setup))
         .route("/logout", post(api_logout))
         .route("/me", get(api_me))
         .route("/spaces", get(portal_files::get_spaces))
@@ -587,6 +797,7 @@ mod tests {
         let db = Db::open(&tmp.join("test.sqlite"), enc_key.clone()).unwrap();
         let cfg = AppConfig {
             bind: "127.0.0.1:0".parse().unwrap(),
+            data_dir: tmp.to_path_buf(),
             database_path: tmp.join("test.sqlite"),
             cache_dir: tmp.join("cache"),
             static_dir: tmp.join("portal"),
@@ -615,7 +826,7 @@ mod tests {
             export_spaces: vec!["dotfiles".into()],
             singbox_bin: std::env::var("SINGBOX_BIN").unwrap_or_else(|_| "sing-box".into()),
             mihomo_bin: std::env::var("MIHOMO_BIN").unwrap_or_else(|_| "mihomo".into()),
-            cookie_secure: false,
+            cookie_secure: CookieSecureMode::Auto,
         };
         let srs = SrsCompiler::new(&cfg.singbox_bin, &cfg.cache_dir.join("srs"));
         let verifier = Verifier::new(&cfg.singbox_bin, &cfg.mihomo_bin);
@@ -627,6 +838,9 @@ mod tests {
             verifier,
             http,
             oidc_cache: OidcDiscoveryCache::default(),
+            admin_password_hash: Arc::new(RwLock::new(None)),
+            setup_token: Arc::new(tokio::sync::Mutex::new(None)),
+            auth_limiter: Arc::new(AuthRateLimiter::default()),
         }
     }
 
@@ -1564,5 +1778,198 @@ mod tests {
                 .any(|s| s.starts_with("sw_session=")),
             "disallowed user must not receive sw_session"
         );
+    }
+
+    #[tokio::test]
+    async fn first_run_setup_flow_sets_password_and_disables_setup() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut state = test_state(tmp.path());
+        let mut cfg = (*state.config).clone();
+        cfg.admin_password = String::new();
+        cfg.auth_disabled = false;
+        state.config = Arc::new(cfg);
+        state.setup_token = Arc::new(tokio::sync::Mutex::new(Some("setup-tok-123456".into())));
+
+        let app = build_router(state.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let base = format!("http://{addr}");
+        let client = reqwest::Client::new();
+
+        // 1. /v1/me advertises setup_required = true
+        let me = client.get(format!("{base}/v1/me")).send().await.unwrap();
+        assert_eq!(me.status(), 401);
+        let me_json = read_json(me).await;
+        assert_eq!(me_json["setup_required"], true);
+        assert_eq!(me_json["password_enabled"], false);
+
+        // 2. Wrong setup token -> 401
+        let bad_tok = with_json(
+            client.post(format!("{base}/v1/setup")),
+            json!({ "setup_token": "wrong-token", "password": "new-strong-password" }),
+        )
+        .send()
+        .await
+        .unwrap();
+        assert_eq!(bad_tok.status(), 401);
+
+        // 3. Too-short password -> 400
+        let short_pw = with_json(
+            client.post(format!("{base}/v1/setup")),
+            json!({ "setup_token": "setup-tok-123456", "password": "short" }),
+        )
+        .send()
+        .await
+        .unwrap();
+        assert_eq!(short_pw.status(), 400);
+
+        // 4. Valid setup token + password -> 200 + session cookie + persisted hash
+        let ok = with_json(
+            client.post(format!("{base}/v1/setup")),
+            json!({ "setup_token": "setup-tok-123456", "password": "new-strong-password" }),
+        )
+        .send()
+        .await
+        .unwrap();
+        assert_eq!(ok.status(), 200);
+        let cookie = ok
+            .headers()
+            .get(reqwest::header::SET_COOKIE)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+        assert!(state.db.get_admin_password_hash().unwrap().is_some());
+
+        // 5. /v1/me succeeds with issued cookie and setup_required is now false
+        let me2 = client
+            .get(format!("{base}/v1/me"))
+            .header("Cookie", &cookie)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(me2.status(), 200);
+        let me2_json = read_json(me2).await;
+        assert_eq!(me2_json["setup_required"], false);
+        assert_eq!(me2_json["password_enabled"], true);
+
+        // 6. Second setup attempt is rejected with 403
+        let again = with_json(
+            client.post(format!("{base}/v1/setup")),
+            json!({ "setup_token": "setup-tok-123456", "password": "another-password" }),
+        )
+        .send()
+        .await
+        .unwrap();
+        assert_eq!(again.status(), 403);
+
+        // 7. Login works with the newly configured DB password (and rejects wrong password)
+        let bad_login = with_json(
+            client.post(format!("{base}/v1/login")),
+            json!({ "password": "wrong-password" }),
+        )
+        .send()
+        .await
+        .unwrap();
+        assert_eq!(bad_login.status(), 401);
+
+        let good_login = with_json(
+            client.post(format!("{base}/v1/login")),
+            json!({ "password": "new-strong-password" }),
+        )
+        .send()
+        .await
+        .unwrap();
+        assert_eq!(good_login.status(), 200);
+    }
+
+    #[tokio::test]
+    async fn login_rate_limiting_returns_429() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut state = test_state(tmp.path());
+        state.auth_limiter = Arc::new(AuthRateLimiter::new(std::time::Duration::from_secs(60), 3));
+
+        let app = build_router(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let base = format!("http://{addr}");
+        let client = reqwest::Client::new();
+
+        for _ in 0..3 {
+            let r = with_json(
+                client
+                    .post(format!("{base}/v1/login"))
+                    .header("X-Forwarded-For", "203.0.113.10"),
+                json!({ "password": "wrong" }),
+            )
+            .send()
+            .await
+            .unwrap();
+            assert_eq!(r.status(), 401);
+        }
+
+        // 4th attempt is rate-limited even with correct password
+        let blocked = with_json(
+            client
+                .post(format!("{base}/v1/login"))
+                .header("X-Forwarded-For", "203.0.113.10"),
+            json!({ "password": "secret-password" }),
+        )
+        .send()
+        .await
+        .unwrap();
+        assert_eq!(blocked.status(), 429);
+        assert!(blocked.headers().contains_key(reqwest::header::RETRY_AFTER));
+    }
+
+    #[tokio::test]
+    async fn cookie_secure_auto_follows_forwarded_proto() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = test_state(tmp.path());
+        let app = build_router(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let base = format!("http://{addr}");
+        let client = reqwest::Client::new();
+
+        // Plain HTTP: no Secure attribute
+        let r_http = with_json(
+            client.post(format!("{base}/v1/login")),
+            json!({ "password": "secret-password" }),
+        )
+        .send()
+        .await
+        .unwrap();
+        let c_http = r_http
+            .headers()
+            .get(reqwest::header::SET_COOKIE)
+            .unwrap()
+            .to_str()
+            .unwrap();
+        assert!(!c_http.contains("; Secure"), "got {c_http}");
+
+        // Behind HTTPS proxy: Secure attribute set automatically
+        let r_https = with_json(
+            client
+                .post(format!("{base}/v1/login"))
+                .header("X-Forwarded-Proto", "https"),
+            json!({ "password": "secret-password" }),
+        )
+        .send()
+        .await
+        .unwrap();
+        let c_https = r_https
+            .headers()
+            .get(reqwest::header::SET_COOKIE)
+            .unwrap()
+            .to_str()
+            .unwrap();
+        assert!(c_https.contains("; Secure"), "got {c_https}");
     }
 }

@@ -120,10 +120,14 @@ function collectExpandKeys(nodes: ExplorerTreeNode[]): Record<string, boolean> {
 export function App() {
   const [authState, setAuthState] = useState<"checking" | "authed" | "login">("checking");
   const [authRequired, setAuthRequired] = useState(false);
+  const [setupRequired, setSetupRequired] = useState(false);
   const [passwordEnabled, setPasswordEnabled] = useState(true);
   const [oidcEnabled, setOidcEnabled] = useState(false);
   const [oidcLabel, setOidcLabel] = useState("Logto");
   const [loginPassword, setLoginPassword] = useState("");
+  const [setupToken, setSetupToken] = useState("");
+  const [setupPassword, setSetupPassword] = useState("");
+  const [setupPasswordConfirm, setSetupPasswordConfirm] = useState("");
   const [loginError, setLoginError] = useState<string | undefined>(() => {
     const params = new URLSearchParams(window.location.search);
     const err = params.get("auth_error");
@@ -556,6 +560,7 @@ export function App() {
       if (!mountedRef.current) return;
       if (e instanceof ApiError && e.status === 401) {
         setAuthRequired(true);
+        setSetupRequired(Boolean(e.body.setup_required));
         setPasswordEnabled(e.body.password_enabled !== false);
         setOidcEnabled(Boolean(e.body.oidc_enabled));
         if (typeof e.body.oidc_label === "string" && e.body.oidc_label) {
@@ -580,6 +585,37 @@ export function App() {
       await bootstrapSession();
     } catch (err) {
       setLoginError((err as Error).message || "Invalid password");
+    } finally {
+      setLoginBusy(false);
+    }
+  }
+
+  async function handleSetup(e: React.FormEvent) {
+    e.preventDefault();
+    if (loginBusy) return;
+    if (!setupToken.trim()) {
+      setLoginError("Please enter the Setup Token from container logs.");
+      return;
+    }
+    if (setupPassword.length < 8) {
+      setLoginError("Password must be at least 8 characters.");
+      return;
+    }
+    if (setupPassword !== setupPasswordConfirm) {
+      setLoginError("Passwords do not match.");
+      return;
+    }
+    setLoginBusy(true);
+    setLoginError(undefined);
+    try {
+      await api.setup(setupToken.trim(), setupPassword);
+      setSetupToken("");
+      setSetupPassword("");
+      setSetupPasswordConfirm("");
+      setSetupRequired(false);
+      await bootstrapSession();
+    } catch (err) {
+      setLoginError((err as Error).message || "Setup failed");
     } finally {
       setLoginBusy(false);
     }
@@ -799,60 +835,124 @@ export function App() {
             <div>
               <h1 className="text-base font-semibold tracking-tight">DotHub</h1>
               <p className="text-xs text-muted-foreground">
-                {oidcEnabled && !passwordEnabled
-                  ? `Sign in with ${oidcLabel}`
-                  : "Sign in to continue"}
+                {setupRequired
+                  ? "Initial setup — set your admin password"
+                  : oidcEnabled && !passwordEnabled
+                    ? `Sign in with ${oidcLabel}`
+                    : "Sign in to continue"}
               </p>
             </div>
           </div>
-          {oidcEnabled && (
-            <Button
-              type="button"
-              className="w-full"
-              onClick={() => {
-                window.location.href = "/auth/login";
-              }}
-            >
-              Sign in with {oidcLabel}
-            </Button>
-          )}
-          {oidcEnabled && passwordEnabled && (
-            <div className="relative">
-              <div className="absolute inset-0 flex items-center">
-                <span className="w-full border-t" />
+          {setupRequired ? (
+            <form onSubmit={handleSetup} className="space-y-3.5">
+              <div className="rounded-md border bg-muted/50 px-3 py-2 text-xs text-muted-foreground">
+                Copy the one-time <strong>Setup Token</strong> printed in your server logs (e.g.{" "}
+                <code className="font-mono text-foreground">docker logs dothub</code>).
               </div>
-              <div className="relative flex justify-center text-[10px] uppercase">
-                <span className="bg-card px-2 text-muted-foreground">or</span>
-              </div>
-            </div>
-          )}
-          {passwordEnabled && (
-            <form onSubmit={handleLogin} className="space-y-4">
               <div className="space-y-1.5">
-                <label htmlFor="portal-password" className="text-xs font-medium text-muted-foreground">
-                  Password
+                <label htmlFor="setup-token" className="text-xs font-medium text-muted-foreground">
+                  Setup Token
                 </label>
                 <input
-                  id="portal-password"
+                  id="setup-token"
+                  type="text"
+                  autoFocus
+                  autoComplete="off"
+                  value={setupToken}
+                  onChange={(e) => setSetupToken(e.target.value)}
+                  placeholder="Paste one-time setup token"
+                  className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 font-mono text-sm shadow-xs outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label htmlFor="setup-password" className="text-xs font-medium text-muted-foreground">
+                  Admin Password
+                </label>
+                <input
+                  id="setup-password"
                   type="password"
-                  autoFocus={!oidcEnabled}
-                  autoComplete="current-password"
-                  value={loginPassword}
-                  onChange={(e) => setLoginPassword(e.target.value)}
-                  placeholder="Enter admin password"
+                  autoComplete="new-password"
+                  value={setupPassword}
+                  onChange={(e) => setSetupPassword(e.target.value)}
+                  placeholder="At least 8 characters"
+                  className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-xs outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label htmlFor="setup-password-confirm" className="text-xs font-medium text-muted-foreground">
+                  Confirm Password
+                </label>
+                <input
+                  id="setup-password-confirm"
+                  type="password"
+                  autoComplete="new-password"
+                  value={setupPasswordConfirm}
+                  onChange={(e) => setSetupPasswordConfirm(e.target.value)}
+                  placeholder="Re-enter admin password"
                   className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-xs outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 />
               </div>
               <Button
                 type="submit"
-                variant={oidcEnabled ? "outline" : "default"}
                 className="w-full"
-                disabled={loginBusy || !loginPassword}
+                disabled={loginBusy || !setupToken.trim() || !setupPassword || !setupPasswordConfirm}
               >
                 {loginBusy && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-                Sign in with password
+                Complete setup
               </Button>
             </form>
+          ) : (
+            <>
+              {oidcEnabled && (
+                <Button
+                  type="button"
+                  className="w-full"
+                  onClick={() => {
+                    window.location.href = "/auth/login";
+                  }}
+                >
+                  Sign in with {oidcLabel}
+                </Button>
+              )}
+              {oidcEnabled && passwordEnabled && (
+                <div className="relative">
+                  <div className="absolute inset-0 flex items-center">
+                    <span className="w-full border-t" />
+                  </div>
+                  <div className="relative flex justify-center text-[10px] uppercase">
+                    <span className="bg-card px-2 text-muted-foreground">or</span>
+                  </div>
+                </div>
+              )}
+              {passwordEnabled && (
+                <form onSubmit={handleLogin} className="space-y-4">
+                  <div className="space-y-1.5">
+                    <label htmlFor="portal-password" className="text-xs font-medium text-muted-foreground">
+                      Password
+                    </label>
+                    <input
+                      id="portal-password"
+                      type="password"
+                      autoFocus={!oidcEnabled}
+                      autoComplete="current-password"
+                      value={loginPassword}
+                      onChange={(e) => setLoginPassword(e.target.value)}
+                      placeholder="Enter admin password"
+                      className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-xs outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    />
+                  </div>
+                  <Button
+                    type="submit"
+                    variant={oidcEnabled ? "outline" : "default"}
+                    className="w-full"
+                    disabled={loginBusy || !loginPassword}
+                  >
+                    {loginBusy && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                    Sign in with password
+                  </Button>
+                </form>
+              )}
+            </>
           )}
           {loginError && (
             <p className="text-xs text-destructive" role="alert">

@@ -2,11 +2,20 @@
 //! Cookie value format: `<base64url(payload_json)>.<base64url(hmac_sha256)>`
 
 use crate::config::OidcConfig;
+use anyhow::{anyhow, Result};
+use argon2::{
+    password_hash::{rand_core::OsRng, PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
+    Argon2,
+};
 use axum::http::{header, HeaderMap};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 use subtle::ConstantTimeEq;
 
 type HmacSha256 = Hmac<Sha256>;
@@ -91,6 +100,122 @@ pub fn verify_password(candidate: &str, expected: &str) -> bool {
     bool::from(a.ct_eq(&b))
 }
 
+pub fn hash_password(password: &str) -> Result<String> {
+    let salt = SaltString::generate(&mut OsRng);
+    let hash = Argon2::default()
+        .hash_password(password.as_bytes(), &salt)
+        .map_err(|e| anyhow!("failed to hash password: {e}"))?;
+    Ok(hash.to_string())
+}
+
+pub fn verify_password_hash(candidate: &str, phc_hash: &str) -> bool {
+    let Ok(parsed) = PasswordHash::new(phc_hash) else {
+        return false;
+    };
+    Argon2::default()
+        .verify_password(candidate.as_bytes(), &parsed)
+        .is_ok()
+}
+
+/// Sliding-window rate limiter for authentication & first-run setup endpoints.
+pub struct AuthRateLimiter {
+    window: Duration,
+    max_failures: usize,
+    entries: Mutex<HashMap<String, Vec<Instant>>>,
+}
+
+impl Default for AuthRateLimiter {
+    fn default() -> Self {
+        Self::new(Duration::from_secs(15 * 60), 10)
+    }
+}
+
+impl AuthRateLimiter {
+    pub fn new(window: Duration, max_failures: usize) -> Self {
+        Self {
+            window,
+            max_failures,
+            entries: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub fn check(&self, key: &str) -> std::result::Result<(), u64> {
+        let now = Instant::now();
+        let mut map = self.entries.lock().unwrap();
+        let Some(times) = map.get_mut(key) else {
+            return Ok(());
+        };
+        times.retain(|t| now.saturating_duration_since(*t) < self.window);
+        if times.len() >= self.max_failures {
+            let oldest = times[0];
+            let retry_after = self
+                .window
+                .saturating_sub(now.saturating_duration_since(oldest))
+                .as_secs()
+                .max(1);
+            return Err(retry_after);
+        }
+        if times.is_empty() {
+            map.remove(key);
+        }
+        Ok(())
+    }
+
+    pub fn record_failure(&self, key: &str) {
+        let now = Instant::now();
+        let mut map = self.entries.lock().unwrap();
+        if map.len() > 1024 {
+            map.retain(|_, v| {
+                v.retain(|t| now.saturating_duration_since(*t) < self.window);
+                !v.is_empty()
+            });
+        }
+        let times = map.entry(key.to_string()).or_default();
+        times.retain(|t| now.saturating_duration_since(*t) < self.window);
+        times.push(now);
+    }
+
+    pub fn clear(&self, key: &str) {
+        self.entries.lock().unwrap().remove(key);
+    }
+}
+
+fn is_trusted_proxy_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
+        IpAddr::V6(v6) => {
+            v6.is_loopback()
+                || (v6.segments()[0] & 0xfe00) == 0xfc00
+                || (v6.segments()[0] & 0xffc0) == 0xfe80
+        }
+    }
+}
+
+pub fn rate_limit_client_key(headers: &HeaderMap, peer: Option<SocketAddr>) -> String {
+    let trust_forwarded = peer.is_none_or(|p| is_trusted_proxy_ip(p.ip()));
+    if trust_forwarded {
+        if let Some(xff) = headers
+            .get("x-forwarded-for")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.split(',').next())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return xff.to_string();
+        }
+        if let Some(xri) = headers
+            .get("x-real-ip")
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return xri.to_string();
+        }
+    }
+    peer.map(|p| p.ip().to_string())
+        .unwrap_or_else(|| "global".to_string())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn issue_session_cookie(
     email: &str,
@@ -137,10 +262,12 @@ pub fn read_cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
         .find_map(|kv| kv.strip_prefix(&prefix))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn authenticate_request(
     headers: &HeaderMap,
     session_secret: &str,
-    admin_password: &str,
+    env_admin_password: &str,
+    password_key: &str,
     oidc: Option<&OidcConfig>,
     auth_disabled: bool,
     encryption_key: &str,
@@ -149,13 +276,13 @@ pub fn authenticate_request(
     if auth_disabled {
         return Some(default_email.to_string());
     }
-    if admin_password.is_empty() && oidc.is_none() {
+    if password_key.is_empty() && oidc.is_none() {
         return None;
     }
-    if !admin_password.is_empty() {
+    if !env_admin_password.is_empty() {
         if let Some(auth) = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()) {
             if let Some(tok) = auth.strip_prefix("Bearer ").map(str::trim) {
-                if verify_password(tok, admin_password) {
+                if verify_password(tok, env_admin_password) {
                     return Some(default_email.to_string());
                 }
             }
@@ -166,7 +293,7 @@ pub fn authenticate_request(
         b"sub-worker-session-v1:",
         raw,
         session_secret,
-        admin_password,
+        password_key,
         encryption_key,
     )?;
     let payload: SessionPayload = serde_json::from_slice(&payload_bytes).ok()?;
@@ -175,7 +302,7 @@ pub fn authenticate_request(
     }
     match payload.kind {
         SessionKind::Password => {
-            if admin_password.is_empty() {
+            if password_key.is_empty() {
                 return None;
             }
         }
@@ -235,11 +362,11 @@ mod tests {
         let pair = cookie.split(';').next().unwrap();
         let mut headers = HeaderMap::new();
         headers.insert(header::COOKIE, HeaderValue::from_str(pair).unwrap());
-        let who = authenticate_request(&headers, "", "secret-pass", None, false, "enc-key-1234567890", "admin@local");
+        let who = authenticate_request(&headers, "", "secret-pass", "secret-pass", None, false, "enc-key-1234567890", "admin@local");
         assert_eq!(who.as_deref(), Some("alice@example.com"));
-        assert!(authenticate_request(&headers, "", "other-pass", None, false, "enc-key-1234567890", "admin@local").is_none());
+        assert!(authenticate_request(&headers, "", "other-pass", "other-pass", None, false, "enc-key-1234567890", "admin@local").is_none());
         // Fail closed when both admin_password and oidc are disabled
-        assert!(authenticate_request(&HeaderMap::new(), "", "", None, false, "enc-key-1234567890", "admin@local").is_none());
+        assert!(authenticate_request(&HeaderMap::new(), "", "", "", None, false, "enc-key-1234567890", "admin@local").is_none());
 
         // OIDC-only mode accepts signed OIDC session cookie while user is in allowlist
         let oidc = sample_oidc(&["bob@outlook.com"], &["sub-99"]);
@@ -257,14 +384,14 @@ mod tests {
         let mut oidc_headers = HeaderMap::new();
         oidc_headers.insert(header::COOKIE, HeaderValue::from_str(oidc_pair).unwrap());
         assert_eq!(
-            authenticate_request(&oidc_headers, "sess-sec", "", Some(&oidc), false, "enc-key-1234567890", "admin@local").as_deref(),
+            authenticate_request(&oidc_headers, "sess-sec", "", "", Some(&oidc), false, "enc-key-1234567890", "admin@local").as_deref(),
             Some("bob@outlook.com")
         );
 
         // Removing user from allowlist immediately invalidates existing OIDC cookie
         let shrunk_oidc = sample_oidc(&["someone-else@outlook.com"], &[]);
         assert!(
-            authenticate_request(&oidc_headers, "sess-sec", "", Some(&shrunk_oidc), false, "enc-key-1234567890", "admin@local").is_none()
+            authenticate_request(&oidc_headers, "sess-sec", "", "", Some(&shrunk_oidc), false, "enc-key-1234567890", "admin@local").is_none()
         );
 
         // Disabling OIDC immediately invalidates existing OIDC cookie even if password auth is enabled
@@ -284,7 +411,7 @@ mod tests {
             HeaderValue::from_str(oidc_with_pass_cookie.split(';').next().unwrap()).unwrap(),
         );
         assert!(
-            authenticate_request(&oidc_with_pass_headers, "sess-sec", "secret-pass", None, false, "enc-key-1234567890", "admin@local").is_none()
+            authenticate_request(&oidc_with_pass_headers, "sess-sec", "secret-pass", "secret-pass", None, false, "enc-key-1234567890", "admin@local").is_none()
         );
 
         // Explicit email_verified=false is still rejected when trust_unverified_email=true once sub is removed
@@ -306,7 +433,7 @@ mod tests {
             HeaderValue::from_str(explicit_false_cookie.split(';').next().unwrap()).unwrap(),
         );
         assert!(
-            authenticate_request(&explicit_false_headers, "sess-sec", "", Some(&trust_oidc), false, "enc-key-1234567890", "admin@local").is_none()
+            authenticate_request(&explicit_false_headers, "sess-sec", "", "", Some(&trust_oidc), false, "enc-key-1234567890", "admin@local").is_none()
         );
 
         // Sub-based allowlist works without verified email, and revokes when sub is removed
@@ -326,16 +453,41 @@ mod tests {
             HeaderValue::from_str(sub_cookie.split(';').next().unwrap()).unwrap(),
         );
         assert_eq!(
-            authenticate_request(&sub_headers, "sess-sec", "", Some(&oidc), false, "enc-key-1234567890", "admin@local").as_deref(),
+            authenticate_request(&sub_headers, "sess-sec", "", "", Some(&oidc), false, "enc-key-1234567890", "admin@local").as_deref(),
             Some("sub-99")
         );
         assert!(
-            authenticate_request(&sub_headers, "sess-sec", "", Some(&shrunk_oidc), false, "enc-key-1234567890", "admin@local").is_none()
+            authenticate_request(&sub_headers, "sess-sec", "", "", Some(&shrunk_oidc), false, "enc-key-1234567890", "admin@local").is_none()
         );
 
         assert_eq!(
-            authenticate_request(&HeaderMap::new(), "", "", None, true, "enc-key-1234567890", "admin@local").as_deref(),
+            authenticate_request(&HeaderMap::new(), "", "", "", None, true, "enc-key-1234567890", "admin@local").as_deref(),
             Some("admin@local")
         );
+    }
+
+    #[test]
+    fn argon2_password_hash_roundtrip() {
+        let hash = hash_password("correct-horse-battery-staple").unwrap();
+        assert!(hash.starts_with("$argon2id$"));
+        assert!(verify_password_hash("correct-horse-battery-staple", &hash));
+        assert!(!verify_password_hash("wrong-password", &hash));
+        assert!(!verify_password_hash("anything", "not-a-valid-hash"));
+    }
+
+    #[test]
+    fn rate_limiter_blocks_and_clears() {
+        let limiter = AuthRateLimiter::new(Duration::from_secs(60), 3);
+        assert!(limiter.check("1.2.3.4").is_ok());
+        limiter.record_failure("1.2.3.4");
+        limiter.record_failure("1.2.3.4");
+        assert!(limiter.check("1.2.3.4").is_ok());
+        limiter.record_failure("1.2.3.4");
+        assert!(limiter.check("1.2.3.4").is_err());
+        // Other clients are unaffected
+        assert!(limiter.check("5.6.7.8").is_ok());
+        // Clearing resets the block
+        limiter.clear("1.2.3.4");
+        assert!(limiter.check("1.2.3.4").is_ok());
     }
 }

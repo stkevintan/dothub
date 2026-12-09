@@ -79,15 +79,15 @@ pub fn pkce_s256_challenge(verifier: &str) -> String {
     URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()))
 }
 
-pub fn issue_tx_cookie(tx: &OidcTx, config: &AppConfig) -> String {
+pub fn issue_tx_cookie(tx: &OidcTx, config: &AppConfig, password_key: &str, secure: bool) -> String {
     let token = auth::sign_token(
         OIDC_TX_DOMAIN,
         &serde_json::to_vec(tx).unwrap_or_default(),
         &config.session_secret,
-        &config.admin_password,
+        password_key,
         &config.encryption_key,
     );
-    let secure_attr = if config.cookie_secure { "; Secure" } else { "" };
+    let secure_attr = if secure { "; Secure" } else { "" };
     format!(
         "{OIDC_TX_COOKIE_NAME}={token}; Path=/auth; HttpOnly; SameSite=Lax; Max-Age={OIDC_TX_TTL_SECS}{secure_attr}"
     )
@@ -98,13 +98,13 @@ pub fn clear_tx_cookie(secure: bool) -> String {
     format!("{OIDC_TX_COOKIE_NAME}=; Path=/auth; HttpOnly; SameSite=Lax; Max-Age=0{secure_attr}")
 }
 
-pub fn verify_tx_cookie(headers: &HeaderMap, config: &AppConfig) -> Option<OidcTx> {
+pub fn verify_tx_cookie(headers: &HeaderMap, config: &AppConfig, password_key: &str) -> Option<OidcTx> {
     let raw = auth::read_cookie(headers, OIDC_TX_COOKIE_NAME)?;
     let bytes = auth::verify_token(
         OIDC_TX_DOMAIN,
         raw,
         &config.session_secret,
-        &config.admin_password,
+        password_key,
         &config.encryption_key,
     )?;
     let tx: OidcTx = serde_json::from_slice(&bytes).ok()?;

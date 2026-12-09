@@ -86,11 +86,14 @@ export const api = {
     get<{
       email: string;
       auth_required?: boolean;
+      setup_required?: boolean;
       password_enabled?: boolean;
       oidc_enabled?: boolean;
       oidc_label?: string | null;
     }>("/me"),
   login: (password: string) => send<{ ok: true; user: string }>("POST", "/login", { password }),
+  setup: (setupToken: string, password: string) =>
+    send<{ ok: true; user: string }>("POST", "/setup", { setup_token: setupToken, password }),
   logout: () => send<{ ok: true }>("POST", "/logout"),
   spaces: () => get<Space[]>("/spaces"),
   files: (space: string) => get<{ files: StoredFile[] }>("/files", { space }),
