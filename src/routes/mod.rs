@@ -49,6 +49,12 @@ pub struct AppState {
     pub auth_limiter: Arc<AuthRateLimiter>,
 }
 
+#[derive(Debug, Clone)]
+pub struct SubscriptionRenderMeta {
+    pub userinfo: Option<String>,
+    pub profile_update_interval: u32,
+}
+
 type SubBundle = (
     Vec<ProxyNode>,
     RulesFile,
@@ -56,6 +62,7 @@ type SubBundle = (
     String,
     BTreeMap<String, RuleSetEntry>,
     BTreeMap<String, String>,
+    SubscriptionRenderMeta,
 );
 
 fn forwarded_proto(headers: &HeaderMap) -> Option<String> {
@@ -149,14 +156,44 @@ impl AppState {
             .db
             .get_subscription(sub_name)?
             .ok_or_else(|| anyhow!("subscription \"{sub_name}\" not found"))?;
-        let all_nodes = self.db.list_nodes(true)?;
+        let (all_nodes, remote_map) = self.db.list_effective_nodes()?;
         let (indices, _) = select_nodes(
             &all_nodes,
             sub.nodes.as_ref(),
-            |n| n.name.as_str(),
+            |n| n.node.name(),
             |n| n.tags.as_slice(),
         )?;
-        let nodes: Vec<ProxyNode> = indices.into_iter().map(|i| all_nodes[i].node.clone()).collect();
+        let mut contributing_remote_ids = std::collections::HashSet::new();
+        let mut nodes = Vec::with_capacity(indices.len());
+        for i in indices {
+            if let Some(ref rid) = all_nodes[i].remote_sub_id {
+                contributing_remote_ids.insert(rid.clone());
+            }
+            nodes.push(all_nodes[i].node.clone());
+        }
+
+        let mut userinfos = Vec::new();
+        let mut min_interval: Option<u32> = None;
+        for rid in &contributing_remote_ids {
+            if let Some(remote) = remote_map.get(rid) {
+                if let Some(ref ui) = remote.userinfo {
+                    if let Some(parsed) = crate::remote_sub::parse_userinfo(ui) {
+                        userinfos.push(parsed);
+                    }
+                }
+                if let Some(hrs) = remote.profile_update_interval {
+                    min_interval = Some(match min_interval {
+                        Some(cur) => cur.min(hrs),
+                        None => hrs,
+                    });
+                }
+            }
+        }
+        let meta = SubscriptionRenderMeta {
+            userinfo: crate::remote_sub::merge_userinfo(&userinfos)
+                .and_then(|u| u.format_header()),
+            profile_update_interval: min_interval.unwrap_or(24),
+        };
 
         let files = self.db.get_all_files(&self.config.sub_space)?;
         let rules_yaml = if let Some(ov) = override_rules {
@@ -192,18 +229,18 @@ impl AppState {
                 lists.insert(name.to_string(), c.clone());
             }
         }
-        Ok((nodes, rules, base_mihomo, base_singbox, rule_sets, lists))
+        Ok((nodes, rules, base_mihomo, base_singbox, rule_sets, lists, meta))
     }
 
-    pub fn render_for_subscription(
+    pub fn render_for_subscription_with_meta(
         &self,
         sub_name: &str,
         target: &str,
         list_base_url: Option<&str>,
         mirror_origin: Option<&str>,
         singbox_http_clients: bool,
-    ) -> Result<String> {
-        let (nodes, rules, base_mh, base_sb, rule_sets, lists) =
+    ) -> Result<(String, SubscriptionRenderMeta)> {
+        let (nodes, rules, base_mh, base_sb, rule_sets, lists, meta) =
             self.load_sub_bundle(sub_name, None)?;
         let ctx = RenderContext {
             nodes: &nodes,
@@ -217,11 +254,30 @@ impl AppState {
             srs_enabled: self.srs.is_available(),
             singbox_http_clients,
         };
-        match target {
-            "mihomo" => render_mihomo(&ctx),
-            "singbox" => render_singbox(&ctx),
+        let rendered = match target {
+            "mihomo" => render_mihomo(&ctx)?,
+            "singbox" => render_singbox(&ctx)?,
             other => bail!("unknown target {other}"),
-        }
+        };
+        Ok((rendered, meta))
+    }
+
+    pub fn render_for_subscription(
+        &self,
+        sub_name: &str,
+        target: &str,
+        list_base_url: Option<&str>,
+        mirror_origin: Option<&str>,
+        singbox_http_clients: bool,
+    ) -> Result<String> {
+        let (rendered, _) = self.render_for_subscription_with_meta(
+            sub_name,
+            target,
+            list_base_url,
+            mirror_origin,
+            singbox_http_clients,
+        )?;
+        Ok(rendered)
     }
 
     pub fn render_for_rules(
@@ -238,12 +294,8 @@ impl AppState {
             .get(&rpath)
             .ok_or_else(|| anyhow!("routing file \"{rpath}\" not found"))?;
         let rules = RulesFile::parse_yaml(rules_yaml)?;
-        let nodes: Vec<ProxyNode> = self
-            .db
-            .list_nodes(true)?
-            .into_iter()
-            .map(|n| n.node)
-            .collect();
+        let (eff_nodes, _) = self.db.list_effective_nodes()?;
+        let nodes: Vec<ProxyNode> = eff_nodes.into_iter().map(|n| n.node).collect();
         let defaults = self.db.get_default_templates()?;
         let (_, base_mh) = resolve_template_content(
             TemplateClient::Mihomo,
@@ -758,6 +810,23 @@ pub fn build_router(state: AppState) -> Router {
                 .put(portal_proxy::update_node)
                 .patch(portal_proxy::patch_node)
                 .delete(portal_proxy::delete_node),
+        )
+        .route(
+            "/remote-subs",
+            get(portal_proxy::list_remote_subs).post(portal_proxy::create_remote_sub),
+        )
+        .route(
+            "/remote-subs/refresh-all",
+            post(portal_proxy::refresh_all_remote_subs),
+        )
+        .route(
+            "/remote-subs/{id}",
+            axum::routing::patch(portal_proxy::patch_remote_sub)
+                .delete(portal_proxy::delete_remote_sub),
+        )
+        .route(
+            "/remote-subs/{id}/refresh",
+            post(portal_proxy::refresh_remote_sub),
         )
         .route(
             "/subscriptions",
@@ -2193,5 +2262,210 @@ mod tests {
             .unwrap();
         assert_eq!(r_mh.status(), 200);
         assert!(r_mh.headers().get(reqwest::header::CONTENT_DISPOSITION).is_some());
+    }
+
+    #[tokio::test]
+    async fn remote_subscription_end_to_end_flow() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = test_state(tmp.path());
+        state
+            .db
+            .put_file(
+                "sub",
+                "rules/default.yaml",
+                "groups:\n  - name: Proxy\n    type: select\n    include: '.*'\nrules:\n  - { ip_is_private: true, target: DIRECT }\nfinal: Proxy\n",
+                "test",
+                None,
+            )
+            .unwrap();
+
+        // Start a mock upstream airport server returning Clash YAML + Subscription-Userinfo
+        let upstream_router = Router::new().route(
+            "/sub",
+            get(|| async {
+                let mut h = HeaderMap::new();
+                h.insert(
+                    "subscription-userinfo",
+                    "upload=1024; download=2048; total=1048576; expire=1900000000"
+                        .parse()
+                        .unwrap(),
+                );
+                h.insert("profile-update-interval", "12".parse().unwrap());
+                let body = r#"
+proxies:
+  - name: "剩余流量：100GB"
+    type: ss
+    server: 1.2.3.4
+    port: 8388
+    cipher: aes-256-gcm
+    password: pw
+  - name: "HK 01"
+    type: ss
+    server: 8.8.8.8
+    port: 8388
+    cipher: aes-256-gcm
+    password: pw
+    tfo: true
+  - name: "JP 01"
+    type: ss
+    server: 9.9.9.9
+    port: 8388
+    cipher: aes-256-gcm
+    password: pw
+"#;
+                (StatusCode::OK, h, body)
+            }),
+        );
+        let up_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let up_addr = up_listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(up_listener, upstream_router).await.unwrap() });
+        let upstream_url = format!("http://{up_addr}/sub");
+
+        let app = build_router(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let base = format!("http://{addr}");
+        let client = reqwest::Client::new();
+
+        // Login
+        let login = with_json(
+            client.post(format!("{base}/v1/login")),
+            json!({ "password": "secret-password" }),
+        )
+        .send()
+        .await
+        .unwrap();
+        let cookie = login
+            .headers()
+            .get(reqwest::header::SET_COOKIE)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+
+        // Create remote subscription with prefix + invalid filter + immediate fetch
+        let r = with_json(
+            client
+                .post(format!("{base}/v1/remote-subs"))
+                .header("Cookie", &cookie)
+                .header("X-Portal", "1"),
+            json!({
+                "name": "ProviderA",
+                "url": upstream_url,
+                "tags": ["airport"],
+                "filterInvalid": true,
+                "renamePrefix": "[A] ",
+                "fetchNow": true
+            }),
+        )
+        .send()
+        .await
+        .unwrap();
+        assert_eq!(r.status(), 201);
+        let created = read_json(r).await;
+        assert_eq!(created["fetch"]["ok"], true);
+        assert_eq!(created["fetch"]["rawCount"], 3);
+        assert_eq!(created["fetch"]["filteredCount"], 1);
+        assert_eq!(created["remoteSub"]["nodeCount"], 2);
+        assert_eq!(
+            created["remoteSub"]["userinfoParsed"]["total"],
+            1048576
+        );
+        let remote_id = created["remoteSub"]["id"].as_str().unwrap().to_string();
+
+        // Create a DotHub subscription selecting only remote:ProviderA tag
+        let sub_resp = read_json(
+            with_json(
+                client
+                    .post(format!("{base}/v1/subscriptions"))
+                    .header("Cookie", &cookie)
+                    .header("X-Portal", "1"),
+                json!({
+                    "name": "agg",
+                    "rules": "default",
+                    "nodes": { "tags": ["remote:ProviderA"] }
+                }),
+            )
+            .send()
+            .await
+            .unwrap(),
+        )
+        .await;
+        let tok = sub_resp["token"].as_str().unwrap();
+
+        // Fetch unified subscription URL and verify rendered nodes + Subscription-Userinfo + Profile-Update-Interval
+        let r_sub = client
+            .get(format!("{base}/{tok}"))
+            .header("User-Agent", "clash.meta/1.19.0")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_sub.status(), 200);
+        assert_eq!(
+            r_sub
+                .headers()
+                .get("subscription-userinfo")
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            "upload=1024; download=2048; total=1048576; expire=1900000000"
+        );
+        assert_eq!(
+            r_sub
+                .headers()
+                .get("profile-update-interval")
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            "12"
+        );
+        let yaml = r_sub.text().await.unwrap();
+        assert!(yaml.contains("[A] HK 01"), "missing HK node: {yaml}");
+        assert!(yaml.contains("[A] JP 01"), "missing JP node: {yaml}");
+        assert!(!yaml.contains("剩余流量"), "info node leaked: {yaml}");
+
+        // Manual refresh, PATCH clearing optional fields with null, and delete endpoints work
+        let r_ref = client
+            .post(format!("{base}/v1/remote-subs/{remote_id}/refresh"))
+            .header("Cookie", &cookie)
+            .header("X-Portal", "1")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_ref.status(), 200);
+
+        let r_patch = with_json(
+            client
+                .patch(format!("{base}/v1/remote-subs/{remote_id}"))
+                .header("Cookie", &cookie)
+                .header("X-Portal", "1"),
+            json!({ "renamePrefix": null, "refetch": true }),
+        )
+        .send()
+        .await
+        .unwrap();
+        assert_eq!(r_patch.status(), 200);
+        let patched = read_json(r_patch).await;
+        assert!(patched["remoteSub"]["renamePrefix"].is_null());
+        let names: Vec<&str> = patched["remoteSub"]["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| n["name"].as_str().unwrap())
+            .collect();
+        assert!(names.contains(&"HK 01"), "prefix was not cleared: {names:?}");
+
+        let r_del = client
+            .delete(format!("{base}/v1/remote-subs/{remote_id}"))
+            .header("Cookie", &cookie)
+            .header("X-Portal", "1")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_del.status(), 200);
     }
 }

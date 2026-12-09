@@ -147,6 +147,17 @@ impl ProxyNode {
         }
     }
 
+    pub fn set_name(&mut self, new_name: String) {
+        match self {
+            ProxyNode::Ss { name, .. }
+            | ProxyNode::Vmess { name, .. }
+            | ProxyNode::Vless { name, .. }
+            | ProxyNode::Trojan { name, .. }
+            | ProxyNode::Hysteria2 { name, .. }
+            | ProxyNode::Tuic { name, .. } => *name = new_name,
+        }
+    }
+
     pub fn kind(&self) -> &'static str {
         match self {
             ProxyNode::Ss { .. } => "ss",

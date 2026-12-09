@@ -149,14 +149,14 @@ fn serve_subscription_loaded(
     let origin = state.origin_from_headers(headers);
     let list_base = format!("{origin}/{token}/lists");
     let singbox_http_clients = singbox_supports_http_clients(headers);
-    match state.render_for_subscription(
+    match state.render_for_subscription_with_meta(
         &sub.name,
         target,
         Some(&list_base),
         Some(&origin),
         singbox_http_clients,
     ) {
-        Ok(body) => {
+        Ok((body, meta)) => {
             let ct = if target == "singbox" {
                 "application/json; charset=utf-8"
             } else {
@@ -169,7 +169,15 @@ fn serve_subscription_loaded(
                 content_disposition_header(&sub.name, target).parse().unwrap(),
             );
             resp_headers.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
-            resp_headers.insert("profile-update-interval", "24".parse().unwrap());
+            resp_headers.insert(
+                "profile-update-interval",
+                meta.profile_update_interval.to_string().parse().unwrap(),
+            );
+            if let Some(ref ui) = meta.userinfo {
+                if let Ok(val) = ui.parse() {
+                    resp_headers.insert("subscription-userinfo", val);
+                }
+            }
             if vary_ua {
                 resp_headers.insert(header::VARY, "User-Agent".parse().unwrap());
             }
@@ -329,7 +337,7 @@ pub async fn sub_list(
     let inline_entry = state
         .load_sub_bundle(&sub.name, None)
         .ok()
-        .and_then(|(_, rules, _, _, _, _)| rules.rule_sets.get(name).cloned());
+        .and_then(|(_, rules, _, _, _, _, _)| rules.rule_sets.get(name).cloned());
 
     let parsed = match inline_entry {
         Some(crate::schema::InlineRuleSet::Remote {

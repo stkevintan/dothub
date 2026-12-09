@@ -157,6 +157,102 @@ export const nodesApi = {
   remove: (id: string) => send<{ ok: true }>("DELETE", `/nodes/${encodeURIComponent(id)}`),
 };
 
+export interface RemoteSubUserinfo {
+  upload: number;
+  download: number;
+  total: number;
+  expire: number;
+}
+
+export interface RemoteSubNodeSummary {
+  name: string;
+  type: string;
+  server: string;
+  port: number;
+}
+
+export interface RemoteSubView {
+  id: string;
+  name: string;
+  url: string;
+  tags: string[];
+  enabled: boolean;
+  refreshIntervalSecs: number;
+  userAgent?: string | null;
+  filterInvalid: boolean;
+  includePattern?: string | null;
+  excludePattern?: string | null;
+  renamePrefix?: string | null;
+  renamePattern?: string | null;
+  renameReplacement?: string | null;
+  nodeCount: number;
+  nodes: RemoteSubNodeSummary[];
+  userinfo?: string | null;
+  userinfoParsed?: RemoteSubUserinfo | null;
+  profileUpdateInterval?: number | null;
+  lastFetchedAt?: string | null;
+  lastError?: string | null;
+  updatedAt: string;
+  updatedBy: string;
+}
+
+export interface RemoteSubFetchSummary {
+  ok: boolean;
+  rawCount?: number;
+  filteredCount?: number;
+  nodeCount?: number;
+  warnings?: string[];
+  error?: string;
+}
+
+export interface RemoteSubCreatePayload {
+  name: string;
+  url: string;
+  tags?: string[];
+  enabled?: boolean;
+  refreshIntervalSecs?: number;
+  userAgent?: string;
+  filterInvalid?: boolean;
+  includePattern?: string;
+  excludePattern?: string;
+  renamePrefix?: string;
+  renamePattern?: string;
+  renameReplacement?: string;
+  fetchNow?: boolean;
+}
+
+export interface RemoteSubPatchPayload {
+  name?: string;
+  url?: string;
+  tags?: string[];
+  enabled?: boolean;
+  refreshIntervalSecs?: number;
+  userAgent?: string | null;
+  filterInvalid?: boolean;
+  includePattern?: string | null;
+  excludePattern?: string | null;
+  renamePrefix?: string | null;
+  renamePattern?: string | null;
+  renameReplacement?: string | null;
+  refetch?: boolean;
+}
+
+export const remoteSubsApi = {
+  list: () => get<{ remoteSubs: RemoteSubView[] }>("/remote-subs"),
+  create: (body: RemoteSubCreatePayload) =>
+    send<{ remoteSub: RemoteSubView; fetch?: RemoteSubFetchSummary }>("POST", "/remote-subs", body),
+  patch: (id: string, body: RemoteSubPatchPayload) =>
+    send<{ remoteSub: RemoteSubView }>("PATCH", `/remote-subs/${encodeURIComponent(id)}`, body),
+  remove: (id: string) => send<{ ok: true }>("DELETE", `/remote-subs/${encodeURIComponent(id)}`),
+  refresh: (id: string) =>
+    send<{ remoteSub: RemoteSubView; fetch: RemoteSubFetchSummary }>("POST", `/remote-subs/${encodeURIComponent(id)}/refresh`),
+  refreshAll: () =>
+    send<{ results: { id: string; name: string; ok: boolean; nodeCount?: number; error?: string }[]; remoteSubs: RemoteSubView[] }>(
+      "POST",
+      "/remote-subs/refresh-all",
+    ),
+};
+
 export interface CheckToolResult {
   tool: string;
   available: boolean;
@@ -196,6 +292,7 @@ export interface SubNodeRef {
   name: string;
   tags: string[];
   enabled: boolean;
+  source?: "local" | "remote";
 }
 
 export interface RuleProfileSummary {
