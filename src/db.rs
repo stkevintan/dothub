@@ -16,6 +16,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
+pub const SETTING_ADMIN_PASSWORD_HASH: &str = "auth.admin_password_hash";
+
 const MIGRATIONS: &[(&str, &str)] = &[
     ("0001_files.sql", include_str!("../migrations/0001_files.sql")),
     ("0002_rules_dir.sql", include_str!("../migrations/0002_rules_dir.sql")),
@@ -570,6 +572,14 @@ impl Db {
             self.set_setting(SETTING_DEFAULT_SINGBOX_TEMPLATE, norm.as_deref(), author)?;
         }
         self.get_default_templates()
+    }
+
+    pub fn get_admin_password_hash(&self) -> Result<Option<String>> {
+        self.get_setting(SETTING_ADMIN_PASSWORD_HASH)
+    }
+
+    pub fn set_admin_password_hash(&self, hash: &str, author: &str) -> Result<()> {
+        self.set_setting(SETTING_ADMIN_PASSWORD_HASH, Some(hash), author)
     }
 
     pub fn list_history(&self, space: &str, path: &str, limit: usize) -> Result<Vec<FileVersion>> {

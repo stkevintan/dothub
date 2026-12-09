@@ -1,5 +1,88 @@
+use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CookieSecureMode {
+    Auto,
+    Always,
+    Never,
+}
+
+impl CookieSecureMode {
+    pub fn from_env_str(val: Option<&str>) -> Self {
+        match val.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+            None | Some("") | Some("auto") => Self::Auto,
+            Some("1") | Some("true") | Some("yes") | Some("always") => Self::Always,
+            Some("0") | Some("false") | Some("no") | Some("never") => Self::Never,
+            Some(other) => {
+                tracing::warn!(value = %other, "unrecognized COOKIE_SECURE value; defaulting to auto");
+                Self::Auto
+            }
+        }
+    }
+}
+
+/// Resolve the encryption key from `ENCRYPTION_KEY` env var or `<data_dir>/.encryption-key`.
+/// If neither exists, generates a new 32-byte random key and persists it with mode 0600 (Unix).
+/// Returns `(key, Some(path))` if a new key file was created, or `(key, None)` otherwise.
+pub fn resolve_encryption_key(env_key: &str, data_dir: &Path) -> Result<(String, Option<PathBuf>)> {
+    if !env_key.trim().is_empty() {
+        if env_key.len() < 16 {
+            bail!("ENCRYPTION_KEY must be at least 16 characters");
+        }
+        return Ok((env_key.to_string(), None));
+    }
+
+    std::fs::create_dir_all(data_dir)
+        .with_context(|| format!("creating data directory {}", data_dir.display()))?;
+    let key_path = data_dir.join(".encryption-key");
+
+    if key_path.exists() {
+        let existing = std::fs::read_to_string(&key_path)
+            .with_context(|| format!("reading encryption key from {}", key_path.display()))?;
+        let key = existing.trim().to_string();
+        if key.len() < 16 {
+            bail!(
+                "encryption key file {} is invalid (must be at least 16 characters)",
+                key_path.display()
+            );
+        }
+        return Ok((key, None));
+    }
+
+    let generated = crate::crypto::random_token(32);
+    let write_res = {
+        use std::io::Write;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        opts.open(&key_path)
+            .and_then(|mut f| writeln!(f, "{generated}"))
+    };
+
+    match write_res {
+        Ok(()) => Ok((generated, Some(key_path))),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            let existing = std::fs::read_to_string(&key_path)
+                .with_context(|| format!("reading encryption key from {}", key_path.display()))?;
+            let key = existing.trim().to_string();
+            if key.len() < 16 {
+                bail!(
+                    "encryption key file {} is invalid (must be at least 16 characters)",
+                    key_path.display()
+                );
+            }
+            Ok((key, None))
+        }
+        Err(e) => Err(e)
+            .with_context(|| format!("writing generated encryption key to {}", key_path.display())),
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SpaceConfig {
@@ -30,6 +113,7 @@ pub struct OidcConfig {
 #[derive(Debug, Clone)]
 pub struct AppConfig {
     pub bind: String,
+    pub data_dir: PathBuf,
     pub database_path: PathBuf,
     pub cache_dir: PathBuf,
     pub static_dir: PathBuf,
@@ -47,7 +131,7 @@ pub struct AppConfig {
     pub export_spaces: Vec<String>,
     pub singbox_bin: String,
     pub mihomo_bin: String,
-    pub cookie_secure: bool,
+    pub cookie_secure: CookieSecureMode,
 }
 
 impl AppConfig {
@@ -203,17 +287,11 @@ impl AppConfig {
 
         let singbox_bin = std::env::var("SINGBOX_BIN").unwrap_or_else(|_| "sing-box".to_string());
         let mihomo_bin = std::env::var("MIHOMO_BIN").unwrap_or_else(|_| "mihomo".to_string());
-        let cookie_secure = std::env::var("COOKIE_SECURE")
-            .map(|v| v != "0" && !v.eq_ignore_ascii_case("false"))
-            .unwrap_or_else(|_| {
-                sub_base_url
-                    .as_deref()
-                    .map(|u| u.starts_with("https://"))
-                    .unwrap_or(false)
-            });
+        let cookie_secure = CookieSecureMode::from_env_str(std::env::var("COOKIE_SECURE").ok().as_deref());
 
         Self {
             bind,
+            data_dir,
             database_path,
             cache_dir,
             static_dir,
@@ -233,5 +311,44 @@ impl AppConfig {
             mihomo_bin,
             cookie_secure,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cookie_secure_mode_parsing() {
+        assert_eq!(CookieSecureMode::from_env_str(None), CookieSecureMode::Auto);
+        assert_eq!(CookieSecureMode::from_env_str(Some("")), CookieSecureMode::Auto);
+        assert_eq!(CookieSecureMode::from_env_str(Some("auto")), CookieSecureMode::Auto);
+        assert_eq!(CookieSecureMode::from_env_str(Some("AUTO")), CookieSecureMode::Auto);
+        assert_eq!(CookieSecureMode::from_env_str(Some("true")), CookieSecureMode::Always);
+        assert_eq!(CookieSecureMode::from_env_str(Some("1")), CookieSecureMode::Always);
+        assert_eq!(CookieSecureMode::from_env_str(Some("false")), CookieSecureMode::Never);
+        assert_eq!(CookieSecureMode::from_env_str(Some("0")), CookieSecureMode::Never);
+    }
+
+    #[test]
+    fn resolve_encryption_key_generates_and_persists() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (k1, created) = resolve_encryption_key("", tmp.path()).unwrap();
+        assert!(k1.len() >= 32);
+        assert_eq!(created, Some(tmp.path().join(".encryption-key")));
+
+        // Second call loads the same persisted key
+        let (k2, created2) = resolve_encryption_key("", tmp.path()).unwrap();
+        assert_eq!(k1, k2);
+        assert!(created2.is_none());
+
+        // Explicit env key takes precedence and is preserved verbatim (no trimming)
+        let (k3, created3) =
+            resolve_encryption_key("my-explicit-env-key-1234\n", tmp.path()).unwrap();
+        assert_eq!(k3, "my-explicit-env-key-1234\n");
+        assert!(created3.is_none());
+
+        // Too-short env key is rejected
+        assert!(resolve_encryption_key("short", tmp.path()).is_err());
     }
 }
