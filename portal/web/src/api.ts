@@ -13,7 +13,7 @@ export interface StoredFile {
   builtIn?: boolean;
 }
 
-export type TemplateClient = "mihomo" | "singbox";
+export type TemplateClient = "mihomo" | "singbox" | "dae";
 
 export interface TemplateBuiltInItem {
   path: string;
@@ -25,6 +25,7 @@ export interface TemplateBuiltInItem {
 export interface TemplateDefaults {
   mihomo: string | null;
   singbox: string | null;
+  dae?: string | null;
 }
 
 export interface TemplateSummary {
@@ -320,16 +321,17 @@ export interface SubscriptionView {
   nodes?: SubSelection;
   mihomoTemplate?: string | null;
   singboxTemplate?: string | null;
-  effectiveTemplates?: { mihomo: string; singbox: string };
+  daeTemplate?: string | null;
+  effectiveTemplates?: { mihomo: string; singbox: string; dae?: string };
   matched: string[];
   unknown: string[];
-  links?: { auto?: string; mihomo: string; singbox: string };
+  links?: { auto?: string; mihomo: string; singbox: string; dae?: string };
   error?: string;
 }
 
 export const templatesApi = {
   list: () => get<TemplatesListResponse>("/templates"),
-  updateDefaults: (body: { mihomo?: string | null; singbox?: string | null }) =>
+  updateDefaults: (body: { mihomo?: string | null; singbox?: string | null; dae?: string | null }) =>
     send<{ ok: true; defaults: TemplateDefaults }>("PUT", "/templates/defaults", body),
 };
 
@@ -353,6 +355,7 @@ export const subsApi = {
       nodes?: SubSelection;
       mihomoTemplate?: string | null;
       singboxTemplate?: string | null;
+      daeTemplate?: string | null;
     },
   ) => send<{ ok: true; version: number }>("POST", "/subscriptions", { name, ...opts }),
   update: (
@@ -363,12 +366,13 @@ export const subsApi = {
       nodes?: SubSelection;
       mihomoTemplate?: string | null;
       singboxTemplate?: string | null;
+      daeTemplate?: string | null;
       baseVersion: number;
     },
   ) => send<{ ok: true; version: number }>("PUT", `/subscriptions/${encodeURIComponent(name)}`, opts),
   regenerate: (name: string) => send<{ ok: true }>("POST", `/subscriptions/${encodeURIComponent(name)}/token`),
   remove: (name: string) => send<{ ok: true }>("DELETE", `/subscriptions/${encodeURIComponent(name)}`),
-  preview: (name: string, format: "mihomo" | "singbox") =>
+  preview: (name: string, format: "mihomo" | "singbox" | "dae") =>
     get<{ name: string; format: string; content: string }>(`/subscriptions/${encodeURIComponent(name)}/preview`, { format }),
 };
 

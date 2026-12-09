@@ -1,6 +1,8 @@
 //! Client template paths, built-in read-only base templates, and resolution helpers.
 
-use crate::default_bases::{DEFAULT_MIHOMO_BASE_YAML, DEFAULT_SINGBOX_BASE_JSON};
+use crate::default_bases::{
+    DEFAULT_DAE_BASE, DEFAULT_MIHOMO_BASE_YAML, DEFAULT_SINGBOX_BASE_JSON,
+};
 use anyhow::{bail, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -10,12 +12,15 @@ pub const BUILTIN_BASE_DIR: &str = "templates/base";
 pub const BUILTIN_BASE_PREFIX: &str = "templates/base/";
 pub const BUILTIN_MIHOMO_TEMPLATE: &str = "templates/base/mihomo.yaml";
 pub const BUILTIN_SINGBOX_TEMPLATE: &str = "templates/base/singbox.json";
+pub const BUILTIN_DAE_TEMPLATE: &str = "templates/base/dae.dae";
 
 pub const LEGACY_MIHOMO_BASE_PATH: &str = "base/mihomo.yaml";
 pub const LEGACY_SINGBOX_BASE_PATH: &str = "base/singbox.json";
+pub const LEGACY_DAE_BASE_PATH: &str = "base/dae.dae";
 
 pub const SETTING_DEFAULT_MIHOMO_TEMPLATE: &str = "default_mihomo_template";
 pub const SETTING_DEFAULT_SINGBOX_TEMPLATE: &str = "default_singbox_template";
+pub const SETTING_DEFAULT_DAE_TEMPLATE: &str = "default_dae_template";
 pub const SETTING_LEGACY_BASE_MIGRATED: &str = "legacy_base_migrated";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -23,6 +28,7 @@ pub const SETTING_LEGACY_BASE_MIGRATED: &str = "legacy_base_migrated";
 pub enum TemplateClient {
     Mihomo,
     Singbox,
+    Dae,
 }
 
 impl TemplateClient {
@@ -30,6 +36,7 @@ impl TemplateClient {
         match self {
             TemplateClient::Mihomo => "mihomo",
             TemplateClient::Singbox => "singbox",
+            TemplateClient::Dae => "dae",
         }
     }
 
@@ -37,6 +44,7 @@ impl TemplateClient {
         match self {
             TemplateClient::Mihomo => BUILTIN_MIHOMO_TEMPLATE,
             TemplateClient::Singbox => BUILTIN_SINGBOX_TEMPLATE,
+            TemplateClient::Dae => BUILTIN_DAE_TEMPLATE,
         }
     }
 
@@ -44,6 +52,7 @@ impl TemplateClient {
         match self {
             TemplateClient::Mihomo => DEFAULT_MIHOMO_BASE_YAML,
             TemplateClient::Singbox => DEFAULT_SINGBOX_BASE_JSON,
+            TemplateClient::Dae => DEFAULT_DAE_BASE,
         }
     }
 
@@ -51,6 +60,7 @@ impl TemplateClient {
         match self {
             TemplateClient::Mihomo => LEGACY_MIHOMO_BASE_PATH,
             TemplateClient::Singbox => LEGACY_SINGBOX_BASE_PATH,
+            TemplateClient::Dae => LEGACY_DAE_BASE_PATH,
         }
     }
 
@@ -58,6 +68,7 @@ impl TemplateClient {
         match self {
             TemplateClient::Mihomo => ".yaml or .yml",
             TemplateClient::Singbox => ".json",
+            TemplateClient::Dae => ".dae",
         }
     }
 }
@@ -83,6 +94,8 @@ pub fn template_client_for_path(path: &str) -> Option<TemplateClient> {
         Some(TemplateClient::Mihomo)
     } else if lower.ends_with(".json") {
         Some(TemplateClient::Singbox)
+    } else if lower.ends_with(".dae") {
+        Some(TemplateClient::Dae)
     } else {
         None
     }
@@ -94,6 +107,8 @@ pub fn builtin_template_content(path: &str) -> Option<&'static str> {
         Some(DEFAULT_MIHOMO_BASE_YAML)
     } else if path == BUILTIN_SINGBOX_TEMPLATE {
         Some(DEFAULT_SINGBOX_BASE_JSON)
+    } else if path == BUILTIN_DAE_TEMPLATE {
+        Some(DEFAULT_DAE_BASE)
     } else {
         None
     }
@@ -226,7 +241,7 @@ pub fn validate_template_ref(
 pub fn template_matches_builtin(client: TemplateClient, content: &str) -> bool {
     let builtin = client.builtin_content();
     match client {
-        TemplateClient::Mihomo => content.trim() == builtin.trim(),
+        TemplateClient::Mihomo | TemplateClient::Dae => content.trim() == builtin.trim(),
         TemplateClient::Singbox => {
             match (
                 serde_json::from_str::<serde_json::Value>(content),

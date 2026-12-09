@@ -383,6 +383,7 @@ final: DIRECT
             rules: &rules,
             base_mihomo_yaml: DEFAULT_MIHOMO_BASE_YAML,
             base_singbox_json: DEFAULT_SINGBOX_BASE_JSON,
+            base_dae: "",
             rule_sets: &empty_rs,
             lists: &empty_lists,
             list_base_url: None,

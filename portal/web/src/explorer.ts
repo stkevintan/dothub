@@ -4,6 +4,7 @@ export const TEMPLATES_PREFIX = "templates/";
 export const BUILTIN_TEMPLATE_PREFIX = "templates/base/";
 export const BUILTIN_MIHOMO_TEMPLATE = "templates/base/mihomo.yaml";
 export const BUILTIN_SINGBOX_TEMPLATE = "templates/base/singbox.json";
+export const BUILTIN_DAE_TEMPLATE = "templates/base/dae.dae";
 
 export function isBuiltinTemplatePath(path: string): boolean {
   const clean = path.replace(/^\/+/, "");
@@ -19,6 +20,7 @@ export function templateClientForPath(path: string): TemplateClient | undefined 
   const lower = path.toLowerCase();
   if (lower.endsWith(".yaml") || lower.endsWith(".yml")) return "mihomo";
   if (lower.endsWith(".json")) return "singbox";
+  if (lower.endsWith(".dae")) return "dae";
   return undefined;
 }
 
@@ -73,7 +75,7 @@ export type ExplorerNodeData =
       file: StoredFile;
       label: string;
       prefix: string;
-      tag?: "local" | "remote" | "override" | "common" | "mihomo" | "singbox";
+      tag?: "local" | "remote" | "override" | "common" | "mihomo" | "singbox" | "dae";
       readOnly?: boolean;
       builtIn?: boolean;
       isDefault?: boolean;
@@ -230,6 +232,7 @@ export function buildProxyTreeNodes(
 
   const effectiveDefaultMihomo = opts?.defaultTemplates?.mihomo || BUILTIN_MIHOMO_TEMPLATE;
   const effectiveDefaultSingbox = opts?.defaultTemplates?.singbox || BUILTIN_SINGBOX_TEMPLATE;
+  const effectiveDefaultDae = opts?.defaultTemplates?.dae || BUILTIN_DAE_TEMPLATE;
 
   const builtInFiles = (opts?.builtInTemplates ?? []).map(builtInTemplateToStoredFile);
   const templateEntries = [...builtInFiles, ...g.templates.filter((f) => !isBuiltinTemplatePath(f.path))]
@@ -238,7 +241,8 @@ export function buildProxyTreeNodes(
       const client = templateClientForPath(f.path);
       const isDefault =
         (client === "mihomo" && f.path === effectiveDefaultMihomo) ||
-        (client === "singbox" && f.path === effectiveDefaultSingbox);
+        (client === "singbox" && f.path === effectiveDefaultSingbox) ||
+        (client === "dae" && f.path === effectiveDefaultDae);
       return {
         file: f,
         rel: f.path.slice(TEMPLATES_PREFIX.length),
@@ -320,7 +324,7 @@ export function buildRelativeTreeNodes(
     file: StoredFile;
     rel: string;
     prefix: string;
-    tag?: "local" | "remote" | "override" | "common" | "mihomo" | "singbox";
+    tag?: "local" | "remote" | "override" | "common" | "mihomo" | "singbox" | "dae";
     readOnly?: boolean;
     builtIn?: boolean;
     isDefault?: boolean;

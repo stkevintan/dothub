@@ -6,7 +6,7 @@ use crate::db::is_valid_path;
 use crate::routes::{check_portal_auth, json_err, AppState};
 use crate::templates::{
     builtin_template_content, is_readonly_template_path, template_client_for_path, TemplateClient,
-    BUILTIN_MIHOMO_TEMPLATE, BUILTIN_SINGBOX_TEMPLATE, TEMPLATES_PREFIX,
+    BUILTIN_DAE_TEMPLATE, BUILTIN_MIHOMO_TEMPLATE, BUILTIN_SINGBOX_TEMPLATE, TEMPLATES_PREFIX,
 };
 use crate::validate::{
     validate_default_templates_update, validate_sub_file, validate_sub_mutations,
@@ -541,6 +541,12 @@ pub async fn get_templates(State(state): State<AppState>, headers: HeaderMap) ->
             "readOnly": true,
             "content": TemplateClient::Singbox.builtin_content(),
         }),
+        json!({
+            "path": BUILTIN_DAE_TEMPLATE,
+            "client": TemplateClient::Dae.as_str(),
+            "readOnly": true,
+            "content": TemplateClient::Dae.builtin_content(),
+        }),
     ];
 
     let mut templates = vec![
@@ -553,6 +559,12 @@ pub async fn get_templates(State(state): State<AppState>, headers: HeaderMap) ->
         json!({
             "path": BUILTIN_SINGBOX_TEMPLATE,
             "client": TemplateClient::Singbox.as_str(),
+            "builtIn": true,
+            "readOnly": true,
+        }),
+        json!({
+            "path": BUILTIN_DAE_TEMPLATE,
+            "client": TemplateClient::Dae.as_str(),
             "builtIn": true,
             "readOnly": true,
         }),
@@ -591,6 +603,8 @@ pub struct PutTemplateDefaultsBody {
     pub mihomo: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_optional_string_patch")]
     pub singbox: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_optional_string_patch")]
+    pub dae: Option<Option<String>>,
 }
 
 fn deserialize_optional_string_patch<'de, D>(
@@ -613,17 +627,20 @@ pub async fn put_template_defaults(
     };
     let mihomo_opt = body.mihomo;
     let singbox_opt = body.singbox;
+    let dae_opt = body.dae;
     if let Err(e) = validate_default_templates_update(
         &state.db,
         &state.config.sub_space,
         mihomo_opt.as_ref().map(|o| o.as_deref()),
         singbox_opt.as_ref().map(|o| o.as_deref()),
+        dae_opt.as_ref().map(|o| o.as_deref()),
     ) {
         return json_err(StatusCode::BAD_REQUEST, e.to_string());
     }
     match state.db.set_default_templates(
         mihomo_opt.as_ref().map(|o| o.as_deref()),
         singbox_opt.as_ref().map(|o| o.as_deref()),
+        dae_opt.as_ref().map(|o| o.as_deref()),
         &user.email,
     ) {
         Ok(defaults) => Json(json!({ "ok": true, "defaults": defaults })).into_response(),

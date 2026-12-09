@@ -32,7 +32,7 @@ import {
   type TemplateDefaults,
   type TemplateSummary,
 } from "../api.js";
-import { BUILTIN_MIHOMO_TEMPLATE, BUILTIN_SINGBOX_TEMPLATE, TEMPLATES_PREFIX } from "../explorer.js";
+import { BUILTIN_DAE_TEMPLATE, BUILTIN_MIHOMO_TEMPLATE, BUILTIN_SINGBOX_TEMPLATE, TEMPLATES_PREFIX } from "../explorer.js";
 import { applyRoutingDoc, parseRoutingDoc, serializeRoutingDoc, type RoutingDoc } from "../routing-editor.js";
 import { RoutingEditor } from "./RoutingEditor.js";
 import {
@@ -69,6 +69,7 @@ const INHERIT_TEMPLATE = "__inherit__";
 function shortTemplateLabel(path: string): string {
   if (path === BUILTIN_MIHOMO_TEMPLATE) return "base/mihomo.yaml (built-in)";
   if (path === BUILTIN_SINGBOX_TEMPLATE) return "base/singbox.json (built-in)";
+  if (path === BUILTIN_DAE_TEMPLATE) return "base/dae.dae (built-in)";
   return path.startsWith(TEMPLATES_PREFIX) ? path.slice(TEMPLATES_PREFIX.length) : path;
 }
 
@@ -135,16 +136,16 @@ export interface SubscriptionsViewProps {
 export function SubscriptionsView({ onOpenTemplates }: SubscriptionsViewProps) {
   const [data, setData] = useState<SubscriptionsData>();
   const [error, setError] = useState<string>();
-  const [preview, setPreview] = useState<{ name: string; format: "mihomo" | "singbox"; content: string }>();
+  const [preview, setPreview] = useState<{ name: string; format: "mihomo" | "singbox" | "dae"; content: string }>();
   const [qrState, setQrState] = useState<{
     name: string;
-    format: "auto" | "mihomo" | "singbox";
-    links: { auto?: string; mihomo: string; singbox: string };
+    format: "auto" | "mihomo" | "singbox" | "dae";
+    links: { auto?: string; mihomo: string; singbox: string; dae?: string };
     dataUrl?: string;
   }>();
   const [editing, setEditing] = useState<SubscriptionView | "new">();
   const [confirmAction, setConfirmAction] = useState<{ kind: "rotate" | "delete"; name: string }>();
-  const [defaultsBusy, setDefaultsBusy] = useState<"mihomo" | "singbox" | undefined>();
+  const [defaultsBusy, setDefaultsBusy] = useState<"mihomo" | "singbox" | "dae" | undefined>();
 
   const [runs, setRuns] = useState<Run[]>([]);
   const [checkingSubs, setCheckingSubs] = useState<Record<string, boolean>>({});
@@ -161,6 +162,7 @@ export function SubscriptionsView({ onOpenTemplates }: SubscriptionsViewProps) {
   const [fShowRegex, setFShowRegex] = useState(false);
   const [fMihomoTemplate, setFMihomoTemplate] = useState<string>(INHERIT_TEMPLATE);
   const [fSingboxTemplate, setFSingboxTemplate] = useState<string>(INHERIT_TEMPLATE);
+  const [fDaeTemplate, setFDaeTemplate] = useState<string>(INHERIT_TEMPLATE);
   const [fRoutingDoc, setFRoutingDoc] = useState<RoutingDoc>(() => starterRoutingDoc());
   const [fOrigRoutingYaml, setFOrigRoutingYaml] = useState<string>();
   const [fRoutingUnsupported, setFRoutingUnsupported] = useState<string>();
@@ -175,8 +177,13 @@ export function SubscriptionsView({ onOpenTemplates }: SubscriptionsViewProps) {
     () => (data?.templates ?? []).filter((t) => t.client === "singbox"),
     [data?.templates],
   );
+  const daeTemplates = useMemo<TemplateSummary[]>(
+    () => (data?.templates ?? []).filter((t) => t.client === "dae"),
+    [data?.templates],
+  );
   const effectiveDefaultMihomo = data?.defaultTemplates?.mihomo || BUILTIN_MIHOMO_TEMPLATE;
   const effectiveDefaultSingbox = data?.defaultTemplates?.singbox || BUILTIN_SINGBOX_TEMPLATE;
+  const effectiveDefaultDae = data?.defaultTemplates?.dae || BUILTIN_DAE_TEMPLATE;
 
   const draftFilter = useMemo<SubSelection | undefined>(() => {
     if (fNodeMode === "all") return undefined;
@@ -233,7 +240,9 @@ export function SubscriptionsView({ onOpenTemplates }: SubscriptionsViewProps) {
         ? (qrState.links.auto ?? qrState.links.mihomo)
         : qrState.format === "mihomo"
           ? qrState.links.mihomo
-          : qrState.links.singbox;
+          : qrState.format === "dae"
+            ? (qrState.links.dae ?? qrState.links.mihomo)
+            : qrState.links.singbox;
     QRCode.toDataURL(url, { width: 240, margin: 2 })
       .then((dataUrl) => {
         if (!cancelled) {
@@ -246,7 +255,7 @@ export function SubscriptionsView({ onOpenTemplates }: SubscriptionsViewProps) {
     return () => {
       cancelled = true;
     };
-  }, [qrState?.name, qrState?.format, qrState?.links.auto, qrState?.links.mihomo, qrState?.links.singbox]);
+  }, [qrState?.name, qrState?.format, qrState?.links.auto, qrState?.links.mihomo, qrState?.links.singbox, qrState?.links.dae]);
 
   function findLatestRun(name: string): Run | undefined {
     const localTitle = `verify: ${name}`;
@@ -339,6 +348,7 @@ export function SubscriptionsView({ onOpenTemplates }: SubscriptionsViewProps) {
     setFShowRegex(!!(src.nodes?.include || src.nodes?.exclude));
     setFMihomoTemplate(src.mihomoTemplate ?? INHERIT_TEMPLATE);
     setFSingboxTemplate(src.singboxTemplate ?? INHERIT_TEMPLATE);
+    setFDaeTemplate(src.daeTemplate ?? INHERIT_TEMPLATE);
     loadRoutingIntoForm(src.routingYaml);
   }
 
@@ -359,6 +369,7 @@ export function SubscriptionsView({ onOpenTemplates }: SubscriptionsViewProps) {
       setFShowRegex(false);
       setFMihomoTemplate(INHERIT_TEMPLATE);
       setFSingboxTemplate(INHERIT_TEMPLATE);
+      setFDaeTemplate(INHERIT_TEMPLATE);
       loadRoutingIntoForm(undefined);
     }
   }
@@ -381,6 +392,7 @@ export function SubscriptionsView({ onOpenTemplates }: SubscriptionsViewProps) {
       setFShowRegex(false);
       setFMihomoTemplate(INHERIT_TEMPLATE);
       setFSingboxTemplate(INHERIT_TEMPLATE);
+      setFDaeTemplate(INHERIT_TEMPLATE);
       loadRoutingIntoForm(undefined);
       return;
     }
@@ -388,16 +400,23 @@ export function SubscriptionsView({ onOpenTemplates }: SubscriptionsViewProps) {
     if (src) applySourceSub(src);
   }
 
-  async function updateGlobalDefault(client: "mihomo" | "singbox", value: string) {
-    const builtInPath = client === "mihomo" ? BUILTIN_MIHOMO_TEMPLATE : BUILTIN_SINGBOX_TEMPLATE;
+  async function updateGlobalDefault(client: "mihomo" | "singbox" | "dae", value: string) {
+    const builtInPath =
+      client === "mihomo"
+        ? BUILTIN_MIHOMO_TEMPLATE
+        : client === "singbox"
+          ? BUILTIN_SINGBOX_TEMPLATE
+          : BUILTIN_DAE_TEMPLATE;
     const nextVal = value === builtInPath ? null : value;
     setDefaultsBusy(client);
     setError(undefined);
     try {
-      await templatesApi.updateDefaults(client === "mihomo" ? { mihomo: nextVal } : { singbox: nextVal });
+      await templatesApi.updateDefaults(
+        client === "mihomo" ? { mihomo: nextVal } : client === "singbox" ? { singbox: nextVal } : { dae: nextVal },
+      );
       await load();
       toast.success(
-        `Updated global default ${client === "mihomo" ? "Mihomo" : "sing-box"} template to ${shortTemplateLabel(value)}`,
+        `Updated global default ${client === "mihomo" ? "Mihomo" : client === "singbox" ? "sing-box" : "dae"} template to ${shortTemplateLabel(value)}`,
       );
     } catch (e) {
       const msg = (e as Error).message;
@@ -424,12 +443,14 @@ export function SubscriptionsView({ onOpenTemplates }: SubscriptionsViewProps) {
           : serializeRoutingDoc(fRoutingDoc);
       const mihomoTemplate = fMihomoTemplate === INHERIT_TEMPLATE ? null : fMihomoTemplate;
       const singboxTemplate = fSingboxTemplate === INHERIT_TEMPLATE ? null : fSingboxTemplate;
+      const daeTemplate = fDaeTemplate === INHERIT_TEMPLATE ? null : fDaeTemplate;
       if (editing === "new") {
         await subsApi.create(fName.trim(), {
           routingYaml,
           nodes: draftFilter,
           mihomoTemplate,
           singboxTemplate,
+          daeTemplate,
         });
         toast.success(`Created subscription "${fName.trim()}"`);
       } else {
@@ -439,6 +460,7 @@ export function SubscriptionsView({ onOpenTemplates }: SubscriptionsViewProps) {
           nodes: draftFilter,
           mihomoTemplate,
           singboxTemplate,
+          daeTemplate,
           baseVersion: editing.version,
         });
         toast.success(`Updated subscription "${editing.name}"`);
@@ -471,7 +493,7 @@ export function SubscriptionsView({ onOpenTemplates }: SubscriptionsViewProps) {
     }
   }
 
-  async function openPreview(name: string, format: "mihomo" | "singbox") {
+  async function openPreview(name: string, format: "mihomo" | "singbox" | "dae") {
     setError(undefined);
     try {
       const r = await subsApi.preview(name, format);
@@ -506,7 +528,7 @@ export function SubscriptionsView({ onOpenTemplates }: SubscriptionsViewProps) {
           <div>
             <h2 className="text-base font-semibold">Subscriptions ({data?.subscriptions.length ?? 0})</h2>
             <p className="text-xs text-muted-foreground">
-              Each subscription defines its own <strong>Nodes</strong>, <strong>Templates</strong>, and <strong>Routing</strong> rules, and serves live Mihomo &amp; sing-box URLs and QR codes.
+              Each subscription defines its own <strong>Nodes</strong>, <strong>Templates</strong>, and <strong>Routing</strong> rules, and serves live Mihomo, sing-box &amp; dae URLs and QR codes.
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -534,7 +556,7 @@ export function SubscriptionsView({ onOpenTemplates }: SubscriptionsViewProps) {
               </p>
             </div>
           </div>
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <div className="flex flex-col gap-1">
               <label className="text-[11px] font-medium text-muted-foreground">Mihomo default (.yaml)</label>
               <div className="flex items-center gap-1.5">
@@ -598,6 +620,41 @@ export function SubscriptionsView({ onOpenTemplates }: SubscriptionsViewProps) {
                     title={`Open ${effectiveDefaultSingbox}`}
                     aria-label={`Open ${effectiveDefaultSingbox}`}
                     onClick={() => onOpenTemplates(effectiveDefaultSingbox)}
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                  </Button>
+                )}
+              </div>
+            </div>
+
+            <div className="flex flex-col gap-1">
+              <label className="text-[11px] font-medium text-muted-foreground">dae / honk-core default (.dae)</label>
+              <div className="flex items-center gap-1.5">
+                <Select
+                  value={effectiveDefaultDae}
+                  disabled={defaultsBusy === "dae"}
+                  onValueChange={(v) => void updateGlobalDefault("dae", v)}
+                >
+                  <SelectTrigger className="h-8 flex-1 font-mono text-xs">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {daeTemplates.map((t) => (
+                      <SelectItem key={t.path} value={t.path} className="font-mono text-xs">
+                        {shortTemplateLabel(t.path)}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                {onOpenTemplates && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="icon-xs"
+                    className="h-8 w-8 shrink-0"
+                    title={`Open ${effectiveDefaultDae}`}
+                    aria-label={`Open ${effectiveDefaultDae}`}
+                    onClick={() => onOpenTemplates(effectiveDefaultDae)}
                   >
                     <ExternalLink className="h-3.5 w-3.5" />
                   </Button>
@@ -693,6 +750,18 @@ export function SubscriptionsView({ onOpenTemplates }: SubscriptionsViewProps) {
                       S: {shortTemplateLabel(s.effectiveTemplates?.singbox ?? effectiveDefaultSingbox)}
                       {s.singboxTemplate ? " (custom)" : " (default)"}
                     </Badge>
+                    <Badge
+                      variant={s.daeTemplate ? "secondary" : "outline"}
+                      className="font-mono text-[10px]"
+                      title={
+                        s.daeTemplate
+                          ? `Per-subscription dae template override: ${s.daeTemplate}`
+                          : `Inheriting global default dae template: ${s.effectiveTemplates?.dae ?? effectiveDefaultDae}`
+                      }
+                    >
+                      D: {shortTemplateLabel(s.effectiveTemplates?.dae ?? effectiveDefaultDae)}
+                      {s.daeTemplate ? " (custom)" : " (default)"}
+                    </Badge>
                   </div>
 
                   {rs && rsRuleSets.length > 0 && (
@@ -722,7 +791,7 @@ export function SubscriptionsView({ onOpenTemplates }: SubscriptionsViewProps) {
                           <Button
                             variant="secondary"
                             size="xs"
-                            title="Universal URL — auto-detects Mihomo / sing-box from client User-Agent (or ?target=mihomo|singbox)"
+                            title="Universal URL — auto-detects Mihomo / sing-box / dae from client User-Agent (or ?target=mihomo|singbox|dae)"
                             onClick={() => copy(s.links!.auto!, `${s.name} Auto URL`)}
                           >
                             <Link2 className="h-3 w-3" />
@@ -737,6 +806,12 @@ export function SubscriptionsView({ onOpenTemplates }: SubscriptionsViewProps) {
                           <Copy className="h-3 w-3" />
                           sing-box URL
                         </Button>
+                        {s.links.dae && (
+                          <Button variant="outline" size="xs" onClick={() => copy(s.links!.dae!, `${s.name} dae URL`)}>
+                            <Copy className="h-3 w-3" />
+                            dae URL
+                          </Button>
+                        )}
                         <Button
                           variant="outline"
                           size="xs"
@@ -782,6 +857,10 @@ export function SubscriptionsView({ onOpenTemplates }: SubscriptionsViewProps) {
                     <Button variant="ghost" size="xs" onClick={() => openPreview(s.name, "singbox")}>
                       <Eye className="h-3 w-3" />
                       Preview sing-box
+                    </Button>
+                    <Button variant="ghost" size="xs" onClick={() => openPreview(s.name, "dae")}>
+                      <Eye className="h-3 w-3" />
+                      Preview dae
                     </Button>
                   </div>
                 </div>
@@ -1025,7 +1104,7 @@ export function SubscriptionsView({ onOpenTemplates }: SubscriptionsViewProps) {
                   </Button>
                 )}
               </div>
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                 <div className="flex flex-col gap-1">
                   <label className="text-[11px] font-medium text-muted-foreground">Mihomo template (.yaml)</label>
                   <Select value={fMihomoTemplate} onValueChange={setFMihomoTemplate}>
@@ -1055,6 +1134,24 @@ export function SubscriptionsView({ onOpenTemplates }: SubscriptionsViewProps) {
                         Inherit global default ({shortTemplateLabel(effectiveDefaultSingbox)})
                       </SelectItem>
                       {singboxTemplates.map((t) => (
+                        <SelectItem key={t.path} value={t.path} className="font-mono text-xs">
+                          {shortTemplateLabel(t.path)}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="flex flex-col gap-1">
+                  <label className="text-[11px] font-medium text-muted-foreground">dae / honk-core template (.dae)</label>
+                  <Select value={fDaeTemplate} onValueChange={setFDaeTemplate}>
+                    <SelectTrigger className="h-8 font-mono text-xs">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value={INHERIT_TEMPLATE} className="text-xs">
+                        Inherit global default ({shortTemplateLabel(effectiveDefaultDae)})
+                      </SelectItem>
+                      {daeTemplates.map((t) => (
                         <SelectItem key={t.path} value={t.path} className="font-mono text-xs">
                           {shortTemplateLabel(t.path)}
                         </SelectItem>
@@ -1161,6 +1258,18 @@ export function SubscriptionsView({ onOpenTemplates }: SubscriptionsViewProps) {
                 >
                   sing-box
                 </button>
+                {qrState.links.dae && (
+                  <button
+                    type="button"
+                    onClick={() => setQrState((prev) => (prev ? { ...prev, format: "dae" } : prev))}
+                    className={cn(
+                      "rounded-sm px-2.5 py-1 text-xs font-medium transition-colors",
+                      qrState.format === "dae" ? "bg-background text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground",
+                    )}
+                  >
+                    dae
+                  </button>
+                )}
               </div>
 
               <div className="flex h-60 w-60 items-center justify-center rounded-lg border bg-white p-2">
@@ -1180,12 +1289,14 @@ export function SubscriptionsView({ onOpenTemplates }: SubscriptionsViewProps) {
                   ? (qrState.links.auto ?? qrState.links.mihomo)
                   : qrState.format === "mihomo"
                     ? qrState.links.mihomo
-                    : qrState.links.singbox}
+                    : qrState.format === "dae"
+                      ? (qrState.links.dae ?? qrState.links.mihomo)
+                      : qrState.links.singbox}
               </p>
             </div>
           )}
           <DialogFooter>
-            {qrState && qrState.format !== "auto" && (
+            {qrState && qrState.format !== "auto" && qrState.format !== "dae" && (
               <Button variant="outline" size="sm" asChild>
                 <a
                   href={
@@ -1209,7 +1320,9 @@ export function SubscriptionsView({ onOpenTemplates }: SubscriptionsViewProps) {
                     ? (qrState.links.auto ?? qrState.links.mihomo)
                     : qrState.format === "mihomo"
                       ? qrState.links.mihomo
-                      : qrState.links.singbox,
+                      : qrState.format === "dae"
+                        ? (qrState.links.dae ?? qrState.links.mihomo)
+                        : qrState.links.singbox,
                   `${qrState.name} ${qrState.format} URL`,
                 )
               }

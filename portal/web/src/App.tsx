@@ -73,6 +73,7 @@ import { Button } from "./components/ui/button.js";
 import { FileTree } from "./components/ui/file-tree.js";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "./components/ui/tooltip.js";
 import {
+  BUILTIN_DAE_TEMPLATE,
   BUILTIN_MIHOMO_TEMPLATE,
   BUILTIN_SINGBOX_TEMPLATE,
   TEMPLATES_PREFIX,
@@ -151,7 +152,7 @@ export function App() {
 
   const [files, setFiles] = useState<StoredFile[]>([]);
   const [builtInTemplates, setBuiltInTemplates] = useState<TemplateBuiltInItem[]>([]);
-  const [templateDefaults, setTemplateDefaults] = useState<TemplateDefaults>({ mihomo: null, singbox: null });
+  const [templateDefaults, setTemplateDefaults] = useState<TemplateDefaults>({ mihomo: null, singbox: null, dae: null });
   const [selected, setSelected] = useState<string>();
   const pendingSelectPathRef = useRef<string | undefined>(undefined);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
@@ -353,6 +354,7 @@ export function App() {
     const client = templateClientForPath(current.path);
     if (client === "mihomo") return current.path === (templateDefaults.mihomo || BUILTIN_MIHOMO_TEMPLATE);
     if (client === "singbox") return current.path === (templateDefaults.singbox || BUILTIN_SINGBOX_TEMPLATE);
+    if (client === "dae") return current.path === (templateDefaults.dae || BUILTIN_DAE_TEMPLATE);
     return false;
   }, [section, current, templateDefaults]);
   const draft = current ? (isReadOnlyFile ? current.content : drafts[current.path] ?? current.content) : "";
@@ -1220,6 +1222,15 @@ export function App() {
                               </Button>
                               <Button
                                 variant="ghost"
+                                size="xs"
+                                className="h-5 px-1 text-[10px]"
+                                title="New dae / honk-core template (.dae)"
+                                onClick={() => openNewFile("template-dae", TEMPLATES_PREFIX)}
+                              >
+                                +D
+                              </Button>
+                              <Button
+                                variant="ghost"
                                 size="icon-xs"
                                 className="h-5 w-5"
                                 title="New folder in TEMPLATES"
@@ -1314,6 +1325,15 @@ export function App() {
                                     onClick={() => openNewFile("template-singbox", dir)}
                                   >
                                     +S
+                                  </Button>
+                                  <Button
+                                    variant="ghost"
+                                    size="xs"
+                                    className="h-5 px-1 text-[10px]"
+                                    title={`New dae / honk-core template in ${dir}`}
+                                    onClick={() => openNewFile("template-dae", dir)}
+                                  >
+                                    +D
                                   </Button>
                                 </>
                               ) : (
@@ -1423,7 +1443,7 @@ export function App() {
                             <Lock className="h-3 w-3" />
                           </span>
                         )}
-                        {(tag === "local" || tag === "remote" || tag === "mihomo" || tag === "singbox") && (
+                        {(tag === "local" || tag === "remote" || tag === "mihomo" || tag === "singbox" || tag === "dae") && (
                           <span
                             className={cn(
                               "w-4 shrink-0 text-center font-mono text-[11px] font-semibold",
@@ -1434,7 +1454,9 @@ export function App() {
                                   ? "text-sky-600 dark:text-sky-400"
                                   : tag === "mihomo"
                                     ? "text-violet-600 dark:text-violet-400"
-                                    : "text-amber-600 dark:text-amber-400",
+                                    : tag === "singbox"
+                                      ? "text-amber-600 dark:text-amber-400"
+                                      : "text-teal-600 dark:text-teal-400",
                             )}
                             title={
                               tag === "local"
@@ -1443,7 +1465,9 @@ export function App() {
                                   ? "Remote rule set"
                                   : tag === "mihomo"
                                     ? "Mihomo template"
-                                    : "sing-box template"
+                                    : tag === "singbox"
+                                      ? "sing-box template"
+                                      : "dae / honk-core template"
                             }
                             aria-label={
                               tag === "local"
@@ -1452,10 +1476,12 @@ export function App() {
                                   ? "Remote rule set"
                                   : tag === "mihomo"
                                     ? "Mihomo template"
-                                    : "sing-box template"
+                                    : tag === "singbox"
+                                      ? "sing-box template"
+                                      : "dae / honk-core template"
                             }
                           >
-                            {tag === "local" ? "L" : tag === "remote" ? "R" : tag === "mihomo" ? "M" : "S"}
+                            {tag === "local" ? "L" : tag === "remote" ? "R" : tag === "mihomo" ? "M" : tag === "singbox" ? "S" : "D"}
                           </span>
                         )}
                         <div

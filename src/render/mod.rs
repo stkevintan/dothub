@@ -1,5 +1,6 @@
-//! Rendering engine for mihomo (YAML) and sing-box (JSON).
+//! Rendering engine for mihomo (YAML), sing-box (JSON), and dae / honk-core (.dae).
 
+pub mod dae;
 pub mod mihomo;
 pub mod singbox;
 
@@ -31,6 +32,7 @@ pub struct RenderContext<'a> {
     pub rules: &'a RulesFile,
     pub base_mihomo_yaml: &'a str,
     pub base_singbox_json: &'a str,
+    pub base_dae: &'a str,
     pub rule_sets: &'a BTreeMap<String, RuleSetEntry>,
     pub lists: &'a BTreeMap<String, String>,
     pub list_base_url: Option<&'a str>,
@@ -360,6 +362,7 @@ final: Airport
             rules: &rf,
             base_mihomo_yaml: base_with_provider,
             base_singbox_json: "{}",
+            base_dae: "",
             rule_sets: &BTreeMap::new(),
             lists: &BTreeMap::new(),
             list_base_url: None,

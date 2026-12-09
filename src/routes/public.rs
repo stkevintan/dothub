@@ -1,5 +1,5 @@
 //! Public (token-authenticated or mirror) endpoints:
-//! - `/<token>` (UA auto-detect + `?target=`), `/<token>/mihomo`, `/<token>/singbox`, `/<token>/lists/<name>.(srs|json|list)`
+//! - `/<token>` (UA auto-detect + `?target=`), `/<token>/mihomo`, `/<token>/singbox`, `/<token>/dae`, `/<token>/lists/<name>.(srs|json|list)`
 //! - `/gh/<upstream>`
 //! - `/dotfiles/<token>/(manifest|raw/*|install.sh|install.ps1)`
 
@@ -62,10 +62,19 @@ pub async fn sub_singbox(
     serve_subscription(&state, &token, "singbox", &headers, false)
 }
 
+pub async fn sub_dae(
+    State(state): State<AppState>,
+    Path(token): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    serve_subscription(&state, &token, "dae", &headers, false)
+}
+
 pub(crate) fn parse_target_param(raw: &str) -> Option<&'static str> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "mihomo" | "clash" | "clashmeta" | "clash.meta" | "meta" => Some("mihomo"),
         "singbox" | "sing-box" | "sb" => Some("singbox"),
+        "dae" | "daed" | "honk" | "honk-core" => Some("dae"),
         _ => None,
     }
 }
@@ -82,16 +91,29 @@ pub(crate) fn detect_target_from_ua(headers: &HeaderMap) -> &'static str {
     {
         return "singbox";
     }
-    let is_sf_app = lower
+    let tokens: Vec<&str> = lower
         .split(|c: char| c.is_whitespace() || c == ';' || c == ',' || c == '(' || c == ')')
-        .any(|tok| {
-            tok.starts_with("sfa/")
-                || tok.starts_with("sfi/")
-                || tok.starts_with("sfm/")
-                || tok.starts_with("sft/")
-        });
-    if is_sf_app {
+        .filter(|t| !t.is_empty())
+        .collect();
+    if tokens.iter().any(|tok| {
+        tok.starts_with("sfa/")
+            || tok.starts_with("sfi/")
+            || tok.starts_with("sfm/")
+            || tok.starts_with("sft/")
+    }) {
         return "singbox";
+    }
+    if tokens.iter().any(|tok| {
+        *tok == "dae"
+            || tok.starts_with("dae/")
+            || *tok == "daed"
+            || tok.starts_with("daed/")
+            || *tok == "honk"
+            || tok.starts_with("honk/")
+            || *tok == "honk-core"
+            || tok.starts_with("honk-core/")
+    }) {
+        return "dae";
     }
     "mihomo"
 }
@@ -110,7 +132,7 @@ pub fn sub_auto_for_loaded(
                 return text_resp(
                     StatusCode::BAD_REQUEST,
                     "text/plain; charset=utf-8",
-                    "unknown target, expected \"mihomo\" or \"singbox\"",
+                    "unknown target, expected \"mihomo\", \"singbox\", or \"dae\"",
                     "no-store",
                 );
             }
@@ -157,10 +179,10 @@ fn serve_subscription_loaded(
         singbox_http_clients,
     ) {
         Ok((body, meta)) => {
-            let ct = if target == "singbox" {
-                "application/json; charset=utf-8"
-            } else {
-                "text/yaml; charset=utf-8"
+            let ct = match target {
+                "singbox" => "application/json; charset=utf-8",
+                "dae" => "text/plain; charset=utf-8",
+                _ => "text/yaml; charset=utf-8",
             };
             let mut resp_headers = HeaderMap::new();
             resp_headers.insert(header::CONTENT_TYPE, ct.parse().unwrap());
@@ -196,7 +218,11 @@ fn serve_subscription_loaded(
 }
 
 fn content_disposition_header(sub_name: &str, target: &str) -> String {
-    let ext = if target == "singbox" { "json" } else { "yaml" };
+    let ext = match target {
+        "singbox" => "json",
+        "dae" => "dae",
+        _ => "yaml",
+    };
     let cleaned: String = sub_name
         .chars()
         .filter(|c| !c.is_control() && *c != '/' && *c != '\\')
@@ -337,7 +363,7 @@ pub async fn sub_list(
     let inline_entry = state
         .load_sub_bundle(&sub.name, None)
         .ok()
-        .and_then(|(_, rules, _, _, _, _, _)| rules.rule_sets.get(name).cloned());
+        .and_then(|(_, rules, _, _, _, _, _, _)| rules.rule_sets.get(name).cloned());
 
     let parsed = match inline_entry {
         Some(crate::schema::InlineRuleSet::Remote {

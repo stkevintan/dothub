@@ -6,7 +6,7 @@ use crate::routes::{check_portal_auth, json_err, AppState};
 use crate::schema::{merge_node_secrets, select_nodes, NodeSelection, ProxyNode, RulesFile};
 use crate::templates::{
     effective_template_path, is_readonly_template_path, template_client_for_path, TemplateClient,
-    BUILTIN_MIHOMO_TEMPLATE, BUILTIN_SINGBOX_TEMPLATE,
+    BUILTIN_DAE_TEMPLATE, BUILTIN_MIHOMO_TEMPLATE, BUILTIN_SINGBOX_TEMPLATE,
 };
 use crate::validate::validate_subscription_templates_and_routing;
 use axum::{
@@ -334,6 +334,12 @@ pub async fn list_subscriptions(State(state): State<AppState>, headers: HeaderMa
             "builtIn": true,
             "readOnly": true,
         }),
+        json!({
+            "path": BUILTIN_DAE_TEMPLATE,
+            "client": TemplateClient::Dae.as_str(),
+            "builtIn": true,
+            "readOnly": true,
+        }),
     ];
     for path in all_files.keys() {
         if is_readonly_template_path(path) {
@@ -437,6 +443,11 @@ pub async fn list_subscriptions(State(state): State<AppState>, headers: HeaderMa
             s.singbox_template.as_deref(),
             default_templates.singbox.as_deref(),
         );
+        let eff_dae = effective_template_path(
+            TemplateClient::Dae,
+            s.dae_template.as_deref(),
+            default_templates.dae.as_deref(),
+        );
 
         let tok = s.token.as_deref().unwrap_or("<token>");
         enriched.push(json!({
@@ -449,9 +460,11 @@ pub async fn list_subscriptions(State(state): State<AppState>, headers: HeaderMa
             "nodes": s.nodes,
             "mihomoTemplate": s.mihomo_template,
             "singboxTemplate": s.singbox_template,
+            "daeTemplate": s.dae_template,
             "effectiveTemplates": {
                 "mihomo": eff_mihomo,
                 "singbox": eff_singbox,
+                "dae": eff_dae,
             },
             "matched": matched,
             "unknown": unknown,
@@ -459,6 +472,7 @@ pub async fn list_subscriptions(State(state): State<AppState>, headers: HeaderMa
                 "auto": format!("{origin}/{tok}"),
                 "mihomo": format!("{origin}/{tok}/mihomo"),
                 "singbox": format!("{origin}/{tok}/singbox"),
+                "dae": format!("{origin}/{tok}/dae"),
             },
             "updated_at": s.updated_at,
             "updated_by": s.updated_by,
@@ -491,6 +505,8 @@ pub struct CreateSubBody {
     pub mihomo_template: Option<String>,
     #[serde(alias = "singbox_template")]
     pub singbox_template: Option<String>,
+    #[serde(alias = "dae_template")]
+    pub dae_template: Option<String>,
 }
 
 pub async fn create_subscription(
@@ -510,6 +526,7 @@ pub async fn create_subscription(
         body.routing_yaml.as_deref(),
         body.mihomo_template.as_deref(),
         body.singbox_template.as_deref(),
+        body.dae_template.as_deref(),
     ) {
         return json_err(StatusCode::BAD_REQUEST, e.to_string());
     }
@@ -520,6 +537,7 @@ pub async fn create_subscription(
         body.nodes.as_ref(),
         body.mihomo_template.as_deref(),
         body.singbox_template.as_deref(),
+        body.dae_template.as_deref(),
         &user.email,
     ) {
         Ok((sub, token)) => {
@@ -535,6 +553,7 @@ pub async fn create_subscription(
                         "auto": format!("{origin}/{token}"),
                         "mihomo": format!("{origin}/{token}/mihomo"),
                         "singbox": format!("{origin}/{token}/singbox"),
+                        "dae": format!("{origin}/{token}/dae"),
                     }
                 })),
             )
@@ -556,6 +575,8 @@ pub struct UpdateSubBody {
     pub mihomo_template: Option<Option<String>>,
     #[serde(default, alias = "singbox_template", deserialize_with = "deserialize_optional_string_patch")]
     pub singbox_template: Option<Option<String>>,
+    #[serde(default, alias = "dae_template", deserialize_with = "deserialize_optional_string_patch")]
+    pub dae_template: Option<Option<String>>,
     pub base_version: Option<i64>,
 }
 
@@ -603,6 +624,7 @@ pub async fn update_subscription(
     let routing_opt = body.routing_yaml;
     let mihomo_tpl_opt = body.mihomo_template;
     let singbox_tpl_opt = body.singbox_template;
+    let dae_tpl_opt = body.dae_template;
     let nodes_opt: Option<Option<NodeSelection>> = match body.nodes {
         None => None,
         Some(None) => Some(None),
@@ -625,6 +647,10 @@ pub async fn update_subscription(
         Some(o) => o.as_deref(),
         None => cur.singbox_template.as_deref(),
     };
+    let next_dae_tpl = match &dae_tpl_opt {
+        Some(o) => o.as_deref(),
+        None => cur.dae_template.as_deref(),
+    };
 
     if let Err(e) = validate_subscription_templates_and_routing(
         &state.db,
@@ -633,6 +659,7 @@ pub async fn update_subscription(
         next_routing,
         next_mihomo_tpl,
         next_singbox_tpl,
+        next_dae_tpl,
     ) {
         return json_err(StatusCode::BAD_REQUEST, e.to_string());
     }
@@ -644,6 +671,7 @@ pub async fn update_subscription(
         nodes_opt.as_ref().map(|o| o.as_ref()),
         mihomo_tpl_opt.as_ref().map(|o| o.as_deref()),
         singbox_tpl_opt.as_ref().map(|o| o.as_deref()),
+        dae_tpl_opt.as_ref().map(|o| o.as_deref()),
         &user.email,
     ) {
         Ok(Some(sub)) => Json(json!({ "ok": true, "version": sub.version, "subscription": sub })).into_response(),
@@ -687,6 +715,7 @@ pub async fn rotate_subscription_token(
                     "auto": format!("{origin}/{token}"),
                     "mihomo": format!("{origin}/{token}/mihomo"),
                     "singbox": format!("{origin}/{token}/singbox"),
+                    "dae": format!("{origin}/{token}/dae"),
                 }
             }))
             .into_response()
@@ -714,8 +743,8 @@ pub async fn preview_subscription(
     let list_base = format!("{origin}/<token>/lists");
     if let Some(fmt) = q.format.as_deref() {
         let target = match fmt {
-            "mihomo" | "singbox" => fmt,
-            _ => return json_err(StatusCode::BAD_REQUEST, "format must be mihomo or singbox"),
+            "mihomo" | "singbox" | "dae" => fmt,
+            _ => return json_err(StatusCode::BAD_REQUEST, "format must be mihomo, singbox, or dae"),
         };
         return match state.render_for_subscription(&name, target, Some(&list_base), Some(&origin), true) {
             Ok(content) => Json(json!({ "name": name, "format": target, "content": content })).into_response(),
@@ -730,7 +759,11 @@ pub async fn preview_subscription(
         Ok(v) => v,
         Err(e) => return json_err(StatusCode::BAD_REQUEST, e.to_string()),
     };
-    Json(json!({ "name": name, "mihomo": mihomo, "singbox": singbox })).into_response()
+    let dae = match state.render_for_subscription(&name, "dae", Some(&list_base), Some(&origin), true) {
+        Ok(v) => v,
+        Err(e) => return json_err(StatusCode::BAD_REQUEST, e.to_string()),
+    };
+    Json(json!({ "name": name, "mihomo": mihomo, "singbox": singbox, "dae": dae })).into_response()
 }
 
 // ---------------------------------------------------------------------------

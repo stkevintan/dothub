@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { api, type StoredFile, type TemplateBuiltInItem, type TemplateClient } from "../api.js";
 import {
+  BUILTIN_DAE_TEMPLATE,
   BUILTIN_MIHOMO_TEMPLATE,
   BUILTIN_SINGBOX_TEMPLATE,
   TEMPLATES_PREFIX,
@@ -13,7 +14,14 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "
 import { Input } from "./ui/input.js";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select.js";
 
-export type FilePresetId = "rule-local" | "rule-remote" | "routing" | "template-mihomo" | "template-singbox" | "custom";
+export type FilePresetId =
+  | "rule-local"
+  | "rule-remote"
+  | "routing"
+  | "template-mihomo"
+  | "template-singbox"
+  | "template-dae"
+  | "custom";
 type LocalFormat = "yaml" | "json";
 type Behavior = RemoteBehavior;
 
@@ -102,7 +110,9 @@ export function NewFileDialog({
     ? isDuplicateTemplate
       ? duplicateClient === "singbox"
         ? "template-singbox"
-        : "template-mihomo"
+        : duplicateClient === "dae"
+          ? "template-dae"
+          : "template-mihomo"
       : "custom"
     : lockedPreset ??
       (isProxy
@@ -127,7 +137,7 @@ export function NewFileDialog({
       }
       return srcDir.replace(/^\/+/, "").replace(/\/+$/, "");
     }
-    if (initialPreset === "template-mihomo" || initialPreset === "template-singbox") {
+    if (initialPreset === "template-mihomo" || initialPreset === "template-singbox" || initialPreset === "template-dae") {
       if (isBuiltinTemplatePath(initialDir)) return "";
       return initialDir.replace(/^templates\/?/, "").replace(/\/+$/, "");
     }
@@ -171,9 +181,15 @@ export function NewFileDialog({
   );
   const [copyFrom, setCopyFrom] = useState<string>(existingRoutes[0] ?? "__blank__");
 
-  const isTemplatePreset = preset === "template-mihomo" || preset === "template-singbox";
-  const templateClient: TemplateClient = preset === "template-singbox" ? "singbox" : "mihomo";
-  const builtInTemplatePath = templateClient === "singbox" ? BUILTIN_SINGBOX_TEMPLATE : BUILTIN_MIHOMO_TEMPLATE;
+  const isTemplatePreset = preset === "template-mihomo" || preset === "template-singbox" || preset === "template-dae";
+  const templateClient: TemplateClient =
+    preset === "template-singbox" ? "singbox" : preset === "template-dae" ? "dae" : "mihomo";
+  const builtInTemplatePath =
+    templateClient === "singbox"
+      ? BUILTIN_SINGBOX_TEMPLATE
+      : templateClient === "dae"
+        ? BUILTIN_DAE_TEMPLATE
+        : BUILTIN_MIHOMO_TEMPLATE;
 
   const templateCopySources = useMemo(() => {
     const out: { path: string; label: string; content: string }[] = [];
@@ -181,7 +197,7 @@ export function NewFileDialog({
     if (builtIn) {
       out.push({
         path: builtIn.path,
-        label: `Built-in ${templateClient === "mihomo" ? "Mihomo" : "sing-box"} base (read-only)`,
+        label: `Built-in ${templateClient === "mihomo" ? "Mihomo" : templateClient === "singbox" ? "sing-box" : "dae"} base (read-only)`,
         content: builtIn.content,
       });
     }
@@ -215,6 +231,11 @@ export function NewFileDialog({
       const withExt = lower.endsWith(".json") ? raw : `${raw}.json`;
       return `${TEMPLATES_PREFIX}${withExt}`;
     }
+    if (preset === "template-dae") {
+      const lower = raw.toLowerCase();
+      const withExt = lower.endsWith(".dae") ? raw : `${raw}.dae`;
+      return `${TEMPLATES_PREFIX}${withExt}`;
+    }
     if (preset === "rule-local") {
       if (raw.endsWith(".json")) return `rule-sets/${raw}`;
       if (raw.endsWith(".yaml")) return `rule-sets/${raw}`;
@@ -233,18 +254,21 @@ export function NewFileDialog({
       ? "New Mihomo Template"
       : preset === "template-singbox"
         ? "New sing-box Template"
-        : preset === "routing"
-          ? "New Routing Profile"
-          : preset === "rule-local"
-            ? "New Local Rule List"
-            : preset === "rule-remote"
-              ? "New Remote Rule Set"
-              : lockedPreset === "custom"
-                ? "New File"
-                : `New file in ${space}`;
+        : preset === "template-dae"
+          ? "New dae / honk-core Template"
+          : preset === "routing"
+            ? "New Routing Profile"
+            : preset === "rule-local"
+              ? "New Local Rule List"
+              : preset === "rule-remote"
+                ? "New Remote Rule Set"
+                : lockedPreset === "custom"
+                  ? "New File"
+                  : `New file in ${space}`;
 
   const isRulePresetLocked = lockedPreset === "rule-local" || lockedPreset === "rule-remote";
-  const isTemplatePresetLocked = lockedPreset === "template-mihomo" || lockedPreset === "template-singbox";
+  const isTemplatePresetLocked =
+    lockedPreset === "template-mihomo" || lockedPreset === "template-singbox" || lockedPreset === "template-dae";
   const remoteJsonHint = preset === "rule-remote" && name.trim().toLowerCase().endsWith(".json");
 
   async function submit() {
@@ -278,15 +302,18 @@ export function NewFileDialog({
         return;
       }
     }
+    const blankTemplateContent =
+      templateClient === "singbox"
+        ? "{\n}\n"
+        : templateClient === "dae"
+          ? "# dae / honk-core base template\nglobal {\n  lan_interface: br-lan\n  wan_interface: auto\n  log_level: info\n  tproxy_port: 12345\n}\n"
+          : "# Mihomo base template\n";
     const content = isDuplicate
       ? duplicateSource!.content
       : isTemplatePreset
         ? effectiveTemplateCopyFrom === "__blank__"
-          ? templateClient === "singbox"
-            ? "{\n}\n"
-            : "# Mihomo base template\n"
-          : templateCopySources.find((s) => s.path === effectiveTemplateCopyFrom)?.content ??
-            (templateClient === "singbox" ? "{\n}\n" : "# Mihomo base template\n")
+          ? blankTemplateContent
+          : templateCopySources.find((s) => s.path === effectiveTemplateCopyFrom)?.content ?? blankTemplateContent
         : preset === "rule-local"
           ? p.endsWith(".json")
             ? LOCAL_JSON_TPL
@@ -339,6 +366,7 @@ export function NewFileDialog({
                     ["rule-remote", "Remote Rule"],
                     ["template-mihomo", "Mihomo Template"],
                     ["template-singbox", "sing-box Template"],
+                    ["template-dae", "dae / honk-core Template"],
                   ] as const
                 ).map(([id, label]) => (
                   <Button
@@ -350,6 +378,7 @@ export function NewFileDialog({
                       setPreset(id);
                       if (id === "template-mihomo") setTemplateCopyFrom(BUILTIN_MIHOMO_TEMPLATE);
                       if (id === "template-singbox") setTemplateCopyFrom(BUILTIN_SINGBOX_TEMPLATE);
+                      if (id === "template-dae") setTemplateCopyFrom(BUILTIN_DAE_TEMPLATE);
                     }}
                   >
                     {label}
@@ -386,7 +415,7 @@ export function NewFileDialog({
           {!isDuplicate && isProxy && isTemplatePresetLocked && (
             <div className="flex flex-col gap-1.5">
               <label className="text-xs font-medium">Template client</label>
-              <div className="grid grid-cols-2 gap-1.5">
+              <div className="grid grid-cols-3 gap-1.5">
                 <Button
                   type="button"
                   size="sm"
@@ -408,6 +437,17 @@ export function NewFileDialog({
                   }}
                 >
                   sing-box (.json)
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={preset === "template-dae" ? "default" : "outline"}
+                  onClick={() => {
+                    setPreset("template-dae");
+                    setTemplateCopyFrom(BUILTIN_DAE_TEMPLATE);
+                  }}
+                >
+                  dae (.dae)
                 </Button>
               </div>
             </div>
@@ -442,15 +482,17 @@ export function NewFileDialog({
                   ? "e.g. router-tun"
                   : preset === "template-singbox"
                     ? "e.g. ios-tun"
-                    : preset === "rule-local"
-                      ? localFmt === "json"
-                        ? "e.g. my-singbox-rules"
-                        : "e.g. my-proxy"
-                      : preset === "rule-remote"
-                        ? "e.g. telegram"
-                        : preset === "routing"
-                          ? "e.g. office"
-                          : "e.g. custom.yaml"
+                    : preset === "template-dae"
+                      ? "e.g. openwrt-ax6000"
+                      : preset === "rule-local"
+                        ? localFmt === "json"
+                          ? "e.g. my-singbox-rules"
+                          : "e.g. my-proxy"
+                        : preset === "rule-remote"
+                          ? "e.g. telegram"
+                          : preset === "routing"
+                            ? "e.g. office"
+                            : "e.g. custom.yaml"
               }
               onKeyDown={(e) => e.key === "Enter" && submit()}
             />
@@ -475,7 +517,9 @@ export function NewFileDialog({
               <p className="text-[11px] text-muted-foreground">
                 {templateClient === "mihomo"
                   ? "Mihomo templates use .yaml/.yml and can be selected as Global Default or per-subscription."
-                  : "sing-box templates use .json and can be selected as Global Default or per-subscription."}
+                  : templateClient === "singbox"
+                    ? "sing-box templates use .json and can be selected as Global Default or per-subscription."
+                    : "dae / honk-core templates use .dae and can be selected as Global Default or per-subscription."}
               </p>
             </div>
           )}

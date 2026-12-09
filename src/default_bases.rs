@@ -74,3 +74,44 @@ pub const DEFAULT_SINGBOX_BASE_JSON: &str = r#"{
   }
 }
 "#;
+
+pub const DEFAULT_DAE_BASE: &str = r#"global {
+  tproxy_port: 12345
+  tproxy_port_protect: true
+  so_mark_from_dae: 0
+  log_level: info
+  disable_waiting_network: false
+  lan_interface: br-lan
+  wan_interface: auto
+  auto_config_kernel_parameter: true
+  tcp_check_url: 'http://cp.cloudflare.com,1.1.1.1,2606:4700:4700::1111'
+  tcp_check_http_method: HEAD
+  udp_check_dns: 'dns.google:53,8.8.8.8,2001:4860:4860::8888'
+  check_interval: 30s
+  check_tolerance: 50ms
+  dial_mode: domain
+  allow_insecure: false
+  sniffing_timeout: 100ms
+  tls_implementation: tls
+  utls_imitate: randomize
+}
+
+dns {
+  upstream {
+    alidns: 'udp://223.5.5.5:53'
+    googledns: 'tcp+udp://8.8.8.8:53'
+  }
+  routing {
+    request {
+      qtype(https) -> reject
+      fallback: alidns
+    }
+    response {
+      upstream(googledns) -> accept
+      ip(geoip:private) && !qname(geosite:cn) -> googledns
+      fallback: accept
+    }
+  }
+}
+"#;
+

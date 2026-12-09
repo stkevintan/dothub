@@ -5,8 +5,8 @@ use crate::schema::{is_valid_rules_name, is_valid_sub_name, NodeSelection, Proxy
 use crate::templates::{
     normalize_default_template, normalize_sub_template_override, template_matches_builtin,
     TemplateClient, LEGACY_MIHOMO_BASE_PATH, LEGACY_SINGBOX_BASE_PATH,
-    SETTING_DEFAULT_MIHOMO_TEMPLATE, SETTING_DEFAULT_SINGBOX_TEMPLATE,
-    SETTING_LEGACY_BASE_MIGRATED,
+    SETTING_DEFAULT_DAE_TEMPLATE, SETTING_DEFAULT_MIHOMO_TEMPLATE,
+    SETTING_DEFAULT_SINGBOX_TEMPLATE, SETTING_LEGACY_BASE_MIGRATED,
 };
 use anyhow::{anyhow, bail, Context, Result};
 use chrono::Utc;
@@ -37,6 +37,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "0009_remote_subscriptions.sql",
         include_str!("../migrations/0009_remote_subscriptions.sql"),
     ),
+    (
+        "0010_sub_dae_template.sql",
+        include_str!("../migrations/0010_sub_dae_template.sql"),
+    ),
 ];
 
 type NodeRow = (String, String, String, String, i64, String, String, String);
@@ -44,6 +48,7 @@ type SubRow = (
     String,
     i64,
     String,
+    Option<String>,
     Option<String>,
     Option<String>,
     Option<String>,
@@ -134,6 +139,7 @@ impl StoredNode {
 pub struct DefaultTemplates {
     pub mihomo: Option<String>,
     pub singbox: Option<String>,
+    pub dae: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -145,6 +151,7 @@ pub struct StoredSubscription {
     pub nodes: Option<NodeSelection>,
     pub mihomo_template: Option<String>,
     pub singbox_template: Option<String>,
+    pub dae_template: Option<String>,
     pub token_prefix: String,
     #[serde(skip_serializing)]
     pub token: Option<String>,
@@ -551,13 +558,14 @@ impl Db {
             for (from, to, _) in &loaded {
                 updated_refs += tx.execute(
                     "UPDATE proxy_settings SET value = ?1, updated_at = ?2, updated_by = ?3
-                     WHERE key IN (?4, ?5) AND value = ?6",
+                     WHERE key IN (?4, ?5, ?6) AND value = ?7",
                     params![
                         to,
                         now,
                         author,
                         SETTING_DEFAULT_MIHOMO_TEMPLATE,
                         SETTING_DEFAULT_SINGBOX_TEMPLATE,
+                        SETTING_DEFAULT_DAE_TEMPLATE,
                         from
                     ],
                 )?;
@@ -571,6 +579,12 @@ impl Db {
                     "UPDATE proxy_subscriptions
                      SET singbox_template = ?1, version = version + 1, updated_at = ?2, updated_by = ?3
                      WHERE singbox_template = ?4",
+                    params![to, now, author, from],
+                )?;
+                updated_refs += tx.execute(
+                    "UPDATE proxy_subscriptions
+                     SET dae_template = ?1, version = version + 1, updated_at = ?2, updated_by = ?3
+                     WHERE dae_template = ?4",
                     params![to, now, author, from],
                 )?;
             }
@@ -619,9 +633,11 @@ impl Db {
     pub fn get_default_templates(&self) -> Result<DefaultTemplates> {
         let mihomo = self.get_setting(SETTING_DEFAULT_MIHOMO_TEMPLATE)?;
         let singbox = self.get_setting(SETTING_DEFAULT_SINGBOX_TEMPLATE)?;
+        let dae = self.get_setting(SETTING_DEFAULT_DAE_TEMPLATE)?;
         Ok(DefaultTemplates {
             mihomo: normalize_default_template(TemplateClient::Mihomo, mihomo.as_deref()),
             singbox: normalize_default_template(TemplateClient::Singbox, singbox.as_deref()),
+            dae: normalize_default_template(TemplateClient::Dae, dae.as_deref()),
         })
     }
 
@@ -629,6 +645,7 @@ impl Db {
         &self,
         mihomo: Option<Option<&str>>,
         singbox: Option<Option<&str>>,
+        dae: Option<Option<&str>>,
         author: &str,
     ) -> Result<DefaultTemplates> {
         if let Some(opt) = mihomo {
@@ -638,6 +655,10 @@ impl Db {
         if let Some(opt) = singbox {
             let norm = normalize_default_template(TemplateClient::Singbox, opt);
             self.set_setting(SETTING_DEFAULT_SINGBOX_TEMPLATE, norm.as_deref(), author)?;
+        }
+        if let Some(opt) = dae {
+            let norm = normalize_default_template(TemplateClient::Dae, opt);
+            self.set_setting(SETTING_DEFAULT_DAE_TEMPLATE, norm.as_deref(), author)?;
         }
         self.get_default_templates()
     }
@@ -922,6 +943,7 @@ impl Db {
             nodes_json,
             mihomo_template,
             singbox_template,
+            dae_template,
             token_enc,
             token_hash,
             updated_at,
@@ -943,6 +965,7 @@ impl Db {
             nodes: nodes.filter(|n| !n.is_empty()),
             mihomo_template: normalize_sub_template_override(mihomo_template.as_deref()),
             singbox_template: normalize_sub_template_override(singbox_template.as_deref()),
+            dae_template: normalize_sub_template_override(dae_template.as_deref()),
             token_prefix,
             token,
             updated_at,
@@ -954,7 +977,7 @@ impl Db {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
             "SELECT name, version, rules, routing_yaml, nodes_json, mihomo_template, singbox_template,
-                    token_enc, token_hash, updated_at, updated_by
+                    dae_template, token_enc, token_hash, updated_at, updated_by
              FROM proxy_subscriptions ORDER BY name",
         )?;
         let raw: Vec<SubRow> = stmt
@@ -971,6 +994,7 @@ impl Db {
                     r.get(8)?,
                     r.get(9)?,
                     r.get(10)?,
+                    r.get(11)?,
                 ))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -984,7 +1008,7 @@ impl Db {
         let raw: Option<SubRow> = conn
             .query_row(
                 "SELECT name, version, rules, routing_yaml, nodes_json, mihomo_template, singbox_template,
-                        token_enc, token_hash, updated_at, updated_by
+                        dae_template, token_enc, token_hash, updated_at, updated_by
                  FROM proxy_subscriptions WHERE name = ?1",
                 params![name],
                 |r| {
@@ -1000,6 +1024,7 @@ impl Db {
                         r.get(8)?,
                         r.get(9)?,
                         r.get(10)?,
+                        r.get(11)?,
                     ))
                 },
             )
@@ -1014,7 +1039,7 @@ impl Db {
         let raw: Option<SubRow> = conn
             .query_row(
                 "SELECT name, version, rules, routing_yaml, nodes_json, mihomo_template, singbox_template,
-                        token_enc, token_hash, updated_at, updated_by
+                        dae_template, token_enc, token_hash, updated_at, updated_by
                  FROM proxy_subscriptions WHERE token_hash = ?1",
                 params![hash],
                 |r| {
@@ -1030,6 +1055,7 @@ impl Db {
                         r.get(8)?,
                         r.get(9)?,
                         r.get(10)?,
+                        r.get(11)?,
                     ))
                 },
             )
@@ -1047,6 +1073,7 @@ impl Db {
         nodes: Option<&NodeSelection>,
         mihomo_template: Option<&str>,
         singbox_template: Option<&str>,
+        dae_template: Option<&str>,
         author: &str,
     ) -> Result<(StoredSubscription, String)> {
         if !is_valid_sub_name(name) {
@@ -1068,12 +1095,13 @@ impl Db {
         let r_yaml = routing_yaml.filter(|s| !s.trim().is_empty());
         let m_tpl = normalize_sub_template_override(mihomo_template);
         let s_tpl = normalize_sub_template_override(singbox_template);
+        let d_tpl = normalize_sub_template_override(dae_template);
         let conn = self.conn.lock().unwrap();
         conn.execute(
             "INSERT INTO proxy_subscriptions
                (name, rules, routing_yaml, nodes_json, mihomo_template, singbox_template,
-                token_hash, token_enc, version, updated_at, updated_by)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1, ?9, ?10)",
+                dae_template, token_hash, token_enc, version, updated_at, updated_by)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 1, ?10, ?11)",
             params![
                 name,
                 rules_name,
@@ -1081,6 +1109,7 @@ impl Db {
                 nodes_json,
                 m_tpl,
                 s_tpl,
+                d_tpl,
                 token_hash,
                 token_enc,
                 now,
@@ -1103,6 +1132,7 @@ impl Db {
                 nodes: nodes.filter(|n| !n.is_empty()).cloned(),
                 mihomo_template: m_tpl,
                 singbox_template: s_tpl,
+                dae_template: d_tpl,
                 token_prefix,
                 token: Some(token.clone()),
                 updated_at: now,
@@ -1121,6 +1151,7 @@ impl Db {
         nodes: Option<Option<&NodeSelection>>,
         mihomo_template: Option<Option<&str>>,
         singbox_template: Option<Option<&str>>,
+        dae_template: Option<Option<&str>>,
         author: &str,
     ) -> Result<Option<StoredSubscription>> {
         let Some(cur) = self.get_subscription(name)? else {
@@ -1151,6 +1182,10 @@ impl Db {
             Some(opt) => normalize_sub_template_override(opt),
             None => cur.singbox_template,
         };
+        let next_dae_tpl = match dae_template {
+            Some(opt) => normalize_sub_template_override(opt),
+            None => cur.dae_template,
+        };
         let nodes_json = next_nodes
             .as_ref()
             .map(serde_json::to_string)
@@ -1161,15 +1196,16 @@ impl Db {
         conn.execute(
             "UPDATE proxy_subscriptions
              SET rules = ?1, routing_yaml = ?2, nodes_json = ?3,
-                 mihomo_template = ?4, singbox_template = ?5,
-                 version = ?6, updated_at = ?7, updated_by = ?8
-             WHERE name = ?9",
+                 mihomo_template = ?4, singbox_template = ?5, dae_template = ?6,
+                 version = ?7, updated_at = ?8, updated_by = ?9
+             WHERE name = ?10",
             params![
                 next_rules,
                 next_routing,
                 nodes_json,
                 next_mihomo_tpl,
                 next_singbox_tpl,
+                next_dae_tpl,
                 next_ver,
                 now,
                 author,
@@ -1184,6 +1220,7 @@ impl Db {
             nodes: next_nodes,
             mihomo_template: next_mihomo_tpl,
             singbox_template: next_singbox_tpl,
+            dae_template: next_dae_tpl,
             token_prefix: cur.token_prefix,
             token: cur.token,
             updated_at: now,
@@ -1842,7 +1879,7 @@ mod tests {
         assert_eq!(fetched.tags, vec!["hk"]);
 
         let (sub, tok) = db
-            .create_subscription("main", "default", None, None, None, None, "admin")
+            .create_subscription("main", "default", None, None, None, None, None, "admin")
             .unwrap();
         assert_eq!(sub.name, "main");
         assert!(db.find_subscription_by_token(&tok).unwrap().is_some());
@@ -1902,8 +1939,15 @@ mod tests {
             .unwrap();
         db.put_file("proxy", "templates/home/sb.json", r#"{"log":{"level":"info"}}"#, "admin", None)
             .unwrap();
-        db.set_default_templates(Some(Some("templates/home/mh.yaml")), None, "admin")
+        db.put_file("proxy", "templates/home/router.dae", "global { log_level: info }\n", "admin", None)
             .unwrap();
+        db.set_default_templates(
+            Some(Some("templates/home/mh.yaml")),
+            None,
+            Some(Some("templates/home/router.dae")),
+            "admin",
+        )
+        .unwrap();
         db.create_subscription(
             "laptop",
             "default",
@@ -1911,6 +1955,7 @@ mod tests {
             None,
             Some("templates/home/mh.yaml"),
             Some("templates/home/sb.json"),
+            Some("templates/home/router.dae"),
             "admin",
         )
         .unwrap();
@@ -1921,18 +1966,24 @@ mod tests {
                 &[
                     ("templates/home/mh.yaml".into(), "templates/work/mh.yaml".into()),
                     ("templates/home/sb.json".into(), "templates/work/sb.json".into()),
+                    ("templates/home/router.dae".into(), "templates/work/router.dae".into()),
                 ],
                 true,
                 "admin",
             )
             .unwrap();
-        assert_eq!(updated, 3);
+        assert_eq!(updated, 5);
         assert_eq!(
             db.get_default_templates().unwrap().mihomo.as_deref(),
             Some("templates/work/mh.yaml")
         );
+        assert_eq!(
+            db.get_default_templates().unwrap().dae.as_deref(),
+            Some("templates/work/router.dae")
+        );
         let sub = db.get_subscription("laptop").unwrap().unwrap();
         assert_eq!(sub.mihomo_template.as_deref(), Some("templates/work/mh.yaml"));
         assert_eq!(sub.singbox_template.as_deref(), Some("templates/work/sb.json"));
+        assert_eq!(sub.dae_template.as_deref(), Some("templates/work/router.dae"));
     }
 }

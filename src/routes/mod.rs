@@ -10,7 +10,7 @@ use crate::config::{AppConfig, CookieSecureMode};
 use crate::db::Db;
 use crate::lists::{collect_rule_sets, RuleSetEntry};
 use crate::oidc::{self, OidcDiscoveryCache};
-use crate::render::{mihomo::render_mihomo, singbox::render_singbox, RenderContext};
+use crate::render::{dae::render_dae, mihomo::render_mihomo, singbox::render_singbox, RenderContext};
 use crate::schema::{select_nodes, ProxyNode, RulesFile};
 use crate::srs::SrsCompiler;
 use crate::templates::{resolve_template_content, TemplateClient};
@@ -58,6 +58,7 @@ pub struct SubscriptionRenderMeta {
 type SubBundle = (
     Vec<ProxyNode>,
     RulesFile,
+    String,
     String,
     String,
     BTreeMap<String, RuleSetEntry>,
@@ -221,6 +222,12 @@ impl AppState {
             defaults.singbox.as_deref(),
             &files,
         )?;
+        let (_, base_dae) = resolve_template_content(
+            TemplateClient::Dae,
+            sub.dae_template.as_deref(),
+            defaults.dae.as_deref(),
+            &files,
+        )?;
 
         let rule_sets = collect_rule_sets(files.iter().map(|(k, v)| (k.as_str(), v.as_str())))?;
         let mut lists = BTreeMap::new();
@@ -229,7 +236,7 @@ impl AppState {
                 lists.insert(name.to_string(), c.clone());
             }
         }
-        Ok((nodes, rules, base_mihomo, base_singbox, rule_sets, lists, meta))
+        Ok((nodes, rules, base_mihomo, base_singbox, base_dae, rule_sets, lists, meta))
     }
 
     pub fn render_for_subscription_with_meta(
@@ -240,13 +247,14 @@ impl AppState {
         mirror_origin: Option<&str>,
         singbox_http_clients: bool,
     ) -> Result<(String, SubscriptionRenderMeta)> {
-        let (nodes, rules, base_mh, base_sb, rule_sets, lists, meta) =
+        let (nodes, rules, base_mh, base_sb, base_dae, rule_sets, lists, meta) =
             self.load_sub_bundle(sub_name, None)?;
         let ctx = RenderContext {
             nodes: &nodes,
             rules: &rules,
             base_mihomo_yaml: &base_mh,
             base_singbox_json: &base_sb,
+            base_dae: &base_dae,
             rule_sets: &rule_sets,
             lists: &lists,
             list_base_url,
@@ -257,6 +265,7 @@ impl AppState {
         let rendered = match target {
             "mihomo" => render_mihomo(&ctx)?,
             "singbox" => render_singbox(&ctx)?,
+            "dae" => render_dae(&ctx)?,
             other => bail!("unknown target {other}"),
         };
         Ok((rendered, meta))
@@ -309,6 +318,12 @@ impl AppState {
             defaults.singbox.as_deref(),
             &files,
         )?;
+        let (_, base_dae) = resolve_template_content(
+            TemplateClient::Dae,
+            None,
+            defaults.dae.as_deref(),
+            &files,
+        )?;
         let rule_sets = collect_rule_sets(files.iter().map(|(k, v)| (k.as_str(), v.as_str())))?;
         let mut lists = BTreeMap::new();
         for (p, c) in &files {
@@ -321,6 +336,7 @@ impl AppState {
             rules: &rules,
             base_mihomo_yaml: &base_mh,
             base_singbox_json: &base_sb,
+            base_dae: &base_dae,
             rule_sets: &rule_sets,
             lists: &lists,
             list_base_url,
@@ -331,6 +347,7 @@ impl AppState {
         match target {
             "mihomo" => render_mihomo(&ctx),
             "singbox" => render_singbox(&ctx),
+            "dae" => render_dae(&ctx),
             other => bail!("unknown target {other}"),
         }
     }
@@ -881,6 +898,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/dotfiles/{token}/raw/{*path}", get(public::dotfiles_raw))
         .route("/{token}/mihomo", get(public::sub_mihomo))
         .route("/{token}/singbox", get(public::sub_singbox))
+        .route("/{token}/dae", get(public::sub_dae))
         .route("/{token}/lists/{*rest}", get(public::sub_list))
         .route("/auth/login", get(oidc_login))
         .route("/auth/callback", get(oidc_callback))
@@ -928,7 +946,7 @@ mod tests {
                 },
                 SpaceConfig {
                     name: "dotfiles".into(),
-                    paths: vec!["common/".into(), "linux/".into()],
+                    paths: vec!["common/".into(), "linux/".into(), "openwrt/".into()],
                     validate: "none".into(),
                 },
             ],
@@ -1409,8 +1427,9 @@ mod tests {
                 .unwrap(),
         )
         .await;
-        assert_eq!(tpls["builtIn"].as_array().unwrap().len(), 2);
+        assert_eq!(tpls["builtIn"].as_array().unwrap().len(), 3);
         assert!(tpls["defaults"]["mihomo"].is_null());
+        assert!(tpls["defaults"]["dae"].is_null());
 
         // 2. Built-in templates under templates/base/ are read-only (403 on PUT/DELETE)
         let r = with_json(
@@ -2467,5 +2486,277 @@ proxies:
             .await
             .unwrap();
         assert_eq!(r_del.status(), 200);
+    }
+
+    #[tokio::test]
+    async fn dae_subscription_endpoints_templates_and_openwrt_dotfiles_flow() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = test_state(tmp.path());
+        state
+            .db
+            .put_file(
+                "sub",
+                "rules/default.yaml",
+                "groups:\n  - name: Proxy\n    type: select\n    include: '.*'\nrules:\n  - { ip_is_private: true, target: DIRECT }\n  - { domain_suffix: [github.com], target: Proxy }\nfinal: Proxy\n",
+                "test",
+                None,
+            )
+            .unwrap();
+        let node: crate::schema::ProxyNode = serde_json::from_value(json!({
+            "name": "JP 01",
+            "type": "ss",
+            "server": "1.2.3.4",
+            "port": 8388,
+            "method": "aes-256-gcm",
+            "password": "secret"
+        }))
+        .unwrap();
+        state.db.create_node(node, &[], true, "test").unwrap();
+
+        let app = build_router(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let base = format!("http://{addr}");
+        let client = reqwest::Client::new();
+
+        let login = with_json(
+            client.post(format!("{base}/v1/login")),
+            json!({ "password": "secret-password" }),
+        )
+        .send()
+        .await
+        .unwrap();
+        let cookie = login
+            .headers()
+            .get(reqwest::header::SET_COOKIE)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+
+        // 1. Built-in dae template is read-only (403 on PUT/DELETE)
+        let r_ro = with_json(
+            client
+                .put(format!("{base}/v1/files?space=sub&path=templates/base/dae.dae"))
+                .header("Cookie", &cookie)
+                .header("X-Portal", "1"),
+            json!({ "content": "global {\n  log_level: warn\n}\n" }),
+        )
+        .send()
+        .await
+        .unwrap();
+        assert_eq!(r_ro.status(), 403);
+
+        // 2. Invalid .dae template rejected (400)
+        let r_bad = with_json(
+            client
+                .put(format!("{base}/v1/files?space=sub&path=templates/router/broken.dae"))
+                .header("Cookie", &cookie)
+                .header("X-Portal", "1"),
+            json!({ "content": "global {\n  log_level: warn\n" }),
+        )
+        .send()
+        .await
+        .unwrap();
+        assert_eq!(r_bad.status(), 400);
+
+        // 3. Valid custom .dae templates (global default & per-sub override)
+        let global_dae = "global {\n  tproxy_port: 12345\n  lan_interface: br-lan\n  wan_interface: auto\n  log_level: warn\n}\n";
+        let custom_dae = "global {\n  tproxy_port: 54321\n  lan_interface: br-lan\n  wan_interface: eth0\n  log_level: debug\n}\n";
+        for (p, c) in [
+            ("templates/router/global.dae", global_dae),
+            ("templates/router/ax6000.dae", custom_dae),
+        ] {
+            let r = with_json(
+                client
+                    .put(format!("{base}/v1/files?space=sub&path={p}"))
+                    .header("Cookie", &cookie)
+                    .header("X-Portal", "1"),
+                json!({ "content": c }),
+            )
+            .send()
+            .await
+            .unwrap();
+            assert_eq!(r.status(), 200, "failed creating {p}");
+        }
+
+        // Set global default dae template
+        let r_def = with_json(
+            client
+                .put(format!("{base}/v1/templates/defaults"))
+                .header("Cookie", &cookie)
+                .header("X-Portal", "1"),
+            json!({ "dae": "templates/router/global.dae" }),
+        )
+        .send()
+        .await
+        .unwrap();
+        assert_eq!(r_def.status(), 200);
+
+        // Create subscription inheriting global dae template + one overriding to ax6000.dae
+        let sub_inh = read_json(
+            with_json(
+                client
+                    .post(format!("{base}/v1/subscriptions"))
+                    .header("Cookie", &cookie)
+                    .header("X-Portal", "1"),
+                json!({ "name": "router-inherit", "rules": "default" }),
+            )
+            .send()
+            .await
+            .unwrap(),
+        )
+        .await;
+        let tok_inh = sub_inh["token"].as_str().unwrap().to_string();
+        assert_eq!(
+            sub_inh["links"]["dae"].as_str().unwrap(),
+            format!("{base}/{tok_inh}/dae")
+        );
+
+        let sub_ov = read_json(
+            with_json(
+                client
+                    .post(format!("{base}/v1/subscriptions"))
+                    .header("Cookie", &cookie)
+                    .header("X-Portal", "1"),
+                json!({
+                    "name": "router-ax6000",
+                    "rules": "default",
+                    "daeTemplate": "templates/router/ax6000.dae",
+                }),
+            )
+            .send()
+            .await
+            .unwrap(),
+        )
+        .await;
+        let tok_ov = sub_ov["token"].as_str().unwrap().to_string();
+
+        // Deleting a referenced dae template is refused (400)
+        let r_del_guard = client
+            .delete(format!("{base}/v1/files?space=sub&path=templates/router/ax6000.dae"))
+            .header("Cookie", &cookie)
+            .header("X-Portal", "1")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_del_guard.status(), 400);
+
+        // 4. Explicit /<token>/dae uses global default template for inherit sub
+        let r_dae = client
+            .get(format!("{base}/{tok_inh}/dae"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_dae.status(), 200);
+        assert!(r_dae
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with("text/plain"));
+        let cd_dae = r_dae
+            .headers()
+            .get(reqwest::header::CONTENT_DISPOSITION)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+        assert!(cd_dae.contains("router-inherit.dae"), "got {cd_dae}");
+        let body_inh = r_dae.text().await.unwrap();
+        assert!(body_inh.contains("tproxy_port: 12345"));
+        assert!(body_inh.contains("domain(suffix: 'github.com') -> proxy"));
+
+        // 5. Unified /<token> auto-detects dae & honk-core UAs, and ?target=dae overrides Clash UA
+        let r_ua_honk = client
+            .get(format!("{base}/{tok_ov}"))
+            .header("User-Agent", "honk-core/0.4.2")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_ua_honk.status(), 200);
+        let body_ov = r_ua_honk.text().await.unwrap();
+        assert!(body_ov.contains("tproxy_port: 54321"));
+        assert!(body_ov.contains("wan_interface: eth0"));
+
+        let r_q_dae = client
+            .get(format!("{base}/{tok_ov}?target=dae"))
+            .header("User-Agent", "clash-verge/v2.2.3")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_q_dae.status(), 200);
+        assert!(r_q_dae.text().await.unwrap().contains("tproxy_port: 54321"));
+
+        // 6. Preview endpoint supports format=dae
+        let prev = read_json(
+            client
+                .get(format!("{base}/v1/subscriptions/router-ax6000/preview?format=dae"))
+                .header("Cookie", &cookie)
+                .send()
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(prev["format"], "dae");
+        assert!(prev["content"].as_str().unwrap().contains("tproxy_port: 54321"));
+
+        // 7. OpenWrt standalone dotfiles layer: skips common/, serves TSV & root-relative install.sh
+        for (path, content) in [
+            ("common/.bashrc", "export FOO=1\n"),
+            ("openwrt/etc/config/dothub-sync", "config main 'main'\n"),
+        ] {
+            let r = with_json(
+                client
+                    .put(format!("{base}/v1/files?space=dotfiles&path={path}"))
+                    .header("Cookie", &cookie)
+                    .header("X-Portal", "1"),
+                json!({ "content": content }),
+            )
+            .send()
+            .await
+            .unwrap();
+            assert_eq!(r.status(), 200);
+        }
+
+        let df_tok = read_json(
+            with_json(
+                client
+                    .post(format!("{base}/v1/dotfiles/tokens"))
+                    .header("Cookie", &cookie)
+                    .header("X-Portal", "1"),
+                json!({ "name": "ax6000", "system": "openwrt" }),
+            )
+            .send()
+            .await
+            .unwrap(),
+        )
+        .await;
+        let tok = df_tok["token"].as_str().unwrap();
+
+        let tsv_resp = client
+            .get(format!("{base}/dotfiles/{tok}/manifest?format=tsv"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(tsv_resp.status(), 200);
+        let tsv = tsv_resp.text().await.unwrap();
+        assert!(tsv.contains("etc/config/dothub-sync\topenwrt/etc/config/dothub-sync\t"));
+        assert!(!tsv.contains(".bashrc"), "common/ must not leak into openwrt: {tsv}");
+
+        let sh_resp = client
+            .get(format!("{base}/dotfiles/{tok}/install.sh"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(sh_resp.status(), 200);
+        let sh = sh_resp.text().await.unwrap();
+        assert!(sh.contains(r#"DEST="/$TARGET""#));
+        assert!(sh.contains("uclient-fetch"));
     }
 }
