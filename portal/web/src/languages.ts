@@ -95,6 +95,8 @@ function detectBaseLanguage(lower: string, bare: string): string {
       return "json";
     case "toml":
       return "toml";
+    case "dae":
+      return "ini";
     case "sh":
     case "bash":
     case "zsh":

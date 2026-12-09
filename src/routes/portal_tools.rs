@@ -20,7 +20,7 @@ pub async fn list_dotfiles_tokens(State(state): State<AppState>, headers: Header
         return r;
     }
     let origin = state.origin_from_headers(&headers);
-    let mut systems_set: BTreeSet<String> = ["linux", "macos", "windows"]
+    let mut systems_set: BTreeSet<String> = ["linux", "macos", "windows", "openwrt"]
         .into_iter()
         .map(String::from)
         .collect();

@@ -31,9 +31,19 @@ pub fn is_safe_target(p: &str) -> bool {
     !p.split('/').any(|s| s.is_empty() || s == "." || s == "..")
 }
 
+/// Systems that represent standalone targets (e.g. OpenWrt router `/etc/...` files)
+/// and must not inherit desktop `common/` dotfiles.
+pub fn is_standalone_system(system: &str) -> bool {
+    system.eq_ignore_ascii_case("openwrt")
+}
+
 /// Resolve layered dotfiles for a token's `system`: `common/` < `<system>/` < `os/<system>/`.
+/// Standalone systems such as `openwrt` skip `common/` inheritance so desktop configs never leak onto routers.
 pub fn resolve_dotfiles(entries: &[FileEntry], system: &str) -> Vec<ResolvedDotfile> {
-    let mut prefixes = vec!["common/".to_string()];
+    let mut prefixes = Vec::new();
+    if !is_standalone_system(system) {
+        prefixes.push("common/".to_string());
+    }
     if is_valid_segment(system) && system != "common" {
         prefixes.push(format!("{system}/"));
         prefixes.push(format!("os/{system}/"));
@@ -82,17 +92,35 @@ fn ps_quote(s: &str) -> String {
 }
 
 pub fn render_install_sh(origin: &str, token: &str, system: &str) -> String {
+    let dest_expr = if is_standalone_system(system) {
+        r#"DEST="/$TARGET""#
+    } else {
+        r#"DEST="$HOME/$TARGET""#
+    };
     let mut lines = vec![
         "#!/usr/bin/env sh".to_string(),
         "set -eu".to_string(),
         format!("BASE={}", sh_quote(&format!("{origin}/d/{token}/{system}"))),
-        r#"TMP="$(mktemp)"
+        r#"fetch_file() {
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsSL "$1" -o "$2"
+  elif command -v uclient-fetch >/dev/null 2>&1; then
+    uclient-fetch -qO "$2" "$1"
+  elif command -v wget >/dev/null 2>&1; then
+    wget -qO "$2" "$1"
+  else
+    echo "error: neither curl, uclient-fetch, nor wget found" >&2
+    exit 1
+  fi
+}
+TMP="$(mktemp)"
 trap 'rm -f "$TMP"' EXIT
-curl -fsSL "$BASE/manifest.json?format=tsv" -o "$TMP"
+fetch_file "$BASE/manifest.json?format=tsv" "$TMP"
 while IFS="$(printf '\t')" read -r TARGET SOURCE SHA; do
-  [ -z "$TARGET" ] && continue
-  DEST="$HOME/$TARGET"
-  mkdir -p "$(dirname "$DEST")"
+  [ -z "$TARGET" ] && continue"#
+            .to_string(),
+        format!("  {dest_expr}"),
+        r#"  mkdir -p "$(dirname "$DEST")"
   if [ -f "$DEST" ] && command -v sha256sum >/dev/null 2>&1; then
     CUR="$(sha256sum "$DEST" | awk '{print $1}')"
     if [ "$CUR" = "$SHA" ]; then continue; fi
@@ -101,7 +129,7 @@ while IFS="$(printf '\t')" read -r TARGET SOURCE SHA; do
     if [ "$CUR" = "$SHA" ]; then continue; fi
   fi
   echo "sync $TARGET <- $SOURCE"
-  curl -fsSL "$BASE/raw/$SOURCE" -o "$DEST"
+  fetch_file "$BASE/raw/$SOURCE" "$DEST"
 done < "$TMP"
 echo "dotfiles synced.""#.to_string(),
     ];
@@ -150,3 +178,63 @@ pub fn build_tar(files: &BTreeMap<String, String>) -> Result<Vec<u8>> {
     }
     Ok(buf)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(path: &str, sha256: &str) -> FileEntry {
+        FileEntry {
+            path: path.into(),
+            content: String::new(),
+            sha256: sha256.into(),
+            version: 1,
+            updated_at: "2026-01-01T00:00:00Z".into(),
+            updated_by: "test".into(),
+        }
+    }
+
+    #[test]
+    fn openwrt_layer_skips_common_and_resolves_standalone_files() {
+        let entries = vec![
+            entry("common/.bashrc", "aaa"),
+            entry("common/etc/profile", "bbb"),
+            entry("linux/.bashrc", "ccc"),
+            entry("openwrt/etc/config/dothub-sync", "ddd"),
+            entry("openwrt/etc/honk/config.dae", "eee"),
+            entry("os/openwrt/etc/config/dothub-sync", "fff"),
+        ];
+
+        let openwrt = resolve_dotfiles(&entries, "openwrt");
+        let openwrt_targets: Vec<(&str, &str)> = openwrt
+            .iter()
+            .map(|f| (f.target.as_str(), f.source.as_str()))
+            .collect();
+        assert_eq!(
+            openwrt_targets,
+            vec![
+                ("etc/config/dothub-sync", "os/openwrt/etc/config/dothub-sync"),
+                ("etc/honk/config.dae", "openwrt/etc/honk/config.dae"),
+            ]
+        );
+
+        let linux = resolve_dotfiles(&entries, "linux");
+        assert!(linux.iter().any(|f| f.target == ".bashrc" && f.source == "linux/.bashrc"));
+        assert!(linux.iter().any(|f| f.target == "etc/profile" && f.source == "common/etc/profile"));
+    }
+
+    #[test]
+    fn install_sh_uses_root_dest_and_downloader_fallback_for_openwrt() {
+        let owrt = render_install_sh("https://hub.example.com", "tok123", "openwrt");
+        assert!(owrt.contains(r#"DEST="/$TARGET""#));
+        assert!(!owrt.contains(r#"DEST="$HOME/$TARGET""#));
+        assert!(owrt.contains("uclient-fetch"));
+        assert!(owrt.contains("curl -fsSL"));
+        assert!(owrt.contains("wget -qO"));
+
+        let linux = render_install_sh("https://hub.example.com", "tok123", "linux");
+        assert!(linux.contains(r#"DEST="$HOME/$TARGET""#));
+        assert!(!linux.contains(r#"DEST="/$TARGET""#));
+    }
+}
+

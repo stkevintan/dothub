@@ -26,7 +26,12 @@ import { FileTree } from "./ui/file-tree.js";
 import { Input } from "./ui/input.js";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select.js";
 
-const DEFAULT_SYSTEMS = ["macos", "linux", "windows"];
+const DEFAULT_SYSTEMS = ["macos", "linux", "windows", "openwrt"];
+const STANDALONE_SYSTEMS = new Set(["openwrt"]);
+
+function isStandaloneSystem(sys: string): boolean {
+  return STANDALONE_SYSTEMS.has(sys.toLowerCase());
+}
 
 function systemOf(path: string, systems: string[]): string | undefined {
   const first = path.split("/")[0] ?? "";
@@ -176,6 +181,10 @@ export function DotfilesView({ onStatus, onDirtyChange }: DotfilesViewProps) {
       for (const f of commonFiles) {
         out.push({ file: f, rel: stripLayer(f.path, "common"), prefix: "common/" });
       }
+    } else if (isStandaloneSystem(layer)) {
+      for (const f of layerFiles) {
+        out.push({ file: f, rel: stripLayer(f.path, layer), prefix: `${layer}/` });
+      }
     } else {
       const overridden = new Set(layerFiles.map((f) => stripLayer(f.path, layer)));
       for (const f of layerFiles) {
@@ -201,7 +210,12 @@ export function DotfilesView({ onStatus, onDirtyChange }: DotfilesViewProps) {
     const nodes: ExplorerTreeNode[] = [
       {
         key: "sec:layer",
-        label: layer === "common" ? "COMMON (SHARED)" : `${layer.toUpperCase()} (EFFECTIVE)`,
+        label:
+          layer === "common"
+            ? "COMMON (SHARED)"
+            : isStandaloneSystem(layer)
+              ? `${layer.toUpperCase()} (STANDALONE · /)`
+              : `${layer.toUpperCase()} (EFFECTIVE)`,
         selectable: false,
         data: { kind: "section", section: "routing", dir: `${layer}/`, count: effectiveEntries.length },
         children: buildRelativeTreeNodes(effectiveEntries, `${layer}:`),
@@ -569,7 +583,7 @@ export function DotfilesView({ onStatus, onDirtyChange }: DotfilesViewProps) {
                     {dirty && <Badge variant="warning">unsaved</Badge>}
                   </div>
                   <div className="flex items-center gap-1.5">
-                    {layer !== "common" && current.path.startsWith("common/") && (
+                    {layer !== "common" && !isStandaloneSystem(layer) && current.path.startsWith("common/") && (
                       <Button variant="outline" size="xs" onClick={() => overrideInLayer(current.path)}>
                         Override for {layer}
                       </Button>
@@ -617,7 +631,7 @@ export function DotfilesView({ onStatus, onDirtyChange }: DotfilesViewProps) {
               <div>
                 <h2 className="text-base font-semibold">Dotfiles Sync Tokens ({tokens.length})</h2>
                 <p className="text-xs text-muted-foreground">
-                  One-command bootstrap for each machine. Each token serves <code className="font-mono">common/*</code> merged with its OS layer.
+                  One-command bootstrap for each machine. Desktop layers merge <code className="font-mono">common/*</code> with their OS layer into <code className="font-mono">$HOME</code>; <code className="font-mono">openwrt</code> is standalone and syncs <code className="font-mono">openwrt/*</code> under <code className="font-mono">/</code>.
                 </p>
               </div>
               <Button
@@ -645,14 +659,16 @@ export function DotfilesView({ onStatus, onDirtyChange }: DotfilesViewProps) {
                       Updated {new Date(t.updated_at).toLocaleString()} by {t.updated_by}
                     </p>
                     <div className="mt-2 flex flex-wrap gap-1.5">
-                      <Button variant="outline" size="xs" onClick={() => copy(t.installSh, `${t.name} curl command`)}>
+                      <Button variant="outline" size="xs" onClick={() => copy(t.installSh, `${t.name} install command`)}>
                         <Copy className="h-3 w-3" />
-                        Copy curl | sh
+                        {isStandaloneSystem(t.system) ? "Copy sh install" : "Copy curl | sh"}
                       </Button>
-                      <Button variant="outline" size="xs" onClick={() => copy(t.installPs1, `${t.name} PowerShell command`)}>
-                        <Copy className="h-3 w-3" />
-                        Copy PowerShell
-                      </Button>
+                      {!isStandaloneSystem(t.system) && (
+                        <Button variant="outline" size="xs" onClick={() => copy(t.installPs1, `${t.name} PowerShell command`)}>
+                          <Copy className="h-3 w-3" />
+                          Copy PowerShell
+                        </Button>
+                      )}
                       <Button variant="ghost" size="xs" onClick={() => copy(t.manifestUrl, `${t.name} manifest URL`)}>
                         Manifest URL
                       </Button>
@@ -732,7 +748,7 @@ export function DotfilesView({ onStatus, onDirtyChange }: DotfilesViewProps) {
           <Input
             value={newPath}
             onChange={(e) => setNewPath(e.target.value)}
-            placeholder="e.g. .gitconfig or .config/nvim/init.lua"
+            placeholder={isStandaloneSystem(layer) ? "e.g. etc/config/firewall or etc/dropbear/authorized_keys" : "e.g. .gitconfig or .config/nvim/init.lua"}
             autoFocus
             onKeyDown={(e) => {
               if (e.key === "Enter" && newPath.trim()) createFile();

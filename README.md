@@ -4,7 +4,7 @@
 
 # DotHub
 
-A self-hosted web portal for managing **proxy subscriptions** (Mihomo / sing-box) and **cross-platform dotfiles** in one place.
+A self-hosted web portal for managing **proxy subscriptions** (Mihomo / sing-box / dae) and **cross-platform dotfiles** (including OpenWrt) in one place.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/architecture-dark.svg" />
@@ -48,10 +48,10 @@ dothub.example.com {
 
 ## Usage
 
-### 1. Proxy Subscriptions (Mihomo & sing-box)
+### 1. Proxy Subscriptions (Mihomo, sing-box & dae)
 
 1. **Add Local Nodes or Remote Sources** — Open **Nodes** to paste individual proxy links (`vless://`, `hysteria2://`, `trojan://`, `ss://`, etc.) with optional tags, or switch to **Remote Sources** to pull upstream Base64 / Clash YAML / sing-box subscriptions with scheduled auto-refresh, invalid/info node filtering, include/exclude regex, name prefix & regex renaming, and automatic `Subscription-Userinfo` traffic header passthrough/merging.
-2. **Create a Subscription** — Open **Subs → + New Subscription**, choose nodes by name or tags, and use **Auto URL** (`/<token>`, auto-detects Mihomo or sing-box by client `User-Agent`, or override with `?target=mihomo|singbox`), **Import Clash** / **Import sing-box** one-click deep links, explicit **Mihomo URL** / **sing-box URL**, or **QR Code** (responses include `Content-Disposition` so clients display the subscription name automatically).
+2. **Create a Subscription** — Open **Subs → + New Subscription**, choose nodes by name or tags, and use **Auto URL** (`/<token>`, auto-detects Mihomo, sing-box, or dae / honk-core by client `User-Agent`, or override with `?target=mihomo|singbox|dae`), **Import Clash** / **Import sing-box** one-click deep links, explicit **Mihomo URL** / **sing-box URL** / **dae URL**, or **QR Code** (responses include `Content-Disposition` so clients display the subscription name automatically).
 
 ![Subscriptions](docs/assets/screenshot-subscriptions.png)
 
@@ -61,8 +61,8 @@ dothub.example.com {
 
 ### 2. Dotfiles Sync
 
-1. **Organize by OS Layer** — Open **Dotfiles** and place shared files under `common/` and OS-specific overrides under `macos/`, `linux/`, or `windows/`.
-2. **Bootstrap Any Machine** — Open **Dotfiles → Sync Tokens → + New Token**, pick the OS layer, and run the copied one-liner on your machine (`curl | sh` on macOS/Linux or PowerShell on Windows). Files sync automatically in the background.
+1. **Organize by OS Layer** — Open **Dotfiles** and place shared files under `common/` and OS-specific overrides under `macos/`, `linux/`, or `windows/`. Use the standalone `openwrt/` layer for router configs (skips desktop `common/` inheritance and installs root-relative `/$TARGET` paths, pairing seamlessly with `luci-app-dothub-sync`).
+2. **Bootstrap Any Machine** — Open **Dotfiles → Sync Tokens → + New Token**, pick the OS layer, and run the copied one-liner on your machine (`curl | sh` on macOS/Linux/OpenWrt with `uclient-fetch`/`wget` fallback, or PowerShell on Windows). Files sync automatically in the background.
 
 ![Dotfiles Sync](docs/assets/screenshot-dotfiles.png)
 

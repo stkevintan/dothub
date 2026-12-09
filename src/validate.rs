@@ -28,6 +28,9 @@ pub fn validate_template_content(path: &str, client: TemplateClient, content: &s
                 bail!("{path} must be a JSON object");
             }
         }
+        TemplateClient::Dae => {
+            crate::render::dae::validate_dae_template(path, content)?;
+        }
     }
     Ok(())
 }
@@ -47,7 +50,7 @@ pub fn validate_sub_file(
     }
     if is_template_path(path) {
         let Some(client) = template_client_for_path(path) else {
-            bail!("templates/ files must end with .yaml, .yml (Mihomo) or .json (sing-box)");
+            bail!("templates/ files must end with .yaml, .yml (Mihomo), .json (sing-box), or .dae (dae)");
         };
         validate_template_content(path, client, content)?;
         if client == TemplateClient::Mihomo {
@@ -117,6 +120,10 @@ pub fn validate_sub_file(
         validate_template_content(path, TemplateClient::Singbox, content)?;
         return Ok(());
     }
+    if path == "base/dae.dae" {
+        validate_template_content(path, TemplateClient::Dae, content)?;
+        return Ok(());
+    }
     Ok(())
 }
 
@@ -137,6 +144,7 @@ pub fn validate_rules_against_files_with_base(
         rules: rf,
         base_mihomo_yaml: "{}",
         base_singbox_json: "{}",
+        base_dae: "",
         rule_sets: &rule_sets,
         lists: &lists,
         list_base_url: None,
@@ -203,13 +211,15 @@ pub fn validate_sub_mutations_with_renames(
             let from_client = template_client_for_path(from);
             let to_client = template_client_for_path(to);
             if is_template_path(to) && to_client.is_none() {
-                bail!("templates/ files must end with .yaml, .yml (Mihomo) or .json (sing-box)");
+                bail!("templates/ files must end with .yaml, .yml (Mihomo), .json (sing-box), or .dae (dae)");
             }
             let referenced = defaults.mihomo.as_deref() == Some(from.as_str())
                 || defaults.singbox.as_deref() == Some(from.as_str())
+                || defaults.dae.as_deref() == Some(from.as_str())
                 || subs.iter().any(|s| {
                     s.mihomo_template.as_deref() == Some(from.as_str())
                         || s.singbox_template.as_deref() == Some(from.as_str())
+                        || s.dae_template.as_deref() == Some(from.as_str())
                 });
             if referenced && (!is_template_path(to) || from_client != to_client) {
                 bail!(
@@ -232,9 +242,13 @@ pub fn validate_sub_mutations_with_renames(
         if defaults.singbox.as_deref() == Some(p.as_str()) {
             refs.push("global default sing-box template".to_string());
         }
+        if defaults.dae.as_deref() == Some(p.as_str()) {
+            refs.push("global default dae template".to_string());
+        }
         for s in &subs {
             if s.mihomo_template.as_deref() == Some(p.as_str())
                 || s.singbox_template.as_deref() == Some(p.as_str())
+                || s.dae_template.as_deref() == Some(p.as_str())
             {
                 refs.push(format!("subscription \"{}\"", s.name));
             }
@@ -256,6 +270,11 @@ pub fn validate_sub_mutations_with_renames(
                 *s = (*next).to_string();
             }
         }
+        if let Some(ref mut d) = defaults.dae {
+            if let Some(next) = rename_map.get(d.as_str()) {
+                *d = (*next).to_string();
+            }
+        }
         for sub in &mut subs {
             if let Some(ref mut m) = sub.mihomo_template {
                 if let Some(next) = rename_map.get(m.as_str()) {
@@ -265,6 +284,11 @@ pub fn validate_sub_mutations_with_renames(
             if let Some(ref mut s) = sub.singbox_template {
                 if let Some(next) = rename_map.get(s.as_str()) {
                     *s = (*next).to_string();
+                }
+            }
+            if let Some(ref mut d) = sub.dae_template {
+                if let Some(next) = rename_map.get(d.as_str()) {
+                    *d = (*next).to_string();
                 }
             }
         }
@@ -310,6 +334,13 @@ fn validate_all_subscriptions_and_rules(
             TemplateClient::Singbox,
             s.singbox_template.as_deref(),
             defaults.singbox.as_deref(),
+            files,
+        )
+        .map_err(|e| anyhow!("subscription \"{}\" would break: {e}", s.name))?;
+        let _ = resolve_template_content(
+            TemplateClient::Dae,
+            s.dae_template.as_deref(),
+            defaults.dae.as_deref(),
             files,
         )
         .map_err(|e| anyhow!("subscription \"{}\" would break: {e}", s.name))?;
@@ -379,12 +410,13 @@ fn is_rules_file_referenced(rules_name: &str, subs: &[StoredSubscription]) -> bo
         .any(|sub| sub.routing_yaml.is_none() && sub.rules == rules_name)
 }
 
-/// Validate changing the global default Mihomo/sing-box templates before saving.
+/// Validate changing the global default Mihomo/sing-box/dae templates before saving.
 pub fn validate_default_templates_update(
     db: &Db,
     sub_space: &str,
     next_mihomo: Option<Option<&str>>,
     next_singbox: Option<Option<&str>>,
+    next_dae: Option<Option<&str>>,
 ) -> Result<()> {
     let files = db.get_all_files(sub_space)?;
     let before_defaults = db.get_default_templates()?;
@@ -403,6 +435,13 @@ pub fn validate_default_templates_update(
         }
         defaults.singbox = norm;
     }
+    if let Some(opt) = next_dae {
+        let norm = normalize_default_template(TemplateClient::Dae, opt);
+        if let Some(ref p) = norm {
+            validate_template_ref(TemplateClient::Dae, p, &files)?;
+        }
+        defaults.dae = norm;
+    }
     let subs = db.list_subscriptions()?;
     let empty = BTreeMap::new();
     validate_all_subscriptions_and_rules(
@@ -416,6 +455,7 @@ pub fn validate_default_templates_update(
 }
 
 /// Validate per-subscription template overrides and routing compatibility.
+#[allow(clippy::too_many_arguments)]
 pub fn validate_subscription_templates_and_routing(
     db: &Db,
     sub_space: &str,
@@ -423,18 +463,23 @@ pub fn validate_subscription_templates_and_routing(
     routing_yaml: Option<&str>,
     mihomo_template: Option<&str>,
     singbox_template: Option<&str>,
+    dae_template: Option<&str>,
 ) -> Result<()> {
     let files = db.get_all_files(sub_space)?;
     let defaults = db.get_default_templates()?;
 
     let m_override = normalize_sub_template_override(mihomo_template);
     let s_override = normalize_sub_template_override(singbox_template);
+    let d_override = normalize_sub_template_override(dae_template);
 
     if let Some(ref p) = m_override {
         validate_template_ref(TemplateClient::Mihomo, p, &files)?;
     }
     if let Some(ref p) = s_override {
         validate_template_ref(TemplateClient::Singbox, p, &files)?;
+    }
+    if let Some(ref p) = d_override {
+        validate_template_ref(TemplateClient::Dae, p, &files)?;
     }
 
     let (_, eff_mihomo) = resolve_template_content(
@@ -545,7 +590,7 @@ mod tests {
             None,
         )
         .unwrap();
-        db.set_default_templates(Some(Some("templates/work/mihomo.yaml")), None, "admin")
+        db.set_default_templates(Some(Some("templates/work/mihomo.yaml")), None, None, "admin")
             .unwrap();
         db.create_subscription(
             "office",
@@ -553,6 +598,7 @@ mod tests {
             None,
             None,
             Some("templates/work/mihomo.yaml"),
+            None,
             None,
             "admin",
         )
@@ -650,6 +696,7 @@ mod tests {
             None,
             Some("templates/work.yaml"),
             None,
+            None,
             "admin",
         )
         .unwrap();
@@ -664,7 +711,7 @@ mod tests {
 
         // Updating global default (staying on built-in base) also succeeds while all referencing
         // subscriptions override their Mihomo template.
-        validate_default_templates_update(&db, "proxy", Some(None), None).unwrap();
+        validate_default_templates_update(&db, "proxy", Some(None), None, None).unwrap();
 
         // Dropping `corp` from templates/work.yaml still fails because `office` depends on it.
         let err = validate_sub_file(
@@ -704,7 +751,7 @@ mod tests {
             "proxy",
         )
         .unwrap();
-        validate_default_templates_update(&db, "proxy", Some(None), None).unwrap();
+        validate_default_templates_update(&db, "proxy", Some(None), None, None).unwrap();
     }
 }
 
