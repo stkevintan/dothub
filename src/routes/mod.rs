@@ -27,6 +27,7 @@ use serde_json::json;
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, RwLock};
+use tower::ServiceExt;
 use tower_http::services::ServeDir;
 use tower_http::trace::TraceLayer;
 
@@ -683,10 +684,49 @@ async fn healthz() -> &'static str {
     "ok"
 }
 
-pub fn build_router(state: AppState) -> Router {
-    let static_dir = state.config.static_dir.clone();
-    let spa = ServeDir::new(&static_dir);
+async fn spa_or_sub_auto(State(state): State<AppState>, req: axum::extract::Request) -> Response {
+    let is_head = *req.method() == Method::HEAD;
+    if matches!(*req.method(), Method::GET | Method::HEAD) {
+        let path = req.uri().path();
+        if let Some(token) = path.strip_prefix('/') {
+            if !token.is_empty() && !token.contains('/') && !token.contains('.') {
+                match state.db.find_subscription_by_token(token) {
+                    Ok(Some(sub)) => {
+                        let target_param = req.uri().query().and_then(|q| {
+                            url::form_urlencoded::parse(q.as_bytes())
+                                .find(|(k, _)| k == "target")
+                                .map(|(_, v)| v.into_owned())
+                        });
+                        let resp = public::sub_auto_for_loaded(
+                            &state,
+                            &sub,
+                            token,
+                            target_param.as_deref(),
+                            req.headers(),
+                        );
+                        if is_head {
+                            let (parts, _) = resp.into_parts();
+                            return Response::from_parts(parts, axum::body::Body::empty());
+                        }
+                        return resp;
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        tracing::error!("find_subscription_by_token failed: {e}");
+                        return (StatusCode::INTERNAL_SERVER_ERROR, "internal error").into_response();
+                    }
+                }
+            }
+        }
+    }
+    let spa = ServeDir::new(&state.config.static_dir);
+    match spa.oneshot(req).await {
+        Ok(resp) => resp.into_response(),
+        Err(infallible) => match infallible {},
+    }
+}
 
+pub fn build_router(state: AppState) -> Router {
     let api = Router::new()
         .route("/login", post(api_login))
         .route("/setup", post(api_setup))
@@ -779,7 +819,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/ui", get(|| async { Redirect::temporary("/") }))
         .route("/ui/{*rest}", get(|| async { Redirect::temporary("/") }))
         .nest("/v1", api)
-        .fallback_service(spa)
+        .fallback(spa_or_sub_auto)
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }
@@ -1972,5 +2012,186 @@ mod tests {
             .to_str()
             .unwrap();
         assert!(c_https.contains("; Secure"), "got {c_https}");
+    }
+
+    #[tokio::test]
+    async fn unified_subscription_url_ua_and_content_disposition() {
+        let tmp = tempfile::tempdir().unwrap();
+        let static_dir = tmp.path().join("portal");
+        std::fs::create_dir_all(&static_dir).unwrap();
+        std::fs::write(static_dir.join("index.html"), "<html>ok</html>").unwrap();
+        std::fs::write(static_dir.join("favicon.ico"), "ico-bytes").unwrap();
+
+        let state = test_state(tmp.path());
+        state
+            .db
+            .put_file(
+                "sub",
+                "rules/default.yaml",
+                "groups:\n  - name: Proxy\n    type: select\n    include: '.*'\nrules:\n  - { ip_is_private: true, target: DIRECT }\nfinal: Proxy\n",
+                "test",
+                None,
+            )
+            .unwrap();
+        let node: crate::schema::ProxyNode = serde_json::from_value(json!({
+            "name": "hk-1",
+            "type": "ss",
+            "server": "1.2.3.4",
+            "port": 443,
+            "method": "aes-256-gcm",
+            "password": "pw"
+        }))
+        .unwrap();
+        state.db.create_node(node, &[], true, "test").unwrap();
+
+        let app = build_router(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let base = format!("http://{addr}");
+        let client = reqwest::Client::new();
+
+        // Static SPA files are not shadowed
+        let root = client.get(format!("{base}/")).send().await.unwrap();
+        assert_eq!(root.status(), 200);
+        assert_eq!(root.text().await.unwrap(), "<html>ok</html>");
+        let fav = client.get(format!("{base}/favicon.ico")).send().await.unwrap();
+        assert_eq!(fav.status(), 200);
+        assert_eq!(fav.text().await.unwrap(), "ico-bytes");
+
+        // Login and create subscription with CJK name
+        let login = with_json(
+            client.post(format!("{base}/v1/login")),
+            json!({ "password": "secret-password" }),
+        )
+        .send()
+        .await
+        .unwrap();
+        let cookie = login
+            .headers()
+            .get(reqwest::header::SET_COOKIE)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+
+        let created = read_json(
+            with_json(
+                client
+                    .post(format!("{base}/v1/subscriptions"))
+                    .header("Cookie", &cookie)
+                    .header("X-Portal", "1"),
+                json!({ "name": "香港专线", "rules": "default" }),
+            )
+            .send()
+            .await
+            .unwrap(),
+        )
+        .await;
+        let token = created["token"].as_str().unwrap();
+        assert_eq!(created["links"]["auto"].as_str().unwrap(), format!("{base}/{token}"));
+
+        // Clash UA -> Mihomo YAML + Content-Disposition + Vary
+        let r_clash = client
+            .get(format!("{base}/{token}"))
+            .header("User-Agent", "clash-verge/v2.2.3")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_clash.status(), 200);
+        assert!(r_clash
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with("text/yaml"));
+        assert_eq!(
+            r_clash.headers().get(reqwest::header::VARY).unwrap().to_str().unwrap(),
+            "User-Agent"
+        );
+        let cd_clash = r_clash
+            .headers()
+            .get(reqwest::header::CONTENT_DISPOSITION)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+        assert!(cd_clash.contains("filename=\"dothub.yaml\""), "got {cd_clash}");
+        assert!(cd_clash.contains("filename*=UTF-8''%E9%A6%99%E6%B8%AF%E4%B8%93%E7%BA%BF.yaml"), "got {cd_clash}");
+        let yaml_body = r_clash.text().await.unwrap();
+        assert!(yaml_body.contains("proxies:"));
+
+        // sing-box UA -> sing-box JSON + Content-Disposition
+        let r_sb = client
+            .get(format!("{base}/{token}"))
+            .header("User-Agent", "SFA/1.14.6 (606; sing-box 1.14.6; language en)")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_sb.status(), 200);
+        assert!(r_sb
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with("application/json"));
+        let cd_sb = r_sb
+            .headers()
+            .get(reqwest::header::CONTENT_DISPOSITION)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+        assert!(cd_sb.contains("filename*=UTF-8''%E9%A6%99%E6%B8%AF%E4%B8%93%E7%BA%BF.json"), "got {cd_sb}");
+        let sb_json = read_json(r_sb).await;
+        assert!(sb_json["outbounds"].is_array());
+
+        // ?target=singbox overrides Clash UA; unknown target returns 400
+        let r_override = client
+            .get(format!("{base}/{token}?target=singbox"))
+            .header("User-Agent", "clash-verge/v2.2.3")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_override.status(), 200);
+        assert!(r_override
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with("application/json"));
+
+        let r_bad_target = client
+            .get(format!("{base}/{token}?target=v2ray"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_bad_target.status(), 400);
+
+        // HEAD /<token> returns 200 with Content-Disposition and empty body
+        let r_head = client
+            .head(format!("{base}/{token}"))
+            .header("User-Agent", "sing-box/1.14.6")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_head.status(), 200);
+        assert!(r_head.headers().get(reqwest::header::CONTENT_DISPOSITION).is_some());
+        assert!(r_head.bytes().await.unwrap().is_empty());
+
+        // Explicit /<token>/mihomo also sets Content-Disposition
+        let r_mh = client
+            .get(format!("{base}/{token}/mihomo"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_mh.status(), 200);
+        assert!(r_mh.headers().get(reqwest::header::CONTENT_DISPOSITION).is_some());
     }
 }
