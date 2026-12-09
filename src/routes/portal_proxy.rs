@@ -315,7 +315,7 @@ pub async fn list_subscriptions(State(state): State<AppState>, headers: HeaderMa
         Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     };
     let all_nodes = state.db.list_nodes(false).unwrap_or_default();
-    let enabled_nodes: Vec<_> = all_nodes.iter().filter(|n| n.enabled).collect();
+    let (effective_nodes, _) = state.db.list_effective_nodes().unwrap_or_default();
     let all_files = state.db.get_all_files(&state.config.sub_space).unwrap_or_default();
     let default_templates = state.db.get_default_templates().unwrap_or_default();
 
@@ -365,7 +365,7 @@ pub async fn list_subscriptions(State(state): State<AppState>, headers: HeaderMa
         .collect();
 
     let mut tags_set = BTreeSet::new();
-    let node_refs: Vec<Value> = all_nodes
+    let mut node_refs: Vec<Value> = all_nodes
         .iter()
         .map(|n| {
             for t in &n.tags {
@@ -375,9 +375,23 @@ pub async fn list_subscriptions(State(state): State<AppState>, headers: HeaderMa
                 "name": n.name,
                 "tags": n.tags,
                 "enabled": n.enabled,
+                "source": "local",
             })
         })
         .collect();
+    for en in &effective_nodes {
+        if en.remote_sub_id.is_some() {
+            for t in &en.tags {
+                tags_set.insert(t.clone());
+            }
+            node_refs.push(json!({
+                "name": en.node.name(),
+                "tags": en.tags,
+                "enabled": true,
+                "source": "remote",
+            }));
+        }
+    }
     let tags: Vec<String> = tags_set.into_iter().collect();
 
     let origin = state.origin_from_headers(&headers);
@@ -385,13 +399,15 @@ pub async fn list_subscriptions(State(state): State<AppState>, headers: HeaderMa
     let mut enriched = Vec::with_capacity(subs.len());
     for s in subs {
         let (matched, unknown) = match select_nodes(
-            &enabled_nodes,
+            &effective_nodes,
             s.nodes.as_ref(),
-            |n| n.name.as_str(),
+            |n| n.node.name(),
             |n| n.tags.as_slice(),
         ) {
             Ok((idxs, unk)) => (
-                idxs.into_iter().map(|i| enabled_nodes[i].name.clone()).collect::<Vec<_>>(),
+                idxs.into_iter()
+                    .map(|i| effective_nodes[i].node.name().to_string())
+                    .collect::<Vec<_>>(),
                 unk,
             ),
             Err(_) => (Vec::new(), Vec::new()),
@@ -715,6 +731,541 @@ pub async fn preview_subscription(
         Err(e) => return json_err(StatusCode::BAD_REQUEST, e.to_string()),
     };
     Json(json!({ "name": name, "mihomo": mihomo, "singbox": singbox })).into_response()
+}
+
+// ---------------------------------------------------------------------------
+// Remote Subscriptions (`/v1/remote-subs*`)
+// ---------------------------------------------------------------------------
+
+fn remote_sub_to_json(r: &crate::db::StoredRemoteSub) -> Value {
+    let parsed_ui = r
+        .userinfo
+        .as_deref()
+        .and_then(crate::remote_sub::parse_userinfo);
+    let userinfo_parsed = parsed_ui.map(|u| {
+        json!({
+            "upload": u.upload,
+            "download": u.download,
+            "total": u.total,
+            "expire": u.expire,
+        })
+    });
+    let node_summaries: Vec<Value> = r
+        .nodes
+        .iter()
+        .map(|n| {
+            json!({
+                "name": n.name(),
+                "type": n.kind(),
+                "server": n.server(),
+                "port": n.port(),
+            })
+        })
+        .collect();
+    json!({
+        "id": r.id,
+        "name": r.name,
+        "url": r.url,
+        "tags": r.tags,
+        "enabled": r.enabled,
+        "refreshIntervalSecs": r.refresh_interval_secs,
+        "userAgent": r.user_agent,
+        "filterInvalid": r.filter_invalid,
+        "includePattern": r.include_pattern,
+        "excludePattern": r.exclude_pattern,
+        "renamePrefix": r.rename_prefix,
+        "renamePattern": r.rename_pattern,
+        "renameReplacement": r.rename_replacement,
+        "nodeCount": r.node_count,
+        "nodes": node_summaries,
+        "userinfo": r.userinfo,
+        "userinfoParsed": userinfo_parsed,
+        "profileUpdateInterval": r.profile_update_interval,
+        "lastFetchedAt": r.last_fetched_at,
+        "lastError": r.last_error,
+        "updatedAt": r.updated_at,
+        "updatedBy": r.updated_by,
+    })
+}
+
+fn process_opts_for(r: &crate::db::StoredRemoteSub) -> crate::remote_sub::NodeProcessOptions<'_> {
+    crate::remote_sub::NodeProcessOptions {
+        filter_invalid: r.filter_invalid,
+        include_pattern: r.include_pattern.as_deref(),
+        exclude_pattern: r.exclude_pattern.as_deref(),
+        rename_prefix: r.rename_prefix.as_deref(),
+        rename_pattern: r.rename_pattern.as_deref(),
+        rename_replacement: r.rename_replacement.as_deref(),
+    }
+}
+
+pub async fn list_remote_subs(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(r) = check_portal_auth(&state, &headers, &Method::GET) {
+        return r;
+    }
+    match state.db.list_remote_subs(false) {
+        Ok(items) => {
+            let list: Vec<Value> = items.iter().map(remote_sub_to_json).collect();
+            Json(json!({ "remoteSubs": list })).into_response()
+        }
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateRemoteSubBody {
+    pub name: String,
+    pub url: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    pub enabled: Option<bool>,
+    pub refresh_interval_secs: Option<i64>,
+    pub user_agent: Option<String>,
+    pub filter_invalid: Option<bool>,
+    pub include_pattern: Option<String>,
+    pub exclude_pattern: Option<String>,
+    pub rename_prefix: Option<String>,
+    pub rename_pattern: Option<String>,
+    pub rename_replacement: Option<String>,
+    pub fetch_now: Option<bool>,
+}
+
+pub async fn create_remote_sub(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<CreateRemoteSubBody>,
+) -> Response {
+    let user = match check_portal_auth(&state, &headers, &Method::POST) {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
+    let name = body.name.trim().to_string();
+    if name.is_empty() || name.len() > 64 {
+        return json_err(StatusCode::BAD_REQUEST, "name must be 1..64 characters");
+    }
+    let url = body.url.trim().to_string();
+    if let Err(e) = crate::remote_sub::validate_remote_url(&url) {
+        return json_err(StatusCode::BAD_REQUEST, e.to_string());
+    }
+    let trim_opt = |v: Option<String>| -> Option<String> {
+        v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+    };
+    let include_pattern = trim_opt(body.include_pattern);
+    let exclude_pattern = trim_opt(body.exclude_pattern);
+    let rename_pattern = trim_opt(body.rename_pattern);
+    let rename_replacement = body.rename_replacement.filter(|s| !s.is_empty());
+    let rename_prefix = body.rename_prefix.filter(|s| !s.is_empty());
+    let user_agent = trim_opt(body.user_agent);
+
+    let opts = crate::remote_sub::NodeProcessOptions {
+        filter_invalid: body.filter_invalid.unwrap_or(true),
+        include_pattern: include_pattern.as_deref(),
+        exclude_pattern: exclude_pattern.as_deref(),
+        rename_prefix: rename_prefix.as_deref(),
+        rename_pattern: rename_pattern.as_deref(),
+        rename_replacement: rename_replacement.as_deref(),
+    };
+    if let Err(e) = crate::remote_sub::validate_process_options(&opts) {
+        return json_err(StatusCode::BAD_REQUEST, e.to_string());
+    }
+
+    let refresh_interval_secs = body.refresh_interval_secs.unwrap_or(21600).max(0);
+    if refresh_interval_secs > 0 && refresh_interval_secs < 300 {
+        return json_err(
+            StatusCode::BAD_REQUEST,
+            "refreshIntervalSecs must be 0 (manual) or at least 300 seconds",
+        );
+    }
+
+    let created = match state.db.create_remote_sub(
+        crate::db::RemoteSubCreateInput {
+            name,
+            url,
+            tags: body.tags,
+            enabled: body.enabled.unwrap_or(true),
+            refresh_interval_secs,
+            user_agent,
+            filter_invalid: body.filter_invalid.unwrap_or(true),
+            include_pattern,
+            exclude_pattern,
+            rename_prefix,
+            rename_pattern,
+            rename_replacement,
+        },
+        &user.email,
+    ) {
+        Ok(r) => r,
+        Err(e) => {
+            let msg = e.to_string();
+            let status = if msg.contains("UNIQUE") {
+                StatusCode::CONFLICT
+            } else {
+                StatusCode::BAD_REQUEST
+            };
+            return json_err(status, msg);
+        }
+    };
+
+    if body.fetch_now.unwrap_or(true) {
+        let fetch_opts = process_opts_for(&created);
+        match crate::remote_sub::fetch_remote_subscription(
+            &state.http,
+            &created.url,
+            created.user_agent.as_deref(),
+            &fetch_opts,
+        )
+        .await
+        {
+            Ok(fetched) => {
+                if let Ok(Some(updated)) = state.db.update_remote_sub_fetch_result(
+                    &created.id,
+                    &fetched.nodes,
+                    fetched.userinfo.as_deref(),
+                    fetched.profile_update_interval,
+                ) {
+                    return (
+                        StatusCode::CREATED,
+                        Json(json!({
+                            "remoteSub": remote_sub_to_json(&updated),
+                            "fetch": {
+                                "ok": true,
+                                "rawCount": fetched.raw_count,
+                                "filteredCount": fetched.filtered_count,
+                                "nodeCount": fetched.nodes.len(),
+                                "warnings": fetched.warnings,
+                            }
+                        })),
+                    )
+                        .into_response();
+                }
+            }
+            Err(e) => {
+                let err_str = e.to_string();
+                let _ = state
+                    .db
+                    .record_remote_sub_fetch_error(&created.id, &err_str);
+                let latest = state
+                    .db
+                    .get_remote_sub(&created.id)
+                    .ok()
+                    .flatten()
+                    .unwrap_or(created);
+                return (
+                    StatusCode::CREATED,
+                    Json(json!({
+                        "remoteSub": remote_sub_to_json(&latest),
+                        "fetch": {
+                            "ok": false,
+                            "error": err_str,
+                        }
+                    })),
+                )
+                    .into_response();
+            }
+        }
+    }
+
+    (
+        StatusCode::CREATED,
+        Json(json!({ "remoteSub": remote_sub_to_json(&created) })),
+    )
+        .into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PatchRemoteSubBody {
+    pub name: Option<String>,
+    pub url: Option<String>,
+    pub tags: Option<Vec<String>>,
+    pub enabled: Option<bool>,
+    pub refresh_interval_secs: Option<i64>,
+    pub user_agent: Option<Option<String>>,
+    pub filter_invalid: Option<bool>,
+    pub include_pattern: Option<Option<String>>,
+    pub exclude_pattern: Option<Option<String>>,
+    pub rename_prefix: Option<Option<String>>,
+    pub rename_pattern: Option<Option<String>>,
+    pub rename_replacement: Option<Option<String>>,
+    pub refetch: Option<bool>,
+}
+
+pub async fn patch_remote_sub(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<PatchRemoteSubBody>,
+) -> Response {
+    let user = match check_portal_auth(&state, &headers, &Method::PATCH) {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
+    let existing = match state.db.get_remote_sub(&id) {
+        Ok(Some(r)) => r,
+        Ok(None) => return json_err(StatusCode::NOT_FOUND, "remote subscription not found"),
+        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+
+    if let Some(ref n) = body.name {
+        let t = n.trim();
+        if t.is_empty() || t.len() > 64 {
+            return json_err(StatusCode::BAD_REQUEST, "name must be 1..64 characters");
+        }
+    }
+    if let Some(ref u) = body.url {
+        if let Err(e) = crate::remote_sub::validate_remote_url(u.trim()) {
+            return json_err(StatusCode::BAD_REQUEST, e.to_string());
+        }
+    }
+    if let Some(secs) = body.refresh_interval_secs {
+        if secs < 0 || (secs > 0 && secs < 300) {
+            return json_err(
+                StatusCode::BAD_REQUEST,
+                "refreshIntervalSecs must be 0 (manual) or at least 300 seconds",
+            );
+        }
+    }
+
+    let clean_opt_opt = |v: Option<Option<String>>| -> Option<Option<String>> {
+        v.map(|inner| inner.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()))
+    };
+    let include_pattern = clean_opt_opt(body.include_pattern);
+    let exclude_pattern = clean_opt_opt(body.exclude_pattern);
+    let rename_pattern = clean_opt_opt(body.rename_pattern);
+    let user_agent = clean_opt_opt(body.user_agent);
+    let rename_prefix = body
+        .rename_prefix
+        .map(|inner| inner.filter(|s| !s.is_empty()));
+    let rename_replacement = body
+        .rename_replacement
+        .map(|inner| inner.filter(|s| !s.is_empty()));
+
+    let eff_filter = body.filter_invalid.unwrap_or(existing.filter_invalid);
+    let eff_inc = include_pattern
+        .as_ref()
+        .unwrap_or(&existing.include_pattern);
+    let eff_exc = exclude_pattern
+        .as_ref()
+        .unwrap_or(&existing.exclude_pattern);
+    let eff_rpat = rename_pattern
+        .as_ref()
+        .unwrap_or(&existing.rename_pattern);
+    let eff_rrep = rename_replacement
+        .as_ref()
+        .unwrap_or(&existing.rename_replacement);
+    let eff_rpre = rename_prefix
+        .as_ref()
+        .unwrap_or(&existing.rename_prefix);
+
+    let check_opts = crate::remote_sub::NodeProcessOptions {
+        filter_invalid: eff_filter,
+        include_pattern: eff_inc.as_deref(),
+        exclude_pattern: eff_exc.as_deref(),
+        rename_prefix: eff_rpre.as_deref(),
+        rename_pattern: eff_rpat.as_deref(),
+        rename_replacement: eff_rrep.as_deref(),
+    };
+    if let Err(e) = crate::remote_sub::validate_process_options(&check_opts) {
+        return json_err(StatusCode::BAD_REQUEST, e.to_string());
+    }
+
+    let mut updated = match state.db.update_remote_sub(
+        &id,
+        crate::db::RemoteSubPatchInput {
+            name: body.name.map(|s| s.trim().to_string()),
+            url: body.url.map(|s| s.trim().to_string()),
+            tags: body.tags,
+            enabled: body.enabled,
+            refresh_interval_secs: body.refresh_interval_secs,
+            user_agent,
+            filter_invalid: body.filter_invalid,
+            include_pattern,
+            exclude_pattern,
+            rename_prefix,
+            rename_pattern,
+            rename_replacement,
+        },
+        &user.email,
+    ) {
+        Ok(Some(r)) => r,
+        Ok(None) => return json_err(StatusCode::NOT_FOUND, "remote subscription not found"),
+        Err(e) => {
+            let msg = e.to_string();
+            let status = if msg.contains("UNIQUE") {
+                StatusCode::CONFLICT
+            } else {
+                StatusCode::BAD_REQUEST
+            };
+            return json_err(status, msg);
+        }
+    };
+
+    if body.refetch.unwrap_or(false) {
+        let fetch_opts = process_opts_for(&updated);
+        match crate::remote_sub::fetch_remote_subscription(
+            &state.http,
+            &updated.url,
+            updated.user_agent.as_deref(),
+            &fetch_opts,
+        )
+        .await
+        {
+            Ok(fetched) => {
+                if let Ok(Some(u)) = state.db.update_remote_sub_fetch_result(
+                    &updated.id,
+                    &fetched.nodes,
+                    fetched.userinfo.as_deref(),
+                    fetched.profile_update_interval,
+                ) {
+                    updated = u;
+                }
+            }
+            Err(e) => {
+                let _ = state
+                    .db
+                    .record_remote_sub_fetch_error(&updated.id, &e.to_string());
+                if let Ok(Some(u)) = state.db.get_remote_sub(&updated.id) {
+                    updated = u;
+                }
+            }
+        }
+    }
+
+    Json(json!({ "remoteSub": remote_sub_to_json(&updated) })).into_response()
+}
+
+pub async fn delete_remote_sub(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    if let Err(r) = check_portal_auth(&state, &headers, &Method::DELETE) {
+        return r;
+    }
+    match state.db.delete_remote_sub(&id) {
+        Ok(true) => Json(json!({ "ok": true })).into_response(),
+        Ok(false) => json_err(StatusCode::NOT_FOUND, "remote subscription not found"),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+pub async fn refresh_remote_sub(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    if let Err(r) = check_portal_auth(&state, &headers, &Method::POST) {
+        return r;
+    }
+    let remote = match state.db.get_remote_sub(&id) {
+        Ok(Some(r)) => r,
+        Ok(None) => return json_err(StatusCode::NOT_FOUND, "remote subscription not found"),
+        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+    let opts = process_opts_for(&remote);
+    match crate::remote_sub::fetch_remote_subscription(
+        &state.http,
+        &remote.url,
+        remote.user_agent.as_deref(),
+        &opts,
+    )
+    .await
+    {
+        Ok(fetched) => match state.db.update_remote_sub_fetch_result(
+            &remote.id,
+            &fetched.nodes,
+            fetched.userinfo.as_deref(),
+            fetched.profile_update_interval,
+        ) {
+            Ok(Some(updated)) => Json(json!({
+                "remoteSub": remote_sub_to_json(&updated),
+                "fetch": {
+                    "ok": true,
+                    "rawCount": fetched.raw_count,
+                    "filteredCount": fetched.filtered_count,
+                    "nodeCount": fetched.nodes.len(),
+                    "warnings": fetched.warnings,
+                }
+            }))
+            .into_response(),
+            Ok(None) => json_err(StatusCode::NOT_FOUND, "remote subscription not found"),
+            Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+        },
+        Err(e) => {
+            let err_str = e.to_string();
+            let _ = state.db.record_remote_sub_fetch_error(&remote.id, &err_str);
+            let latest = state
+                .db
+                .get_remote_sub(&remote.id)
+                .ok()
+                .flatten()
+                .unwrap_or(remote);
+            (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({
+                    "error": err_str,
+                    "remoteSub": remote_sub_to_json(&latest),
+                })),
+            )
+                .into_response()
+        }
+    }
+}
+
+pub async fn refresh_all_remote_subs(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(r) = check_portal_auth(&state, &headers, &Method::POST) {
+        return r;
+    }
+    let remotes = match state.db.list_remote_subs(true) {
+        Ok(r) => r,
+        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+    let mut results = Vec::with_capacity(remotes.len());
+    for remote in remotes {
+        let opts = process_opts_for(&remote);
+        match crate::remote_sub::fetch_remote_subscription(
+            &state.http,
+            &remote.url,
+            remote.user_agent.as_deref(),
+            &opts,
+        )
+        .await
+        {
+            Ok(fetched) => {
+                let _ = state.db.update_remote_sub_fetch_result(
+                    &remote.id,
+                    &fetched.nodes,
+                    fetched.userinfo.as_deref(),
+                    fetched.profile_update_interval,
+                );
+                results.push(json!({
+                    "id": remote.id,
+                    "name": remote.name,
+                    "ok": true,
+                    "rawCount": fetched.raw_count,
+                    "filteredCount": fetched.filtered_count,
+                    "nodeCount": fetched.nodes.len(),
+                }));
+            }
+            Err(e) => {
+                let err_str = e.to_string();
+                let _ = state.db.record_remote_sub_fetch_error(&remote.id, &err_str);
+                results.push(json!({
+                    "id": remote.id,
+                    "name": remote.name,
+                    "ok": false,
+                    "error": err_str,
+                }));
+            }
+        }
+    }
+    let all = state.db.list_remote_subs(false).unwrap_or_default();
+    let list: Vec<Value> = all.iter().map(remote_sub_to_json).collect();
+    Json(json!({ "results": results, "remoteSubs": list })).into_response()
 }
 
 #[cfg(test)]

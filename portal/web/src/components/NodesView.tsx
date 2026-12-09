@@ -1,8 +1,9 @@
-import { Pencil, Plus, Trash2, Upload } from "lucide-react";
+import { Globe, Pencil, Plus, Server, Trash2, Upload } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
-import { nodesApi, type NodeSummary } from "../api.js";
+import { nodesApi, remoteSubsApi, type NodeSummary } from "../api.js";
 import { NodeFormDialog, type NodeEditPayload } from "./NodeFormDialog.js";
+import { RemoteSubsPanel } from "./RemoteSubsPanel.js";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -21,7 +22,9 @@ import { Switch } from "./ui/switch.js";
 import { Textarea } from "./ui/textarea.js";
 
 export function NodesView() {
+  const [tab, setTab] = useState<"local" | "remote">("local");
   const [nodes, setNodes] = useState<NodeSummary[]>([]);
+  const [remoteCount, setRemoteCount] = useState<number>(0);
   const [filterTag, setFilterTag] = useState<string>();
   const [importing, setImporting] = useState(false);
   const [creating, setCreating] = useState(false);
@@ -44,6 +47,10 @@ export function NodesView() {
 
   useEffect(() => {
     load();
+    remoteSubsApi
+      .list()
+      .then((r) => setRemoteCount(r.remoteSubs.length))
+      .catch(() => {});
   }, []);
 
   const allTags = useMemo(() => [...new Set(nodes.flatMap((n) => n.tags))].sort(), [nodes]);
@@ -117,6 +124,33 @@ export function NodesView() {
   return (
     <div className="flex-1 overflow-auto p-3 sm:p-5">
       <div className="mx-auto flex w-full max-w-5xl flex-col gap-4">
+        <div className="flex items-center gap-1 self-start rounded-lg border bg-muted/40 p-1">
+          <button
+            type="button"
+            onClick={() => setTab("local")}
+            className={`flex items-center gap-1.5 rounded-md px-3 py-1 text-xs font-medium transition cursor-pointer ${
+              tab === "local" ? "bg-background text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            <Server className="h-3.5 w-3.5" />
+            Local Nodes ({nodes.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab("remote")}
+            className={`flex items-center gap-1.5 rounded-md px-3 py-1 text-xs font-medium transition cursor-pointer ${
+              tab === "remote" ? "bg-background text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            <Globe className="h-3.5 w-3.5" />
+            Remote Sources ({remoteCount})
+          </button>
+        </div>
+
+        {tab === "remote" ? (
+          <RemoteSubsPanel onCountChange={setRemoteCount} />
+        ) : (
+        <>
         {error && (
           <div className="flex items-center justify-between rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
             <span>{error}</span>
@@ -130,7 +164,7 @@ export function NodesView() {
           <div>
             <h2 className="text-base font-semibold">Proxy Nodes ({nodes.length})</h2>
             <p className="text-xs text-muted-foreground">
-              Stored encrypted in D1. Changes take effect on live subscriptions immediately.
+              Stored encrypted in SQLite. Changes take effect on live subscriptions immediately.
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -197,6 +231,8 @@ export function NodesView() {
             </p>
           )}
         </div>
+        </>
+        )}
       </div>
 
       <Dialog open={importing} onOpenChange={setImporting}>

@@ -33,6 +33,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "0008_sub_singbox_template.sql",
         include_str!("../migrations/0008_sub_singbox_template.sql"),
     ),
+    (
+        "0009_remote_subscriptions.sql",
+        include_str!("../migrations/0009_remote_subscriptions.sql"),
+    ),
 ];
 
 type NodeRow = (String, String, String, String, i64, String, String, String);
@@ -157,6 +161,70 @@ pub struct DotfilesTokenRow {
     pub token: Option<String>,
     pub updated_at: String,
     pub updated_by: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct StoredRemoteSub {
+    pub id: String,
+    pub name: String,
+    pub url: String,
+    pub tags: Vec<String>,
+    pub enabled: bool,
+    pub refresh_interval_secs: i64,
+    pub user_agent: Option<String>,
+    pub filter_invalid: bool,
+    pub include_pattern: Option<String>,
+    pub exclude_pattern: Option<String>,
+    pub rename_prefix: Option<String>,
+    pub rename_pattern: Option<String>,
+    pub rename_replacement: Option<String>,
+    pub nodes: Vec<ProxyNode>,
+    pub node_count: usize,
+    pub userinfo: Option<String>,
+    pub profile_update_interval: Option<u32>,
+    pub last_fetched_at: Option<String>,
+    pub last_error: Option<String>,
+    pub updated_at: String,
+    pub updated_by: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct RemoteSubCreateInput {
+    pub name: String,
+    pub url: String,
+    pub tags: Vec<String>,
+    pub enabled: bool,
+    pub refresh_interval_secs: i64,
+    pub user_agent: Option<String>,
+    pub filter_invalid: bool,
+    pub include_pattern: Option<String>,
+    pub exclude_pattern: Option<String>,
+    pub rename_prefix: Option<String>,
+    pub rename_pattern: Option<String>,
+    pub rename_replacement: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct RemoteSubPatchInput {
+    pub name: Option<String>,
+    pub url: Option<String>,
+    pub tags: Option<Vec<String>>,
+    pub enabled: Option<bool>,
+    pub refresh_interval_secs: Option<i64>,
+    pub user_agent: Option<Option<String>>,
+    pub filter_invalid: Option<bool>,
+    pub include_pattern: Option<Option<String>>,
+    pub exclude_pattern: Option<Option<String>>,
+    pub rename_prefix: Option<Option<String>>,
+    pub rename_pattern: Option<Option<String>>,
+    pub rename_replacement: Option<Option<String>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct EffectiveNode {
+    pub node: ProxyNode,
+    pub tags: Vec<String>,
+    pub remote_sub_id: Option<String>,
 }
 
 pub fn normalize_tags(tags: &[String]) -> Vec<String> {
@@ -1146,6 +1214,369 @@ impl Db {
         let conn = self.conn.lock().unwrap();
         let changed = conn.execute("DELETE FROM proxy_subscriptions WHERE name = ?1", params![name])?;
         Ok(changed > 0)
+    }
+
+    // -------------------------------------------------------------------------
+    // Remote Subscriptions
+    // -------------------------------------------------------------------------
+
+    fn decode_remote_sub_row(&self, r: &rusqlite::Row<'_>) -> Result<StoredRemoteSub> {
+        let id: String = r.get(0)?;
+        let name: String = r.get(1)?;
+        let url_enc: String = r.get(2)?;
+        let tags_raw: String = r.get(3)?;
+        let enabled: i64 = r.get(4)?;
+        let refresh_interval_secs: i64 = r.get(5)?;
+        let user_agent: Option<String> = r.get(6)?;
+        let filter_invalid: i64 = r.get(7)?;
+        let include_pattern: Option<String> = r.get(8)?;
+        let exclude_pattern: Option<String> = r.get(9)?;
+        let rename_prefix: Option<String> = r.get(10)?;
+        let rename_pattern: Option<String> = r.get(11)?;
+        let rename_replacement: Option<String> = r.get(12)?;
+        let nodes_enc: String = r.get(13)?;
+        let node_count: i64 = r.get(14)?;
+        let userinfo: Option<String> = r.get(15)?;
+        let profile_update_interval: Option<i64> = r.get(16)?;
+        let last_fetched_at: Option<String> = r.get(17)?;
+        let last_error: Option<String> = r.get(18)?;
+        let updated_at: String = r.get(19)?;
+        let updated_by: String = r.get(20)?;
+
+        let url = decrypt(&self.enc_key, &url_enc)?;
+        let tags: Vec<String> = serde_json::from_str(&tags_raw).unwrap_or_default();
+        let nodes: Vec<ProxyNode> = if nodes_enc.is_empty() {
+            Vec::new()
+        } else {
+            let plain = decrypt(&self.enc_key, &nodes_enc)?;
+            serde_json::from_str(&plain).unwrap_or_default()
+        };
+
+        Ok(StoredRemoteSub {
+            id,
+            name,
+            url,
+            tags,
+            enabled: enabled != 0,
+            refresh_interval_secs,
+            user_agent,
+            filter_invalid: filter_invalid != 0,
+            include_pattern,
+            exclude_pattern,
+            rename_prefix,
+            rename_pattern,
+            rename_replacement,
+            node_count: node_count.max(0) as usize,
+            nodes,
+            userinfo,
+            profile_update_interval: profile_update_interval
+                .and_then(|v| u32::try_from(v).ok()),
+            last_fetched_at,
+            last_error,
+            updated_at,
+            updated_by,
+        })
+    }
+
+    pub fn list_remote_subs(&self, enabled_only: bool) -> Result<Vec<StoredRemoteSub>> {
+        let conn = self.conn.lock().unwrap();
+        let sql = if enabled_only {
+            "SELECT id, name, url_enc, tags, enabled, refresh_interval_secs, user_agent,
+                    filter_invalid, include_pattern, exclude_pattern, rename_prefix,
+                    rename_pattern, rename_replacement, nodes_enc, node_count, userinfo,
+                    profile_update_interval, last_fetched_at, last_error, updated_at, updated_by
+             FROM remote_subscriptions WHERE enabled = 1 ORDER BY name"
+        } else {
+            "SELECT id, name, url_enc, tags, enabled, refresh_interval_secs, user_agent,
+                    filter_invalid, include_pattern, exclude_pattern, rename_prefix,
+                    rename_pattern, rename_replacement, nodes_enc, node_count, userinfo,
+                    profile_update_interval, last_fetched_at, last_error, updated_at, updated_by
+             FROM remote_subscriptions ORDER BY name"
+        };
+        let mut stmt = conn.prepare(sql)?;
+        let mut rows = stmt.query([])?;
+        let mut out = Vec::new();
+        while let Some(r) = rows.next()? {
+            out.push(self.decode_remote_sub_row(r)?);
+        }
+        Ok(out)
+    }
+
+    pub fn get_remote_sub(&self, id: &str) -> Result<Option<StoredRemoteSub>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, name, url_enc, tags, enabled, refresh_interval_secs, user_agent,
+                    filter_invalid, include_pattern, exclude_pattern, rename_prefix,
+                    rename_pattern, rename_replacement, nodes_enc, node_count, userinfo,
+                    profile_update_interval, last_fetched_at, last_error, updated_at, updated_by
+             FROM remote_subscriptions WHERE id = ?1",
+        )?;
+        let mut rows = stmt.query(params![id])?;
+        if let Some(r) = rows.next()? {
+            Ok(Some(self.decode_remote_sub_row(r)?))
+        } else {
+            Ok(None)
+        }
+    }
+
+    pub fn create_remote_sub(
+        &self,
+        input: RemoteSubCreateInput,
+        author: &str,
+    ) -> Result<StoredRemoteSub> {
+        let name = input.name.trim().to_string();
+        if !is_valid_sub_name(&name) {
+            bail!("invalid remote subscription name");
+        }
+        let id = random_token(8);
+        let now = now_iso();
+        let norm_tags = normalize_tags(&input.tags);
+        let url_enc = encrypt(&self.enc_key, &input.url)?;
+        let refresh = input.refresh_interval_secs.clamp(0, 86400 * 30);
+        let clean_opt = |o: Option<String>| o.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        let user_agent = clean_opt(input.user_agent);
+        let include_pattern = clean_opt(input.include_pattern);
+        let exclude_pattern = clean_opt(input.exclude_pattern);
+        let rename_prefix = input.rename_prefix.filter(|s| !s.is_empty());
+        let rename_pattern = clean_opt(input.rename_pattern);
+        let rename_replacement = input.rename_replacement.filter(|s| !s.is_empty());
+
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO remote_subscriptions (
+                id, name, url_enc, tags, enabled, refresh_interval_secs, user_agent,
+                filter_invalid, include_pattern, exclude_pattern, rename_prefix,
+                rename_pattern, rename_replacement, nodes_enc, node_count,
+                updated_at, updated_by
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, '', 0, ?14, ?15)",
+            params![
+                id,
+                name,
+                url_enc,
+                serde_json::to_string(&norm_tags)?,
+                if input.enabled { 1 } else { 0 },
+                refresh,
+                user_agent,
+                if input.filter_invalid { 1 } else { 0 },
+                include_pattern,
+                exclude_pattern,
+                rename_prefix,
+                rename_pattern,
+                rename_replacement,
+                now,
+                author,
+            ],
+        )
+        .map_err(|e| {
+            if e.to_string().contains("UNIQUE") {
+                anyhow!("remote subscription \"{name}\" already exists")
+            } else {
+                e.into()
+            }
+        })?;
+        drop(conn);
+        self.get_remote_sub(&id)?
+            .ok_or_else(|| anyhow!("failed to read created remote subscription"))
+    }
+
+    pub fn update_remote_sub(
+        &self,
+        id: &str,
+        patch: RemoteSubPatchInput,
+        author: &str,
+    ) -> Result<Option<StoredRemoteSub>> {
+        let Some(cur) = self.get_remote_sub(id)? else {
+            return Ok(None);
+        };
+        let next_name = match patch.name {
+            Some(n) => {
+                let t = n.trim().to_string();
+                if !is_valid_sub_name(&t) {
+                    bail!("invalid remote subscription name");
+                }
+                t
+            }
+            None => cur.name,
+        };
+        let next_url = patch.url.unwrap_or(cur.url);
+        let next_tags = patch
+            .tags
+            .map(|t| normalize_tags(&t))
+            .unwrap_or(cur.tags);
+        let next_enabled = patch.enabled.unwrap_or(cur.enabled);
+        let next_refresh = patch
+            .refresh_interval_secs
+            .unwrap_or(cur.refresh_interval_secs)
+            .clamp(0, 86400 * 30);
+        let clean_opt = |o: Option<String>| o.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        let next_ua = match patch.user_agent {
+            Some(v) => clean_opt(v),
+            None => cur.user_agent,
+        };
+        let next_filter_invalid = patch.filter_invalid.unwrap_or(cur.filter_invalid);
+        let next_inc = match patch.include_pattern {
+            Some(v) => clean_opt(v),
+            None => cur.include_pattern,
+        };
+        let next_exc = match patch.exclude_pattern {
+            Some(v) => clean_opt(v),
+            None => cur.exclude_pattern,
+        };
+        let next_prefix = match patch.rename_prefix {
+            Some(v) => v.filter(|s| !s.is_empty()),
+            None => cur.rename_prefix,
+        };
+        let next_ren_pat = match patch.rename_pattern {
+            Some(v) => clean_opt(v),
+            None => cur.rename_pattern,
+        };
+        let next_ren_rep = match patch.rename_replacement {
+            Some(v) => v.filter(|s| !s.is_empty()),
+            None => cur.rename_replacement,
+        };
+
+        let url_enc = encrypt(&self.enc_key, &next_url)?;
+        let now = now_iso();
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE remote_subscriptions
+             SET name = ?1, url_enc = ?2, tags = ?3, enabled = ?4,
+                 refresh_interval_secs = ?5, user_agent = ?6, filter_invalid = ?7,
+                 include_pattern = ?8, exclude_pattern = ?9, rename_prefix = ?10,
+                 rename_pattern = ?11, rename_replacement = ?12,
+                 updated_at = ?13, updated_by = ?14
+             WHERE id = ?15",
+            params![
+                next_name,
+                url_enc,
+                serde_json::to_string(&next_tags)?,
+                if next_enabled { 1 } else { 0 },
+                next_refresh,
+                next_ua,
+                if next_filter_invalid { 1 } else { 0 },
+                next_inc,
+                next_exc,
+                next_prefix,
+                next_ren_pat,
+                next_ren_rep,
+                now,
+                author,
+                id,
+            ],
+        )
+        .map_err(|e| {
+            if e.to_string().contains("UNIQUE") {
+                anyhow!("remote subscription \"{next_name}\" already exists")
+            } else {
+                e.into()
+            }
+        })?;
+        drop(conn);
+        self.get_remote_sub(id)
+    }
+
+    pub fn update_remote_sub_fetch_result(
+        &self,
+        id: &str,
+        nodes: &[ProxyNode],
+        userinfo: Option<&str>,
+        profile_update_interval: Option<u32>,
+    ) -> Result<Option<StoredRemoteSub>> {
+        let now = now_iso();
+        let nodes_enc = if nodes.is_empty() {
+            String::new()
+        } else {
+            encrypt(&self.enc_key, &serde_json::to_string(nodes)?)?
+        };
+        let conn = self.conn.lock().unwrap();
+        let changed = conn.execute(
+            "UPDATE remote_subscriptions
+             SET nodes_enc = ?1, node_count = ?2, userinfo = ?3,
+                 profile_update_interval = ?4, last_fetched_at = ?5, last_error = NULL
+             WHERE id = ?6",
+            params![
+                nodes_enc,
+                nodes.len() as i64,
+                userinfo,
+                profile_update_interval.map(|v| v as i64),
+                now,
+                id,
+            ],
+        )?;
+        drop(conn);
+        if changed == 0 {
+            return Ok(None);
+        }
+        self.get_remote_sub(id)
+    }
+
+    pub fn record_remote_sub_fetch_error(&self, id: &str, err_msg: &str) -> Result<()> {
+        let now = now_iso();
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE remote_subscriptions
+             SET last_fetched_at = ?1, last_error = ?2
+             WHERE id = ?3",
+            params![now, err_msg, id],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_remote_sub(&self, id: &str) -> Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        let changed = conn.execute("DELETE FROM remote_subscriptions WHERE id = ?1", params![id])?;
+        Ok(changed > 0)
+    }
+
+    /// Return the merged effective node pool: enabled local manual nodes first,
+    /// followed by cached nodes from all enabled remote subscriptions.
+    /// Duplicate node names across sources are disambiguated so renderers never
+    /// emit conflicting proxy names.
+    pub fn list_effective_nodes(&self) -> Result<(Vec<EffectiveNode>, HashMap<String, StoredRemoteSub>)> {
+        let local = self.list_nodes(true)?;
+        let remotes = self.list_remote_subs(true)?;
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut out: Vec<EffectiveNode> = Vec::with_capacity(local.len());
+
+        for n in local {
+            seen.insert(n.name.clone());
+            out.push(EffectiveNode {
+                node: n.node,
+                tags: n.tags,
+                remote_sub_id: None,
+            });
+        }
+
+        let mut remote_map = HashMap::new();
+        for remote in remotes {
+            let rid = remote.id.clone();
+            let mut base_tags = remote.tags.clone();
+            let source_tag = format!("remote:{}", remote.name);
+            if !base_tags.iter().any(|t| t == &source_tag) {
+                base_tags.push(source_tag);
+            }
+            for mut node in remote.nodes.clone() {
+                let orig = node.name().to_string();
+                let mut candidate = orig.clone();
+                let mut suffix = 2usize;
+                while seen.contains(&candidate) {
+                    candidate = format!("{orig} ({} #{suffix})", remote.name);
+                    suffix += 1;
+                }
+                if candidate != orig {
+                    node.set_name(candidate.clone());
+                }
+                seen.insert(candidate);
+                out.push(EffectiveNode {
+                    node,
+                    tags: base_tags.clone(),
+                    remote_sub_id: Some(rid.clone()),
+                });
+            }
+            remote_map.insert(rid, remote);
+        }
+
+        Ok((out, remote_map))
     }
 
     // -----------------------------------------------------------------------

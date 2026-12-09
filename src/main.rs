@@ -11,6 +11,7 @@ mod links;
 mod lists;
 mod mirror;
 mod oidc;
+mod remote_sub;
 mod render;
 mod routes;
 mod schema;
@@ -121,6 +122,8 @@ async fn main() -> Result<()> {
         auth_limiter: Arc::new(AuthRateLimiter::default()),
     };
 
+    spawn_remote_sub_refresher(state.clone());
+
     let app = build_router(state);
     let listener = tokio::net::TcpListener::bind(&config.bind).await?;
     tracing::info!("listening on http://{}", config.bind);
@@ -151,4 +154,88 @@ async fn shutdown_signal() {
         _ = terminate => {},
     }
     tracing::info!("shutdown signal received");
+}
+
+fn spawn_remote_sub_refresher(state: AppState) {
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(60));
+        // Skip immediate tick so startup stays fast; first check runs after 60s
+        interval.tick().await;
+        loop {
+            interval.tick().await;
+            let remotes = match state.db.list_remote_subs(true) {
+                Ok(r) => r,
+                Err(e) => {
+                    tracing::warn!(error = %e, "remote sub refresher failed to list sources");
+                    continue;
+                }
+            };
+            let now = chrono::Utc::now();
+            for remote in remotes {
+                if remote.refresh_interval_secs <= 0 {
+                    continue;
+                }
+                let due = match remote.last_fetched_at.as_deref() {
+                    None => true,
+                    Some(ts) => chrono::DateTime::parse_from_rfc3339(ts)
+                        .map(|dt| {
+                            (now - dt.with_timezone(&chrono::Utc)).num_seconds()
+                                >= remote.refresh_interval_secs
+                        })
+                        .unwrap_or(true),
+                };
+                if !due {
+                    continue;
+                }
+                let opts = crate::remote_sub::NodeProcessOptions {
+                    filter_invalid: remote.filter_invalid,
+                    include_pattern: remote.include_pattern.as_deref(),
+                    exclude_pattern: remote.exclude_pattern.as_deref(),
+                    rename_prefix: remote.rename_prefix.as_deref(),
+                    rename_pattern: remote.rename_pattern.as_deref(),
+                    rename_replacement: remote.rename_replacement.as_deref(),
+                };
+                match crate::remote_sub::fetch_remote_subscription(
+                    &state.http,
+                    &remote.url,
+                    remote.user_agent.as_deref(),
+                    &opts,
+                )
+                .await
+                {
+                    Ok(fetched) => {
+                        if let Err(e) = state.db.update_remote_sub_fetch_result(
+                            &remote.id,
+                            &fetched.nodes,
+                            fetched.userinfo.as_deref(),
+                            fetched.profile_update_interval,
+                        ) {
+                            tracing::warn!(
+                                remote = %remote.name,
+                                error = %e,
+                                "failed to save refreshed remote subscription"
+                            );
+                        } else {
+                            tracing::info!(
+                                remote = %remote.name,
+                                nodes = fetched.nodes.len(),
+                                filtered = fetched.filtered_count,
+                                "refreshed remote subscription"
+                            );
+                        }
+                    }
+                    Err(e) => {
+                        tracing::warn!(
+                            remote = %remote.name,
+                            error = %e,
+                            "remote subscription background refresh failed"
+                        );
+                        let _ = state
+                            .db
+                            .record_remote_sub_fetch_error(&remote.id, &e.to_string());
+                    }
+                }
+            }
+        }
+    });
 }
