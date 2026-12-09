@@ -460,7 +460,10 @@ fn load_local_rule_list(ctx: &RenderContext<'_>, list_name: &str) -> Result<Rule
 fn map_remote_ruleset_to_dae(name: &str, behavior: Option<&str>) -> Option<String> {
     let lower = name.to_ascii_lowercase();
     if lower == "private" {
-        return Some("dip(geoip:private)".to_string());
+        return match behavior {
+            Some("ipcidr") => Some("dip(geoip:private)".to_string()),
+            _ => Some("domain(geosite:private)".to_string()),
+        };
     }
     if let Some(tag) = lower.strip_prefix("geosite:").or_else(|| lower.strip_prefix("geosite-")) {
         if !tag.is_empty() {
@@ -983,6 +986,22 @@ final: Auto
         assert!(out.contains("check_tolerance: 80ms"));
         assert!(out.contains("pname('curl', 'git') -> auto"));
         validate_dae_template("rendered.dae", &out).unwrap();
+    }
+
+    #[test]
+    fn map_remote_private_ruleset_respects_behavior() {
+        assert_eq!(
+            map_remote_ruleset_to_dae("private", Some("domain")).as_deref(),
+            Some("domain(geosite:private)")
+        );
+        assert_eq!(
+            map_remote_ruleset_to_dae("private", None).as_deref(),
+            Some("domain(geosite:private)")
+        );
+        assert_eq!(
+            map_remote_ruleset_to_dae("private", Some("ipcidr")).as_deref(),
+            Some("dip(geoip:private)")
+        );
     }
 
     #[test]
