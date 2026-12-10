@@ -822,4 +822,91 @@ final: DIRECT
         assert_eq!(local["download_detour"], "DIRECT");
         assert!(local.get("http_client").is_none());
     }
+
+    #[test]
+    fn download_group_prefers_proxy_urltest_over_auxiliary_select_group() {
+        let nodes = vec![ProxyNode::Ss {
+            name: "HK-01".into(),
+            server: "1.2.3.4".into(),
+            port: 8388,
+            udp: None,
+            method: "aes-256-gcm".into(),
+            password: "pass".into(),
+        }];
+        let rules_yaml = r#"
+groups:
+  - name: Proxy
+    type: url-test
+    members: [HK-01]
+  - name: Relay
+    type: select
+    members: [HK-01]
+rule_sets:
+  gfw:
+    behavior: domain
+    singbox: "https://raw.githubusercontent.com/example/gfw.srs"
+rules:
+  - ip_cidr: [192.168.50.0/24]
+    target: Relay
+  - rule_set: [gfw]
+    target: Proxy
+final: DIRECT
+"#;
+        let rules = RulesFile::parse_yaml(rules_yaml).unwrap();
+        assert_eq!(rules.download_group(), "Proxy");
+
+        let empty_rs = BTreeMap::new();
+        let empty_lists = BTreeMap::new();
+        let ctx = RenderContext {
+            nodes: &nodes,
+            rules: &rules,
+            base_mihomo_yaml: DEFAULT_MIHOMO_BASE_YAML,
+            base_singbox_json: DEFAULT_SINGBOX_BASE_JSON,
+            base_dae: "",
+            rule_sets: &empty_rs,
+            lists: &empty_lists,
+            list_base_url: None,
+            mirror_origin: None,
+            srs_enabled: true,
+            singbox_http_clients: true,
+        };
+        let rendered = render_singbox(&ctx).unwrap();
+        let doc: Value = serde_json::from_str(&rendered).unwrap();
+
+        let remote_dns = doc["dns"]["servers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["tag"] == "remote")
+            .unwrap();
+        assert_eq!(remote_dns["detour"], "Proxy");
+
+        let route_rules = doc["route"]["rules"].as_array().unwrap();
+        assert!(route_rules.iter().any(|r| r["clash_mode"] == "Global" && r["outbound"] == "Proxy"));
+
+        let proxy_client = doc["http_clients"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["tag"] == "rule-set-dl-proxy")
+            .unwrap();
+        assert_eq!(proxy_client["detour"], "Proxy");
+
+        // Without a group named `Proxy`, still falls back to the first `select` group.
+        let fallback_rules = RulesFile::parse_yaml(
+            r#"
+groups:
+  - name: Auto
+    type: url-test
+    members: [HK-01]
+  - name: Manual
+    type: select
+    members: [HK-01]
+rules: []
+final: DIRECT
+"#,
+        )
+        .unwrap();
+        assert_eq!(fallback_rules.download_group(), "Manual");
+    }
 }

@@ -450,11 +450,14 @@ impl RulesFile {
         Ok(rf)
     }
 
-    /// Primary selector group used as default download_detour / clash_mode Global outbound.
+    /// Primary group used as default download_detour / remote DNS detour / clash_mode Global outbound.
+    /// Prefers an explicit `Proxy` group (even if `url-test`) so auxiliary `select` groups
+    /// such as a LAN/Tailscale `Relay` do not hijack remote DNS or Global routing.
     pub fn download_group(&self) -> String {
         self.groups
             .iter()
-            .find(|g| g.kind == "select")
+            .find(|g| g.name == "Proxy")
+            .or_else(|| self.groups.iter().find(|g| g.kind == "select"))
             .or_else(|| self.groups.first())
             .map(|g| g.name.clone())
             .unwrap_or_else(|| "Proxy".to_string())
