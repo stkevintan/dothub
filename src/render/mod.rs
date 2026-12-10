@@ -155,13 +155,56 @@ pub fn resolve_all_rule_sets(ctx: &RenderContext<'_>) -> Result<BTreeMap<String,
     Ok(out)
 }
 
+pub fn singbox_endpoint_tags(base_singbox_json: &str) -> Vec<String> {
+    let Ok(serde_json::Value::Object(map)) = serde_json::from_str(base_singbox_json) else {
+        return Vec::new();
+    };
+    let Some(endpoints) = map.get("endpoints").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for ep in endpoints {
+        if let Some(tag) = ep.get("tag").and_then(|t| t.as_str()) {
+            if !tag.is_empty() && seen.insert(tag.to_string()) {
+                out.push(tag.to_string());
+            }
+        }
+    }
+    out
+}
+
+fn is_catch_all_regex(pat: &str) -> bool {
+    matches!(pat.trim(), ".*" | "^.*$" | ".+" | "^.+$")
+}
+
+#[cfg(test)]
 pub fn resolve_group_members(
     group: &GroupDef,
     nodes: &[ProxyNode],
     group_names: &HashSet<&str>,
 ) -> Result<Vec<String>> {
-    let has_include = group.include.as_deref().is_some_and(|s| !s.is_empty());
-    let inc = match group.include.as_deref().filter(|s| !s.is_empty()) {
+    resolve_group_members_with_extra(group, nodes, group_names, &[], false)
+}
+
+/// Resolve proxy group members, optionally recognizing extra template-defined targets
+/// (such as sing-box `endpoints[].tag`).
+///
+/// When `include_extra` is true (sing-box), matching `extra_targets` are included via explicit
+/// `members` or non-catch-all `include` regexes (catch-all `.*` / empty `include` only matches
+/// regular proxy nodes so endpoints like Tailscale are not pulled into general proxy groups).
+/// When `include_extra` is false (mihomo / dae), explicit references to `extra_targets` are
+/// accepted and silently omitted so shared subscriptions stay valid across clients.
+pub fn resolve_group_members_with_extra(
+    group: &GroupDef,
+    nodes: &[ProxyNode],
+    group_names: &HashSet<&str>,
+    extra_targets: &[String],
+    include_extra: bool,
+) -> Result<Vec<String>> {
+    let include_pat = group.include.as_deref().filter(|s| !s.is_empty());
+    let has_include = include_pat.is_some();
+    let inc = match include_pat {
         Some(pat) => Some(Regex::new(pat).map_err(|e| anyhow!("group \"{}\": invalid include regex: {e}", group.name))?),
         None => None,
     };
@@ -176,6 +219,20 @@ pub fn resolve_group_members(
         .filter(|name| inc.as_ref().is_none_or(|r| r.is_match(name)))
         .filter(|name| exc.as_ref().is_none_or(|r| !r.is_match(name)))
         .collect();
+
+    let extra_set: HashSet<&str> = extra_targets.iter().map(String::as_str).collect();
+    let matched_extra: Vec<String> = if include_extra
+        && include_pat.is_some_and(|p| !is_catch_all_regex(p))
+    {
+        extra_targets
+            .iter()
+            .filter(|tag| inc.as_ref().is_some_and(|r| r.is_match(tag)))
+            .filter(|tag| exc.as_ref().is_none_or(|r| !r.is_match(tag)))
+            .cloned()
+            .collect()
+    } else {
+        Vec::new()
+    };
 
     let mut members = Vec::new();
     let mut seen = HashSet::new();
@@ -193,6 +250,9 @@ pub fn resolve_group_members(
                 for n in &matched_nodes {
                     push(n.clone());
                 }
+                for ep in &matched_extra {
+                    push(ep.clone());
+                }
             } else if BUILTIN_TARGETS.contains(&entry.as_str())
                 || group_names.contains(entry.as_str())
                 || nodes.iter().any(|n| n.name() == entry)
@@ -201,6 +261,10 @@ pub fn resolve_group_members(
                     bail!("group \"{}\" lists itself", group.name);
                 }
                 push(entry.clone());
+            } else if extra_set.contains(entry.as_str()) {
+                if include_extra {
+                    push(entry.clone());
+                }
             } else {
                 bail!("group \"{}\": unknown proxy or group \"{entry}\"", group.name);
             }
@@ -211,6 +275,9 @@ pub fn resolve_group_members(
     if (has_include && !expanded_all) || (group.members.is_none() && !has_providers) {
         for n in &matched_nodes {
             push(n.clone());
+        }
+        for ep in &matched_extra {
+            push(ep.clone());
         }
     }
 
@@ -252,14 +319,22 @@ pub fn validate_group_providers(rules: &RulesFile, base_mihomo_yaml: &str) -> Re
     Ok(())
 }
 
-/// Validate target references in `rules.rules` and `rules.final_target`.
-pub fn validate_targets(rules: &RulesFile, nodes: &[ProxyNode]) -> Result<()> {
+/// Validate target references in `rules.rules` and `rules.final_target`, also accepting
+/// `extra_targets` (such as sing-box `endpoints[].tag`).
+pub fn validate_targets_with_extra(
+    rules: &RulesFile,
+    nodes: &[ProxyNode],
+    extra_targets: &[String],
+) -> Result<()> {
     let mut valid: HashSet<&str> = BUILTIN_TARGETS.iter().copied().collect();
     for g in &rules.groups {
         valid.insert(g.name.as_str());
     }
     for n in nodes {
         valid.insert(n.name());
+    }
+    for ep in extra_targets {
+        valid.insert(ep.as_str());
     }
     for (i, r) in rules.rules.iter().enumerate() {
         if !valid.contains(r.target.as_str()) {
@@ -388,6 +463,115 @@ final: Airport
         };
         let err = mihomo::render_mihomo(&ctx_missing).unwrap_err();
         assert!(err.to_string().contains("unknown proxy provider \"airport-a\""));
+    }
+
+    #[test]
+    fn singbox_endpoints_work_in_groups_and_rules_without_breaking_mihomo_or_dae() {
+        let base_sb = r#"{
+            "endpoints": [
+                { "type": "tailscale", "tag": "ts-ep" },
+                { "type": "wireguard", "tag": "wg-ep" },
+                { "type": "tailscale", "tag": "ts-ep" },
+                { "type": "tailscale", "tag": "" }
+            ]
+        }"#;
+        assert_eq!(singbox_endpoint_tags(base_sb), vec!["ts-ep", "wg-ep"]);
+        assert!(singbox_endpoint_tags("not json").is_empty());
+
+        let yaml = r#"
+groups:
+  - name: Proxy
+    type: select
+    members: [Auto, DIRECT, "$ALL"]
+    include: ".*"
+  - name: Auto
+    type: url-test
+  - name: Relay
+    type: select
+    include: "Home-SS|ts-ep"
+  - name: Explicit
+    type: select
+    members: [Home-SS, ts-ep]
+  - name: EndpointOnly
+    type: select
+    members: [ts-ep]
+rules:
+  - ip_cidr: ["192.168.50.0/24"]
+    target: Relay
+  - ip_cidr: ["100.64.0.0/10"]
+    target: ts-ep
+final: Proxy
+"#;
+        let rf = RulesFile::parse_yaml(yaml).unwrap();
+        let nodes = vec![ss_node("Home-SS"), ss_node("HK-01")];
+        let empty_rs = BTreeMap::new();
+        let empty_lists = BTreeMap::new();
+        let ctx = RenderContext {
+            nodes: &nodes,
+            rules: &rf,
+            base_mihomo_yaml: "{}\n",
+            base_singbox_json: base_sb,
+            base_dae: "",
+            rule_sets: &empty_rs,
+            lists: &empty_lists,
+            list_base_url: None,
+            mirror_origin: None,
+            srs_enabled: false,
+            singbox_http_clients: false,
+        };
+
+        // sing-box: catch-all groups do NOT pull in endpoints; explicit members and specific include do.
+        let sb_doc: serde_json::Value =
+            serde_json::from_str(&singbox::render_singbox(&ctx).unwrap()).unwrap();
+        let outbounds = sb_doc["outbounds"].as_array().unwrap();
+        let members_of = |tag: &str| {
+            outbounds
+                .iter()
+                .find(|o| o["tag"] == tag)
+                .unwrap()["outbounds"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_str().unwrap().to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(members_of("Proxy"), vec!["Auto", "DIRECT", "Home-SS", "HK-01"]);
+        assert_eq!(members_of("Auto"), vec!["Home-SS", "HK-01"]);
+        assert_eq!(members_of("Relay"), vec!["Home-SS", "ts-ep"]);
+        assert_eq!(members_of("Explicit"), vec!["Home-SS", "ts-ep"]);
+        assert_eq!(members_of("EndpointOnly"), vec!["ts-ep"]);
+        let sb_rules = sb_doc["route"]["rules"].as_array().unwrap();
+        assert!(sb_rules
+            .iter()
+            .any(|r| r.get("ip_cidr") == Some(&serde_json::json!(["100.64.0.0/10"]))
+                && r["outbound"] == "ts-ep"));
+
+        // mihomo: silently omits sing-box-only endpoints from groups and rules.
+        let mh_doc: serde_json::Value =
+            serde_yaml::from_str(&mihomo::render_mihomo(&ctx).unwrap()).unwrap();
+        let mh_groups = mh_doc["proxy-groups"].as_array().unwrap();
+        let mh_members = |name: &str| {
+            mh_groups
+                .iter()
+                .find(|g| g["name"] == name)
+                .unwrap()["proxies"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_str().unwrap().to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(mh_members("Relay"), vec!["Home-SS"]);
+        assert_eq!(mh_members("Explicit"), vec!["Home-SS"]);
+        assert_eq!(mh_members("EndpointOnly"), vec!["DIRECT"]);
+        let mh_rules = mh_doc["rules"].as_array().unwrap();
+        assert!(!mh_rules.iter().any(|r| r.as_str().unwrap().contains("ts-ep")));
+        assert!(mh_rules.iter().any(|r| r == "IP-CIDR,192.168.50.0/24,Relay"));
+
+        // dae: renders cleanly without referencing sing-box-only endpoints.
+        let dae_text = dae::render_dae(&ctx).unwrap();
+        assert!(!dae_text.contains("ts-ep"));
+        assert!(dae_text.contains("192.168.50.0/24"));
     }
 }
 

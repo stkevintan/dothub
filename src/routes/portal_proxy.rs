@@ -333,6 +333,7 @@ pub async fn list_subscriptions(State(state): State<AppState>, headers: HeaderMa
             "client": TemplateClient::Singbox.as_str(),
             "builtIn": true,
             "readOnly": true,
+            "endpoints": crate::render::singbox_endpoint_tags(crate::default_bases::DEFAULT_SINGBOX_BASE_JSON),
         }),
         json!({
             "path": BUILTIN_DAE_TEMPLATE,
@@ -341,17 +342,21 @@ pub async fn list_subscriptions(State(state): State<AppState>, headers: HeaderMa
             "readOnly": true,
         }),
     ];
-    for path in all_files.keys() {
+    for (path, content) in &all_files {
         if is_readonly_template_path(path) {
             continue;
         }
         if let Some(client) = template_client_for_path(path) {
-            templates.push(json!({
+            let mut item = json!({
                 "path": path,
                 "client": client.as_str(),
                 "builtIn": false,
                 "readOnly": false,
-            }));
+            });
+            if client == TemplateClient::Singbox {
+                item["endpoints"] = json!(crate::render::singbox_endpoint_tags(content));
+            }
+            templates.push(item);
         }
     }
 

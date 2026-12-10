@@ -149,10 +149,16 @@ function SortableMemberBadges({
 interface RoutingEditorProps {
   doc: RoutingDoc;
   availableRuleSets: AvailableRuleSet[];
+  availableEndpoints?: string[];
   onChange: (next: RoutingDoc) => void;
 }
 
-export function RoutingEditor({ doc, availableRuleSets, onChange }: RoutingEditorProps) {
+export function RoutingEditor({
+  doc,
+  availableRuleSets,
+  availableEndpoints = [],
+  onChange,
+}: RoutingEditorProps) {
   const [pickerRuleIdx, setPickerRuleIdx] = useState<number>();
   const [pickerQuery, setPickerQuery] = useState("");
   const [expandedGroups, setExpandedGroups] = useState<ReadonlySet<string>>(() => new Set());
@@ -174,8 +180,11 @@ export function RoutingEditor({ doc, availableRuleSets, onChange }: RoutingEdito
     for (const g of doc.groups) {
       if (g.name.trim()) names.add(g.name.trim());
     }
+    for (const ep of availableEndpoints) {
+      if (ep.trim()) names.add(ep.trim());
+    }
     return [...names];
-  }, [doc.groups]);
+  }, [doc.groups, availableEndpoints]);
 
   function updateGroup(idx: number, patch: Partial<RoutingGroup>) {
     const groups = doc.groups.map((g, i) => {

@@ -33,6 +33,7 @@ export interface TemplateSummary {
   client: TemplateClient;
   builtIn: boolean;
   readOnly: boolean;
+  endpoints?: string[];
   version?: number;
   updated_at?: string;
   updated_by?: string;

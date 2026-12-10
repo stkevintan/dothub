@@ -5,8 +5,8 @@
 
 use crate::lists::{parse_rule_set_file, RuleList, StoredRuleSet};
 use crate::render::{
-    resolve_all_rule_sets, resolve_group_members, validate_targets, RenderContext, ResolvedRuleSet,
-    BUILTIN_TARGETS,
+    resolve_all_rule_sets, resolve_group_members_with_extra, singbox_endpoint_tags,
+    validate_targets_with_extra, RenderContext, ResolvedRuleSet, BUILTIN_TARGETS,
 };
 use crate::schema::{ProxyNode, TlsConfig, Transport};
 use anyhow::{anyhow, bail, Result};
@@ -567,11 +567,19 @@ pub fn validate_dae_template(path: &str, content: &str) -> Result<()> {
 }
 
 pub fn render_dae(ctx: &RenderContext<'_>) -> Result<String> {
-    validate_targets(ctx.rules, ctx.nodes)?;
+    let endpoint_tags = singbox_endpoint_tags(ctx.base_singbox_json);
+    validate_targets_with_extra(ctx.rules, ctx.nodes, &endpoint_tags)?;
     let resolved_sets = resolve_all_rule_sets(ctx)?;
 
     let group_names: HashSet<&str> = ctx.rules.groups.iter().map(|g| g.name.as_str()).collect();
     let node_set: HashSet<&str> = ctx.nodes.iter().map(|n| n.name()).collect();
+    let singbox_only_endpoints: HashSet<&str> = endpoint_tags
+        .iter()
+        .map(String::as_str)
+        .filter(|t| {
+            !BUILTIN_TARGETS.contains(t) && !group_names.contains(t) && !node_set.contains(t)
+        })
+        .collect();
 
     // 1. Render `node { ... }` using valid unquoted dae IDs (`ID : 'uri'`).
     // dae sets each dialer's Name to the declared ID, so `group` filters reference those exact IDs.
@@ -603,7 +611,8 @@ pub fn render_dae(ctx: &RenderContext<'_>) -> Result<String> {
     // 2. Resolve raw group members and flatten to concrete node lists
     let mut raw_members: HashMap<String, Vec<String>> = HashMap::new();
     for g in &ctx.rules.groups {
-        let members = resolve_group_members(g, ctx.nodes, &group_names)?;
+        let members =
+            resolve_group_members_with_extra(g, ctx.nodes, &group_names, &endpoint_tags, false)?;
         raw_members.insert(g.name.clone(), members);
     }
 
@@ -691,6 +700,9 @@ pub fn render_dae(ctx: &RenderContext<'_>) -> Result<String> {
     routing_lines.push("  dip(224.0.0.0/3, 'ff00::/8') -> direct".to_string());
 
     for r in &ctx.rules.rules {
+        if singbox_only_endpoints.contains(r.target.as_str()) {
+            continue;
+        }
         let target = resolve_target(&r.target)?;
 
         if r.ip_is_private == Some(true) {
@@ -769,7 +781,11 @@ pub fn render_dae(ctx: &RenderContext<'_>) -> Result<String> {
         }
     }
 
-    let final_target = resolve_target(&ctx.rules.final_target)?;
+    let final_target = if singbox_only_endpoints.contains(ctx.rules.final_target.as_str()) {
+        "direct".to_string()
+    } else {
+        resolve_target(&ctx.rules.final_target)?
+    };
     routing_lines.push(format!("  fallback: {final_target}"));
     routing_lines.push("}".to_string());
     let routing_block = routing_lines.join("\n");
