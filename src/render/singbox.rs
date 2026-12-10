@@ -408,7 +408,10 @@ pub fn render_singbox(ctx: &RenderContext<'_>) -> Result<String> {
             .filter_map(|c| c.get("tag").and_then(|t| t.as_str()).map(String::from))
             .collect();
         if need_direct_client && !existing.contains(DIRECT_HTTP_CLIENT) {
-            http_clients.push(json!({ "tag": DIRECT_HTTP_CLIENT, "detour": "DIRECT" }));
+            // Omit `detour` for direct connections: sing-box 1.14 rejects an
+            // explicit detour pointing to an empty `direct` outbound at dial
+            // time ("detour to an empty direct outbound makes no sense").
+            http_clients.push(json!({ "tag": DIRECT_HTTP_CLIENT }));
         }
         if need_proxy_client && !existing.contains(PROXY_HTTP_CLIENT) {
             http_clients.push(json!({ "tag": PROXY_HTTP_CLIENT, "detour": download_detour.as_str() }));
@@ -749,7 +752,10 @@ final: DIRECT
         let proxy_client = http_clients.iter().find(|c| c["tag"] == "rule-set-dl-proxy").unwrap();
         assert_eq!(proxy_client["detour"], "Proxy");
         let direct_client = http_clients.iter().find(|c| c["tag"] == "rule-set-dl-direct").unwrap();
-        assert_eq!(direct_client["detour"], "DIRECT");
+        assert!(
+            direct_client.get("detour").is_none(),
+            "direct http_client must omit detour for sing-box 1.14+"
+        );
     }
 
     #[test]
