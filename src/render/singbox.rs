@@ -503,11 +503,14 @@ pub fn render_singbox(ctx: &RenderContext<'_>) -> Result<String> {
         let has_dns_clash_mode = orig_dns_rules.iter().any(has_clash_mode);
 
         let mut dns = base_dns_obj;
-        if let Some(servers) = dns.get_mut("servers").and_then(|v| v.as_array_mut()) {
-            for s in servers.iter_mut() {
-                if let Some(so) = s.as_object_mut() {
-                    if so.get("detour").and_then(|v| v.as_str()) == Some("Proxy") {
-                        so.insert("detour".into(), json!(download_detour));
+        let rewrite_proxy_detour = ctx.rules.default_proxy.is_some() || !group_names.contains("Proxy");
+        if rewrite_proxy_detour {
+            if let Some(servers) = dns.get_mut("servers").and_then(|v| v.as_array_mut()) {
+                for s in servers.iter_mut() {
+                    if let Some(so) = s.as_object_mut() {
+                        if so.get("detour").and_then(|v| v.as_str()) == Some("Proxy") {
+                            so.insert("detour".into(), json!(download_detour));
+                        }
                     }
                 }
             }
@@ -891,6 +894,74 @@ final: DIRECT
             .find(|c| c["tag"] == "rule-set-dl-proxy")
             .unwrap();
         assert_eq!(proxy_client["detour"], "Proxy");
+
+        // Explicit `default_proxy` overrides auto-selection for DNS detour, Global clash_mode, and http_clients.
+        let explicit_rules = RulesFile::parse_yaml(
+            r#"
+groups:
+  - name: Proxy
+    type: url-test
+    members: [HK-01]
+  - name: Outbound
+    type: select
+    members: [HK-01]
+rule_sets:
+  gfw:
+    behavior: domain
+    singbox: "https://raw.githubusercontent.com/example/gfw.srs"
+rules:
+  - rule_set: [gfw]
+    target: Outbound
+final: DIRECT
+default_proxy: Outbound
+"#,
+        )
+        .unwrap();
+        assert_eq!(explicit_rules.download_group(), "Outbound");
+        let ctx_explicit = RenderContext {
+            rules: &explicit_rules,
+            ..ctx
+        };
+        let rendered_explicit = render_singbox(&ctx_explicit).unwrap();
+        let doc_explicit: Value = serde_json::from_str(&rendered_explicit).unwrap();
+        let remote_dns_explicit = doc_explicit["dns"]["servers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["tag"] == "remote")
+            .unwrap();
+        assert_eq!(remote_dns_explicit["detour"], "Outbound");
+        assert!(doc_explicit["route"]["rules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["clash_mode"] == "Global" && r["outbound"] == "Outbound"));
+        let proxy_client_explicit = doc_explicit["http_clients"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["tag"] == "rule-set-dl-proxy")
+            .unwrap();
+        assert_eq!(proxy_client_explicit["detour"], "Outbound");
+
+        // Unknown `default_proxy` fails target validation.
+        let invalid_rules = RulesFile::parse_yaml(
+            r#"
+groups:
+  - name: Proxy
+    type: select
+    members: [HK-01]
+rules: []
+final: DIRECT
+default_proxy: DoesNotExist
+"#,
+        )
+        .unwrap();
+        let ctx_invalid = RenderContext {
+            rules: &invalid_rules,
+            ..ctx
+        };
+        assert!(render_singbox(&ctx_invalid).is_err());
 
         // Without a group named `Proxy`, still falls back to the first `select` group.
         let fallback_rules = RulesFile::parse_yaml(

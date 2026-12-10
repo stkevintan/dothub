@@ -229,7 +229,8 @@ export function RoutingEditor({
     });
     const rules = doc.rules.map((r) => (r.target === oldName ? { ...r, target: newName } : r));
     const final = doc.final === oldName ? newName : doc.final;
-    onChange({ ...doc, groups, rules, final });
+    const default_proxy = doc.default_proxy === oldName ? newName : doc.default_proxy;
+    onChange({ ...doc, groups, rules, final, default_proxy });
   }
 
   const reorderGroup = useCallback(
@@ -266,7 +267,8 @@ export function RoutingEditor({
       ? doc.rules.map((r) => (r.target === removedName ? { ...r, target: fallbackTarget } : r))
       : doc.rules;
     const final = removedName && doc.final === removedName ? fallbackTarget : doc.final;
-    onChange({ ...doc, groups, rules, final });
+    const default_proxy = removedName && doc.default_proxy === removedName ? undefined : doc.default_proxy;
+    onChange({ ...doc, groups, rules, final, default_proxy });
   }
 
   function addGroup() {
@@ -753,6 +755,38 @@ export function RoutingEditor({
               ))}
               {doc.final && !targetOptions.includes(doc.final) && (
                 <SelectItem value={doc.final}>{doc.final}</SelectItem>
+              )}
+            </SelectContent>
+          </Select>
+        </section>
+
+        {/* Default Proxy Group */}
+        <section className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-card px-4 py-3">
+          <div>
+            <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Default Proxy Group</h4>
+            <p className="text-xs text-muted-foreground">
+              Proxy group used for sing-box remote DNS detour, Global mode, and remote rule-set downloads.
+            </p>
+          </div>
+          <Select
+            value={doc.default_proxy || "__auto__"}
+            onValueChange={(v) => onChange({ ...doc, default_proxy: v === "__auto__" ? undefined : v })}
+          >
+            <SelectTrigger className="h-8 w-40 font-medium">
+              <SelectValue placeholder="Auto" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="__auto__">Auto</SelectItem>
+              {doc.groups
+                .map((g) => g.name)
+                .filter(Boolean)
+                .map((name) => (
+                  <SelectItem key={name} value={name}>
+                    {name}
+                  </SelectItem>
+                ))}
+              {doc.default_proxy && !doc.groups.some((g) => g.name === doc.default_proxy) && (
+                <SelectItem value={doc.default_proxy}>{doc.default_proxy}</SelectItem>
               )}
             </SelectContent>
           </Select>

@@ -257,6 +257,12 @@ export const YAML_SCHEMAS: SchemaEntry[] = [
           minLength: 1,
           description: "Fallback target when no rule matches (e.g. Proxy, DIRECT, REJECT).",
         },
+        default_proxy: {
+          type: "string",
+          minLength: 1,
+          description:
+            "Optional default proxy group for sing-box remote DNS detour, clash_mode Global, and remote rule-set downloads.",
+        },
       },
     },
   },
