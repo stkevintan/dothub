@@ -2,8 +2,9 @@
 
 use crate::lists::infer_mihomo_format;
 use crate::render::{
-    encode_path_segments, mirror_url, resolve_all_rule_sets, resolve_group_members,
-    validate_group_providers, validate_targets, RenderContext, ResolvedRuleSet,
+    encode_path_segments, mirror_url, resolve_all_rule_sets, resolve_group_members_with_extra,
+    singbox_endpoint_tags, validate_group_providers, validate_targets_with_extra, RenderContext,
+    ResolvedRuleSet, BUILTIN_TARGETS,
 };
 use crate::schema::{ProxyNode, TlsConfig, Transport};
 use anyhow::{anyhow, bail, Result};
@@ -178,7 +179,8 @@ fn render_proxy(node: &ProxyNode) -> Value {
 }
 
 pub fn render_mihomo(ctx: &RenderContext<'_>) -> Result<String> {
-    validate_targets(ctx.rules, ctx.nodes)?;
+    let endpoint_tags = singbox_endpoint_tags(ctx.base_singbox_json);
+    validate_targets_with_extra(ctx.rules, ctx.nodes, &endpoint_tags)?;
     validate_group_providers(ctx.rules, ctx.base_mihomo_yaml)?;
     let resolved_sets = resolve_all_rule_sets(ctx)?;
 
@@ -192,9 +194,19 @@ pub fn render_mihomo(ctx: &RenderContext<'_>) -> Result<String> {
     base.insert("proxies".into(), Value::Array(proxies));
 
     let group_names: HashSet<&str> = ctx.rules.groups.iter().map(|g| g.name.as_str()).collect();
+    let node_names: HashSet<&str> = ctx.nodes.iter().map(|n| n.name()).collect();
+    let singbox_only_endpoints: HashSet<&str> = endpoint_tags
+        .iter()
+        .map(String::as_str)
+        .filter(|t| {
+            !BUILTIN_TARGETS.contains(t) && !group_names.contains(t) && !node_names.contains(t)
+        })
+        .collect();
+
     let mut proxy_groups = Vec::with_capacity(ctx.rules.groups.len());
     for g in &ctx.rules.groups {
-        let members = resolve_group_members(g, ctx.nodes, &group_names)?;
+        let members =
+            resolve_group_members_with_extra(g, ctx.nodes, &group_names, &endpoint_tags, false)?;
         let mut go = Map::new();
         go.insert("name".into(), json!(g.name));
         go.insert("type".into(), json!(g.kind));
@@ -290,6 +302,9 @@ pub fn render_mihomo(ctx: &RenderContext<'_>) -> Result<String> {
     // Rules
     let mut rules_out: Vec<Value> = Vec::new();
     for r in &ctx.rules.rules {
+        if singbox_only_endpoints.contains(r.target.as_str()) {
+            continue;
+        }
         let nr = if r.no_resolve == Some(true) { ",no-resolve" } else { "" };
         if let Some(ref domains) = r.domain {
             for d in domains {
@@ -335,7 +350,12 @@ pub fn render_mihomo(ctx: &RenderContext<'_>) -> Result<String> {
             }
         }
     }
-    rules_out.push(json!(format!("MATCH,{}", ctx.rules.final_target)));
+    let final_target = if singbox_only_endpoints.contains(ctx.rules.final_target.as_str()) {
+        "DIRECT"
+    } else {
+        ctx.rules.final_target.as_str()
+    };
+    rules_out.push(json!(format!("MATCH,{final_target}")));
     base.insert("rules".into(), Value::Array(rules_out));
 
     let yaml = serde_yaml::to_string(&Value::Object(base))?;

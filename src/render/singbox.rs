@@ -6,8 +6,8 @@
 
 use crate::lists::url_pathname_lower;
 use crate::render::{
-    encode_path_segments, mirror_url, resolve_all_rule_sets, resolve_group_members,
-    validate_targets, RenderContext, ResolvedRuleSet,
+    encode_path_segments, mirror_url, resolve_all_rule_sets, resolve_group_members_with_extra,
+    singbox_endpoint_tags, validate_targets_with_extra, RenderContext, ResolvedRuleSet,
 };
 use crate::schema::{ProxyNode, RuleDef, TlsConfig, Transport};
 use anyhow::{anyhow, bail, Result};
@@ -287,7 +287,8 @@ fn blacklist_dns(
 }
 
 pub fn render_singbox(ctx: &RenderContext<'_>) -> Result<String> {
-    validate_targets(ctx.rules, ctx.nodes)?;
+    let endpoint_tags = singbox_endpoint_tags(ctx.base_singbox_json);
+    validate_targets_with_extra(ctx.rules, ctx.nodes, &endpoint_tags)?;
     let resolved_sets = resolve_all_rule_sets(ctx)?;
 
     let mut base: Map<String, Value> = serde_json::from_str::<Value>(ctx.base_singbox_json)
@@ -302,7 +303,8 @@ pub fn render_singbox(ctx: &RenderContext<'_>) -> Result<String> {
     let group_names: HashSet<&str> = ctx.rules.groups.iter().map(|g| g.name.as_str()).collect();
     let mut outbounds: Vec<Value> = Vec::new();
     for g in &ctx.rules.groups {
-        let mut members = resolve_group_members(g, ctx.nodes, &group_names)?;
+        let mut members =
+            resolve_group_members_with_extra(g, ctx.nodes, &group_names, &endpoint_tags, true)?;
         if members.is_empty() {
             // sing-box has no mihomo proxy-providers; keep outbound list non-empty
             members.push("DIRECT".to_string());

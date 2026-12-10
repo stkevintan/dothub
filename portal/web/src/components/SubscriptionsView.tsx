@@ -184,6 +184,12 @@ export function SubscriptionsView({ onOpenTemplates }: SubscriptionsViewProps) {
   const effectiveDefaultMihomo = data?.defaultTemplates?.mihomo || BUILTIN_MIHOMO_TEMPLATE;
   const effectiveDefaultSingbox = data?.defaultTemplates?.singbox || BUILTIN_SINGBOX_TEMPLATE;
   const effectiveDefaultDae = data?.defaultTemplates?.dae || BUILTIN_DAE_TEMPLATE;
+  const activeSingboxTemplate =
+    fSingboxTemplate === INHERIT_TEMPLATE ? effectiveDefaultSingbox : fSingboxTemplate;
+  const availableEndpoints = useMemo(
+    () => singboxTemplates.find((t) => t.path === activeSingboxTemplate)?.endpoints ?? [],
+    [singboxTemplates, activeSingboxTemplate],
+  );
 
   const draftFilter = useMemo<SubSelection | undefined>(() => {
     if (fNodeMode === "all") return undefined;
@@ -1197,6 +1203,7 @@ export function SubscriptionsView({ onOpenTemplates }: SubscriptionsViewProps) {
                 <RoutingEditor
                   doc={fRoutingDoc}
                   availableRuleSets={availableRuleSets}
+                  availableEndpoints={availableEndpoints}
                   onChange={setFRoutingDoc}
                 />
               )}
