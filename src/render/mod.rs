@@ -344,6 +344,15 @@ pub fn validate_targets_with_extra(
     if !valid.contains(rules.final_target.as_str()) {
         bail!("final: unknown target \"{}\"", rules.final_target);
     }
+    if let Some(ref dp) = rules.default_proxy {
+        let trimmed = dp.trim();
+        if trimmed.is_empty() {
+            bail!("default_proxy: must not be empty");
+        }
+        if !rules.groups.iter().any(|g| g.name == trimmed) {
+            bail!("default_proxy: unknown group \"{trimmed}\"");
+        }
+    }
     Ok(())
 }
 

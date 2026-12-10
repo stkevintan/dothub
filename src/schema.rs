@@ -409,6 +409,8 @@ pub struct RulesFile {
     pub rules: Vec<RuleDef>,
     #[serde(rename = "final")]
     pub final_target: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_proxy: Option<String>,
 }
 
 impl RulesFile {
@@ -450,11 +452,20 @@ impl RulesFile {
         Ok(rf)
     }
 
-    /// Primary selector group used as default download_detour / clash_mode Global outbound.
+    /// Primary proxy group used for sing-box `download_detour` / `http_clients`, remote DNS detour,
+    /// and `clash_mode: Global` outbound. Uses explicit `default_proxy` when configured, otherwise
+    /// prefers a group named `Proxy` before falling back to the first `select` group or first group.
     pub fn download_group(&self) -> String {
+        if let Some(ref name) = self.default_proxy {
+            let trimmed = name.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_string();
+            }
+        }
         self.groups
             .iter()
-            .find(|g| g.kind == "select")
+            .find(|g| g.name == "Proxy")
+            .or_else(|| self.groups.iter().find(|g| g.kind == "select"))
             .or_else(|| self.groups.first())
             .map(|g| g.name.clone())
             .unwrap_or_else(|| "Proxy".to_string())

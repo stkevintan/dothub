@@ -42,6 +42,7 @@ export interface RoutingDoc {
   groups: RoutingGroup[];
   rules: RoutingRule[];
   final: string;
+  default_proxy?: string;
   inlineRuleSets?: Record<string, unknown>;
 }
 
@@ -49,7 +50,7 @@ export type ParseRoutingResult =
   | { ok: true; doc: RoutingDoc }
   | { ok: false; error: string };
 
-const ALLOWED_TOP_KEYS = new Set(["groups", "rule_sets", "rules", "final"]);
+const ALLOWED_TOP_KEYS = new Set(["groups", "rule_sets", "rules", "final", "default_proxy"]);
 const ALLOWED_GROUP_KEYS = new Set(["name", "type", "members", "include", "exclude", "providers", "url", "interval"]);
 const ALLOWED_RULE_KEYS = new Set([
   "rule_set",
@@ -179,8 +180,16 @@ export function parseRoutingDoc(yamlText: string): ParseRoutingResult {
     }
   }
 
+  if (obj.default_proxy !== undefined && typeof obj.default_proxy !== "string") {
+    return { ok: false, error: "default_proxy must be a string." };
+  }
+  const defaultProxy =
+    typeof obj.default_proxy === "string" && obj.default_proxy.trim() !== ""
+      ? obj.default_proxy.trim()
+      : undefined;
+
   const finalTarget = typeof obj.final === "string" ? obj.final : "";
-  return { ok: true, doc: { groups, rules, final: finalTarget, inlineRuleSets } };
+  return { ok: true, doc: { groups, rules, final: finalTarget, default_proxy: defaultProxy, inlineRuleSets } };
 }
 
 function groupToPlain(g: RoutingGroup): Record<string, unknown> {
@@ -216,6 +225,9 @@ export function serializeRoutingDoc(doc: RoutingDoc): string {
   }
   out.rules = doc.rules.map(ruleToPlain);
   out.final = doc.final;
+  if (doc.default_proxy && doc.default_proxy.trim() !== "") {
+    out.default_proxy = doc.default_proxy.trim();
+  }
   return stringify(out, { lineWidth: 0 });
 }
 
@@ -388,6 +400,15 @@ export function applyRoutingDoc(originalYaml: string, next: RoutingDoc): string 
 
   if (doc.get("final") !== next.final) {
     doc.set("final", next.final);
+  }
+
+  const nextDefaultProxy = next.default_proxy?.trim() || undefined;
+  if (nextDefaultProxy) {
+    if (doc.get("default_proxy") !== nextDefaultProxy) {
+      doc.set("default_proxy", nextDefaultProxy);
+    }
+  } else if (doc.has("default_proxy")) {
+    doc.delete("default_proxy");
   }
 
   return doc.toString({ lineWidth: 0 });
