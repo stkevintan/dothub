@@ -201,23 +201,50 @@ pub fn render_mihomo(ctx: &RenderContext<'_>) -> Result<String> {
         .cloned()
         .unwrap_or_default();
 
-    let proxies: Vec<Value> = ctx.nodes.iter().map(render_proxy).collect();
+    let mut proxies: Vec<Value> = ctx.nodes.iter().map(render_proxy).collect();
+    if !ctx.rules.chains.is_empty() {
+        let node_map: std::collections::HashMap<&str, &ProxyNode> =
+            ctx.nodes.iter().map(|n| (n.name(), n)).collect();
+        for c in &ctx.rules.chains {
+            let base_node = node_map
+                .get(c.node.as_str())
+                .copied()
+                .ok_or_else(|| anyhow!("chain \"{}\": unknown node \"{}\"", c.name, c.node))?;
+            let mut obj = render_proxy(base_node)
+                .as_object()
+                .cloned()
+                .unwrap_or_default();
+            obj.insert("name".into(), json!(c.name));
+            obj.insert("dialer-proxy".into(), json!(c.via));
+            proxies.push(Value::Object(obj));
+        }
+    }
     base.insert("proxies".into(), Value::Array(proxies));
 
     let group_names: HashSet<&str> = ctx.rules.groups.iter().map(|g| g.name.as_str()).collect();
+    let chain_names: HashSet<&str> = ctx.rules.chains.iter().map(|c| c.name.as_str()).collect();
     let node_names: HashSet<&str> = ctx.nodes.iter().map(|n| n.name()).collect();
     let singbox_only_endpoints: HashSet<&str> = endpoint_tags
         .iter()
         .map(String::as_str)
         .filter(|t| {
-            !BUILTIN_TARGETS.contains(t) && !group_names.contains(t) && !node_names.contains(t)
+            !BUILTIN_TARGETS.contains(t)
+                && !group_names.contains(t)
+                && !chain_names.contains(t)
+                && !node_names.contains(t)
         })
         .collect();
 
     let mut proxy_groups = Vec::with_capacity(ctx.rules.groups.len());
     for g in &ctx.rules.groups {
-        let members =
-            resolve_group_members_with_extra(g, ctx.nodes, &group_names, &endpoint_tags, false)?;
+        let members = resolve_group_members_with_extra(
+            g,
+            ctx.nodes,
+            &group_names,
+            &chain_names,
+            &endpoint_tags,
+            false,
+        )?;
         let mut go = Map::new();
         go.insert("name".into(), json!(g.name));
         go.insert("type".into(), json!(g.kind));

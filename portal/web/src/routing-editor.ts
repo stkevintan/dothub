@@ -38,8 +38,15 @@ export interface RoutingRule {
   target: string;
 }
 
+export interface RoutingChain {
+  name: string;
+  node: string;
+  via: string;
+}
+
 export interface RoutingDoc {
   groups: RoutingGroup[];
+  chains?: RoutingChain[];
   rules: RoutingRule[];
   final: string;
   default_proxy?: string;
@@ -50,7 +57,8 @@ export type ParseRoutingResult =
   | { ok: true; doc: RoutingDoc }
   | { ok: false; error: string };
 
-const ALLOWED_TOP_KEYS = new Set(["groups", "rule_sets", "rules", "final", "default_proxy"]);
+const ALLOWED_TOP_KEYS = new Set(["groups", "chains", "rule_sets", "rules", "final", "default_proxy"]);
+const ALLOWED_CHAIN_KEYS = new Set(["name", "node", "via"]);
 const ALLOWED_GROUP_KEYS = new Set(["name", "type", "members", "include", "exclude", "providers", "url", "interval"]);
 const ALLOWED_RULE_KEYS = new Set([
   "rule_set",
@@ -133,6 +141,31 @@ export function parseRoutingDoc(yamlText: string): ParseRoutingResult {
     groups.push(group);
   }
 
+  let chains: RoutingChain[] | undefined;
+  if (obj.chains !== undefined) {
+    if (!Array.isArray(obj.chains)) {
+      return { ok: false, error: "chains must be a list." };
+    }
+    const parsedChains: RoutingChain[] = [];
+    for (let i = 0; i < obj.chains.length; i++) {
+      const c = obj.chains[i];
+      if (!c || typeof c !== "object" || Array.isArray(c)) {
+        return { ok: false, error: `chains[${i}] must be an object.` };
+      }
+      const cObj = c as Record<string, unknown>;
+      for (const k of Object.keys(cObj)) {
+        if (!ALLOWED_CHAIN_KEYS.has(k)) {
+          return { ok: false, error: `chains[${i}] has unsupported field "${k}" — edit in YAML mode.` };
+        }
+      }
+      if (typeof cObj.name !== "string" || typeof cObj.node !== "string" || typeof cObj.via !== "string") {
+        return { ok: false, error: `chains[${i}] requires string fields name, node, and via.` };
+      }
+      parsedChains.push({ name: cObj.name, node: cObj.node, via: cObj.via });
+    }
+    if (parsedChains.length > 0) chains = parsedChains;
+  }
+
   let inlineRuleSets: Record<string, unknown> | undefined;
   if (obj.rule_sets !== undefined) {
     if (!obj.rule_sets || typeof obj.rule_sets !== "object" || Array.isArray(obj.rule_sets)) {
@@ -189,7 +222,7 @@ export function parseRoutingDoc(yamlText: string): ParseRoutingResult {
       : undefined;
 
   const finalTarget = typeof obj.final === "string" ? obj.final : "";
-  return { ok: true, doc: { groups, rules, final: finalTarget, default_proxy: defaultProxy, inlineRuleSets } };
+  return { ok: true, doc: { groups, chains, rules, final: finalTarget, default_proxy: defaultProxy, inlineRuleSets } };
 }
 
 function groupToPlain(g: RoutingGroup): Record<string, unknown> {
@@ -220,6 +253,9 @@ export function serializeRoutingDoc(doc: RoutingDoc): string {
   const out: Record<string, unknown> = {
     groups: doc.groups.map(groupToPlain),
   };
+  if (doc.chains && doc.chains.length > 0) {
+    out.chains = doc.chains.map((c) => ({ name: c.name, node: c.node, via: c.via }));
+  }
   if (doc.inlineRuleSets && Object.keys(doc.inlineRuleSets).length > 0) {
     out.rule_sets = doc.inlineRuleSets;
   }

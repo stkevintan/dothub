@@ -311,12 +311,19 @@ pub fn render_singbox(ctx: &RenderContext<'_>) -> Result<String> {
 
     let download_detour = ctx.rules.download_group();
 
-    // Outbounds: groups first, then proxy nodes, then built-in DIRECT
+    // Outbounds: groups first, then proxy nodes, then chained proxies, then built-in DIRECT
     let group_names: HashSet<&str> = ctx.rules.groups.iter().map(|g| g.name.as_str()).collect();
+    let chain_names: HashSet<&str> = ctx.rules.chains.iter().map(|c| c.name.as_str()).collect();
     let mut outbounds: Vec<Value> = Vec::new();
     for g in &ctx.rules.groups {
-        let mut members =
-            resolve_group_members_with_extra(g, ctx.nodes, &group_names, &endpoint_tags, true)?;
+        let mut members = resolve_group_members_with_extra(
+            g,
+            ctx.nodes,
+            &group_names,
+            &chain_names,
+            &endpoint_tags,
+            true,
+        )?;
         if members.is_empty() {
             // sing-box has no mihomo proxy-providers; keep outbound list non-empty
             members.push("DIRECT".to_string());
@@ -340,6 +347,23 @@ pub fn render_singbox(ctx: &RenderContext<'_>) -> Result<String> {
     }
     for n in ctx.nodes {
         outbounds.push(render_outbound(n));
+    }
+    if !ctx.rules.chains.is_empty() {
+        let node_map: std::collections::HashMap<&str, &ProxyNode> =
+            ctx.nodes.iter().map(|n| (n.name(), n)).collect();
+        for c in &ctx.rules.chains {
+            let base_node = node_map
+                .get(c.node.as_str())
+                .copied()
+                .ok_or_else(|| anyhow!("chain \"{}\": unknown node \"{}\"", c.name, c.node))?;
+            let mut obj = render_outbound(base_node)
+                .as_object()
+                .cloned()
+                .unwrap_or_default();
+            obj.insert("tag".into(), json!(c.name));
+            obj.insert("detour".into(), json!(c.via));
+            outbounds.push(Value::Object(obj));
+        }
     }
     outbounds.push(json!({ "type": "direct", "tag": "DIRECT" }));
     base.insert("outbounds".into(), Value::Array(outbounds));
