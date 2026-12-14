@@ -600,11 +600,15 @@ pub fn validate_dae_template(path: &str, content: &str) -> Result<()> {
 }
 
 pub fn render_dae(ctx: &RenderContext<'_>) -> Result<String> {
+    if !ctx.rules.chains.is_empty() {
+        bail!("dae does not support chained proxies (`chains` in rules YAML)");
+    }
     let endpoint_tags = singbox_endpoint_tags(ctx.base_singbox_json);
     validate_targets_with_extra(ctx.rules, ctx.nodes, &endpoint_tags)?;
     let resolved_sets = resolve_all_rule_sets(ctx)?;
 
     let group_names: HashSet<&str> = ctx.rules.groups.iter().map(|g| g.name.as_str()).collect();
+    let chain_names: HashSet<&str> = HashSet::new();
     let node_set: HashSet<&str> = ctx.nodes.iter().map(|n| n.name()).collect();
     let singbox_only_endpoints: HashSet<&str> = endpoint_tags
         .iter()
@@ -644,8 +648,14 @@ pub fn render_dae(ctx: &RenderContext<'_>) -> Result<String> {
     // 2. Resolve raw group members and flatten to concrete node lists
     let mut raw_members: HashMap<String, Vec<String>> = HashMap::new();
     for g in &ctx.rules.groups {
-        let members =
-            resolve_group_members_with_extra(g, ctx.nodes, &group_names, &endpoint_tags, false)?;
+        let members = resolve_group_members_with_extra(
+            g,
+            ctx.nodes,
+            &group_names,
+            &chain_names,
+            &endpoint_tags,
+            false,
+        )?;
         raw_members.insert(g.name.clone(), members);
     }
 

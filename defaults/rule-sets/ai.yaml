@@ -1,0 +1,39 @@
+type: local
+domain_suffix:
+  # OpenAI / ChatGPT
+  - openai.com
+  - chatgpt.com
+  - oaistatic.com
+  - oaiusercontent.com
+  - sora.com
+  # Anthropic / Claude
+  - anthropic.com
+  - claude.ai
+  - claude.com
+  - claudeusercontent.com
+  # Google Gemini / AI Studio / NotebookLM
+  - gemini.google.com
+  - generativelanguage.googleapis.com
+  - aistudio.google.com
+  - ai.google.dev
+  - deepmind.com
+  - deepmind.google
+  - notebooklm.google.com
+  - notebooklm.google
+  - labs.google
+  # GitHub Copilot
+  - githubcopilot.com
+  - copilot.github.com
+  # Perplexity / xAI / Other AI services
+  - perplexity.ai
+  - pplx.ai
+  - x.ai
+  - grok.com
+  - cursor.sh
+  - cursor.com
+  - poe.com
+  - groq.com
+  - mistral.ai
+  - cohere.com
+  - cohere.ai
+  - huggingface.co

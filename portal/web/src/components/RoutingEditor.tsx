@@ -183,8 +183,11 @@ export function RoutingEditor({
     for (const ep of availableEndpoints) {
       if (ep.trim()) names.add(ep.trim());
     }
+    for (const c of doc.chains ?? []) {
+      if (c.name.trim()) names.add(c.name.trim());
+    }
     return [...names];
-  }, [doc.groups, availableEndpoints]);
+  }, [doc.groups, doc.chains, availableEndpoints]);
 
   function updateGroup(idx: number, patch: Partial<RoutingGroup>) {
     const groups = doc.groups.map((g, i) => {

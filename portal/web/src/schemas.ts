@@ -205,6 +205,20 @@ export const YAML_SCHEMAS: SchemaEntry[] = [
             },
           },
         },
+        chains: {
+          type: "array",
+          description: "Optional chained/nested proxy definitions (Mihomo dialer-proxy / sing-box detour).",
+          items: {
+            type: "object",
+            additionalProperties: false,
+            required: ["name", "node", "via"],
+            properties: {
+              name: { type: "string", minLength: 1, description: "Derived chained proxy name usable as a rule target or group member." },
+              node: { type: "string", minLength: 1, description: "Base proxy node name to clone." },
+              via: { type: "string", minLength: 1, description: "Upstream dialer proxy node, chain, or group name." },
+            },
+          },
+        },
         rule_sets: {
           type: "object",
           description: "Optional inline rule-set declarations (shared rule-sets/*.yaml files can be referenced directly by name).",

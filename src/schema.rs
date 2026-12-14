@@ -421,9 +421,19 @@ pub struct RuleDef {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct ChainDef {
+    pub name: String,
+    pub node: String,
+    pub via: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RulesFile {
     #[serde(default)]
     pub groups: Vec<GroupDef>,
+    #[serde(default)]
+    pub chains: Vec<ChainDef>,
     #[serde(default)]
     pub rule_sets: BTreeMap<String, InlineRuleSet>,
     #[serde(default)]
@@ -453,6 +463,48 @@ impl RulesFile {
             }
             if !seen.insert(g.name.as_str()) {
                 bail!("duplicate group name \"{}\"", g.name);
+            }
+        }
+        let mut chain_via: BTreeMap<&str, &str> = BTreeMap::new();
+        for (i, c) in rf.chains.iter().enumerate() {
+            let name = c.name.trim();
+            let node = c.node.trim();
+            let via = c.via.trim();
+            if name.is_empty() {
+                bail!("chains[{i}].name: must not be empty");
+            }
+            if node.is_empty() {
+                bail!("chains[{i}].node: must not be empty");
+            }
+            if via.is_empty() {
+                bail!("chains[{i}].via: must not be empty");
+            }
+            if matches!(name, "DIRECT" | "REJECT") {
+                bail!("chain \"{name}\": cannot use reserved target name");
+            }
+            if matches!(via, "DIRECT" | "REJECT") {
+                bail!("chain \"{name}\": via cannot be \"{via}\"");
+            }
+            if name == node {
+                bail!("chain \"{name}\": name cannot equal node");
+            }
+            if name == via {
+                bail!("chain \"{name}\": cannot detour through itself");
+            }
+            if !seen.insert(c.name.as_str()) {
+                bail!("chain \"{}\": name collides with another group or chain", c.name);
+            }
+            chain_via.insert(c.name.as_str(), c.via.as_str());
+        }
+        // Detect cycles across chain -> via -> chain references
+        for &start in chain_via.keys() {
+            let mut visited = HashSet::new();
+            let mut cur = start;
+            while let Some(&next) = chain_via.get(cur) {
+                if !visited.insert(cur) {
+                    bail!("chain \"{start}\": cycle detected in via references");
+                }
+                cur = next;
             }
         }
         for (i, r) in rf.rules.iter().enumerate() {

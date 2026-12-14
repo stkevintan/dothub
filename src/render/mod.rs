@@ -183,8 +183,9 @@ pub fn resolve_group_members(
     group: &GroupDef,
     nodes: &[ProxyNode],
     group_names: &HashSet<&str>,
+    chain_names: &HashSet<&str>,
 ) -> Result<Vec<String>> {
-    resolve_group_members_with_extra(group, nodes, group_names, &[], false)
+    resolve_group_members_with_extra(group, nodes, group_names, chain_names, &[], false)
 }
 
 /// Resolve proxy group members, optionally recognizing extra template-defined targets
@@ -199,6 +200,7 @@ pub fn resolve_group_members_with_extra(
     group: &GroupDef,
     nodes: &[ProxyNode],
     group_names: &HashSet<&str>,
+    chain_names: &HashSet<&str>,
     extra_targets: &[String],
     include_extra: bool,
 ) -> Result<Vec<String>> {
@@ -255,6 +257,7 @@ pub fn resolve_group_members_with_extra(
                 }
             } else if BUILTIN_TARGETS.contains(&entry.as_str())
                 || group_names.contains(entry.as_str())
+                || chain_names.contains(entry.as_str())
                 || nodes.iter().any(|n| n.name() == entry)
             {
                 if entry == &group.name {
@@ -319,16 +322,105 @@ pub fn validate_group_providers(rules: &RulesFile, base_mihomo_yaml: &str) -> Re
     Ok(())
 }
 
-/// Validate target references in `rules.rules` and `rules.final_target`, also accepting
-/// `extra_targets` (such as sing-box `endpoints[].tag`).
+/// Validate `rules.chains` against the selected `nodes` and `rules.groups`.
+pub fn validate_chains(rules: &RulesFile, nodes: &[ProxyNode]) -> Result<()> {
+    if rules.chains.is_empty() {
+        return Ok(());
+    }
+    let node_names: HashSet<&str> = nodes.iter().map(|n| n.name()).collect();
+    let group_names: HashSet<&str> = rules.groups.iter().map(|g| g.name.as_str()).collect();
+    let chain_names: HashSet<&str> = rules.chains.iter().map(|c| c.name.as_str()).collect();
+
+    let mut edges: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for c in &rules.chains {
+        if node_names.contains(c.name.as_str()) {
+            bail!(
+                "chain \"{}\": name collides with existing node \"{}\"",
+                c.name,
+                c.name
+            );
+        }
+        if !node_names.contains(c.node.as_str()) {
+            bail!(
+                "chain \"{}\": unknown node \"{}\" (must be included in subscription nodes)",
+                c.name,
+                c.node
+            );
+        }
+        if !node_names.contains(c.via.as_str())
+            && !chain_names.contains(c.via.as_str())
+            && !group_names.contains(c.via.as_str())
+        {
+            bail!(
+                "chain \"{}\": unknown via \"{}\" (must be a selected node, chain, or group)",
+                c.name,
+                c.via
+            );
+        }
+        edges.insert(c.name.as_str(), vec![c.via.as_str()]);
+    }
+    for g in &rules.groups {
+        if let Some(ref members) = g.members {
+            let group_edges: Vec<&str> = members
+                .iter()
+                .map(String::as_str)
+                .filter(|m| group_names.contains(m) || chain_names.contains(m))
+                .collect();
+            edges.insert(g.name.as_str(), group_edges);
+        }
+    }
+
+    // DFS cycle check starting from each chain (covers chain->chain and chain->group->chain cycles)
+    fn has_cycle<'a>(
+        node: &'a str,
+        edges: &BTreeMap<&'a str, Vec<&'a str>>,
+        visiting: &mut HashSet<&'a str>,
+        visited: &mut HashSet<&'a str>,
+    ) -> bool {
+        if !visiting.insert(node) {
+            return true;
+        }
+        if let Some(nexts) = edges.get(node) {
+            for &next in nexts {
+                if !visited.contains(next) && has_cycle(next, edges, visiting, visited) {
+                    return true;
+                }
+            }
+        }
+        visiting.remove(node);
+        visited.insert(node);
+        false
+    }
+
+    for c in &rules.chains {
+        let mut visiting = HashSet::new();
+        let mut visited = HashSet::new();
+        if has_cycle(c.name.as_str(), &edges, &mut visiting, &mut visited) {
+            bail!("chain \"{}\": cycle detected through via/group references", c.name);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+pub fn validate_targets(rules: &RulesFile, nodes: &[ProxyNode]) -> Result<()> {
+    validate_targets_with_extra(rules, nodes, &[])
+}
+
+/// Validate target references in `rules.rules`, `rules.chains`, and `rules.final_target`,
+/// also accepting `extra_targets` (such as sing-box `endpoints[].tag`).
 pub fn validate_targets_with_extra(
     rules: &RulesFile,
     nodes: &[ProxyNode],
     extra_targets: &[String],
 ) -> Result<()> {
+    validate_chains(rules, nodes)?;
     let mut valid: HashSet<&str> = BUILTIN_TARGETS.iter().copied().collect();
     for g in &rules.groups {
         valid.insert(g.name.as_str());
+    }
+    for c in &rules.chains {
+        valid.insert(c.name.as_str());
     }
     for n in nodes {
         valid.insert(n.name());
@@ -381,14 +473,15 @@ mod tests {
 
         let nodes = vec![ss_node("Tokyo"), ss_node("Azure-JP")];
         let group_names: HashSet<&str> = default_rf.groups.iter().map(|g| g.name.as_str()).collect();
+        let no_chains: HashSet<&str> = HashSet::new();
 
-        let proxy_members = resolve_group_members(&default_rf.groups[0], &nodes, &group_names).unwrap();
+        let proxy_members = resolve_group_members(&default_rf.groups[0], &nodes, &group_names, &no_chains).unwrap();
         assert_eq!(proxy_members, vec!["Auto", "DIRECT", "Tokyo", "Azure-JP"]);
 
-        let auto_members = resolve_group_members(&default_rf.groups[1], &nodes, &group_names).unwrap();
+        let auto_members = resolve_group_members(&default_rf.groups[1], &nodes, &group_names, &no_chains).unwrap();
         assert_eq!(auto_members, vec!["Tokyo", "Azure-JP"]);
 
-        let ai_members = resolve_group_members(&default_rf.groups[2], &nodes, &group_names).unwrap();
+        let ai_members = resolve_group_members(&default_rf.groups[2], &nodes, &group_names, &no_chains).unwrap();
         assert_eq!(ai_members, vec!["Proxy", "Azure-JP"]);
     }
 
@@ -410,7 +503,8 @@ final: Proxy
 
         let nodes = vec![ss_node("HK-1"), ss_node("Test-1")];
         let group_names: HashSet<&str> = rf.groups.iter().map(|g| g.name.as_str()).collect();
-        let members = resolve_group_members(&rf.groups[0], &nodes, &group_names).unwrap();
+        let no_chains: HashSet<&str> = HashSet::new();
+        let members = resolve_group_members(&rf.groups[0], &nodes, &group_names, &no_chains).unwrap();
         assert_eq!(members, vec!["HK-1", "DIRECT"]);
 
         let self_ref = RulesFile::parse_yaml(
@@ -418,7 +512,7 @@ final: Proxy
         )
         .unwrap();
         let self_names: HashSet<&str> = self_ref.groups.iter().map(|g| g.name.as_str()).collect();
-        let err = resolve_group_members(&self_ref.groups[0], &nodes, &self_names).unwrap_err();
+        let err = resolve_group_members(&self_ref.groups[0], &nodes, &self_names, &no_chains).unwrap_err();
         assert!(err.to_string().contains("lists itself"));
     }
 
@@ -435,9 +529,10 @@ final: Airport
         let rf = RulesFile::parse_yaml(yaml).unwrap();
         let nodes = vec![ss_node("Local-1")];
         let group_names: HashSet<&str> = rf.groups.iter().map(|g| g.name.as_str()).collect();
+        let no_chains: HashSet<&str> = HashSet::new();
 
         // Provider-only group must not implicitly pull in local nodes
-        let members = resolve_group_members(&rf.groups[0], &nodes, &group_names).unwrap();
+        let members = resolve_group_members(&rf.groups[0], &nodes, &group_names, &no_chains).unwrap();
         assert!(members.is_empty());
 
         let base_with_provider = "proxy-providers:\n  airport-a:\n    type: http\n";
@@ -581,6 +676,156 @@ final: Proxy
         let dae_text = dae::render_dae(&ctx).unwrap();
         assert!(!dae_text.contains("ts-ep"));
         assert!(dae_text.contains("192.168.50.0/24"));
+    }
+
+    #[test]
+    fn chains_render_in_mihomo_and_singbox_and_reject_in_dae() {
+        let yaml = r#"
+chains:
+  - name: Home-via-HK
+    node: home-SS
+    via: hk
+groups:
+  - name: Proxy
+    type: select
+    members: [Home-via-HK]
+rules:
+  - domain_suffix: [lan.divcat.net]
+    target: Home-via-HK
+final: DIRECT
+"#;
+        let rf = RulesFile::parse_yaml(yaml).expect("chained rules YAML must parse");
+        let nodes = vec![ss_node("hk"), ss_node("home-SS")];
+        let ctx = RenderContext {
+            nodes: &nodes,
+            rules: &rf,
+            base_mihomo_yaml: "{}\n",
+            base_singbox_json: "{}",
+            base_dae: "# {{NODES}}\n# {{GROUPS}}\n# {{ROUTING}}\n",
+            rule_sets: &BTreeMap::new(),
+            lists: &BTreeMap::new(),
+            list_base_url: None,
+            mirror_origin: None,
+            srs_enabled: false,
+            singbox_http_clients: true,
+        };
+
+        // Mihomo emits cloned proxy with dialer-proxy
+        let mh = mihomo::render_mihomo(&ctx).unwrap();
+        let mh_val: serde_json::Value = serde_yaml::from_str(&mh).unwrap();
+        let proxies = mh_val["proxies"].as_array().unwrap();
+        let chained_mh = proxies.iter().find(|p| p["name"] == "Home-via-HK").unwrap();
+        assert_eq!(chained_mh["type"], "ss");
+        assert_eq!(chained_mh["dialer-proxy"], "hk");
+        assert_eq!(mh_val["proxy-groups"][0]["proxies"], serde_json::json!(["Home-via-HK"]));
+
+        // sing-box emits cloned outbound with detour
+        let sb = singbox::render_singbox(&ctx).unwrap();
+        let sb_val: serde_json::Value = serde_json::from_str(&sb).unwrap();
+        let outbounds = sb_val["outbounds"].as_array().unwrap();
+        let chained_sb = outbounds.iter().find(|o| o["tag"] == "Home-via-HK").unwrap();
+        assert_eq!(chained_sb["type"], "shadowsocks");
+        assert_eq!(chained_sb["detour"], "hk");
+        assert_eq!(outbounds[0]["outbounds"], serde_json::json!(["Home-via-HK"]));
+
+        // dae explicitly rejects chains
+        let dae_err = dae::render_dae(&ctx).unwrap_err();
+        assert!(dae_err.to_string().contains("dae does not support chained proxies"));
+    }
+
+    #[test]
+    fn chains_validation_rejects_missing_nodes_collisions_and_cycles() {
+        let nodes = vec![ss_node("hk"), ss_node("home-SS")];
+
+        // Static cycle in chain -> chain
+        let cyclic_chains = r#"
+chains:
+  - name: A
+    node: home-SS
+    via: B
+  - name: B
+    node: hk
+    via: A
+groups:
+  - name: Proxy
+    type: select
+    members: [hk]
+final: DIRECT
+"#;
+        assert!(RulesFile::parse_yaml(cyclic_chains)
+            .unwrap_err()
+            .to_string()
+            .contains("cycle"));
+
+        // Runtime cycle in chain -> group -> chain
+        let group_cycle = RulesFile::parse_yaml(
+            r#"
+chains:
+  - name: Home-via-Proxy
+    node: home-SS
+    via: Proxy
+groups:
+  - name: Proxy
+    type: select
+    members: [Home-via-Proxy]
+final: DIRECT
+"#,
+        )
+        .unwrap();
+        assert!(validate_targets(&group_cycle, &nodes)
+            .unwrap_err()
+            .to_string()
+            .contains("cycle"));
+
+        // Missing base node
+        let missing_node = RulesFile::parse_yaml(
+            r#"
+chains:
+  - name: Home-via-HK
+    node: missing
+    via: hk
+groups:
+  - name: Proxy
+    type: select
+    members: [hk]
+final: DIRECT
+"#,
+        )
+        .unwrap();
+        assert!(validate_targets(&missing_node, &nodes)
+            .unwrap_err()
+            .to_string()
+            .contains("unknown node \"missing\""));
+
+        // Name collides with existing node
+        let collide_node = RulesFile::parse_yaml(
+            r#"
+chains:
+  - name: hk
+    node: home-SS
+    via: Proxy
+groups:
+  - name: Proxy
+    type: select
+    members: [home-SS]
+final: DIRECT
+"#,
+        )
+        .unwrap();
+        assert!(validate_targets(&collide_node, &nodes)
+            .unwrap_err()
+            .to_string()
+            .contains("collides with existing node"));
+
+        // Built-in ai.yaml parses cleanly as a local rule set
+        let ai_parsed = parse_rule_set_file(
+            "ai",
+            include_str!("../../defaults/rule-sets/ai.yaml"),
+            "rule-sets",
+            "yaml",
+        )
+        .expect("defaults/rule-sets/ai.yaml must parse");
+        assert!(matches!(ai_parsed, StoredRuleSet::Local(_)));
     }
 }
 
