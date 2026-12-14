@@ -123,6 +123,7 @@ pub(crate) fn detect_explicit_target_from_ua(headers: &HeaderMap) -> Option<&'st
     None
 }
 
+#[cfg(test)]
 pub(crate) fn detect_target_from_ua(headers: &HeaderMap) -> &'static str {
     detect_explicit_target_from_ua(headers).unwrap_or("mihomo")
 }

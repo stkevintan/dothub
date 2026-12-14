@@ -1787,7 +1787,7 @@ mod tests {
         assert_eq!(r.status(), 200);
         let r = client.get(format!("{base}/{tok}")).send().await.unwrap();
         assert_eq!(r.status(), 200);
-        let auto_json: serde_json::Value = r.json().await.unwrap();
+        let auto_json: serde_json::Value = serde_json::from_str(&r.text().await.unwrap()).unwrap();
         assert!(auto_json["outbounds"].is_array());
 
         let r = client.get(format!("{base}/{tok}/mihomo")).send().await.unwrap();
