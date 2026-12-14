@@ -403,6 +403,7 @@ export interface DotfilesTokenView {
   updated_by: string;
   installSh: string;
   installPs1: string;
+  syncSh: string;
   bundleUrl: string;
   manifestUrl: string;
 }
