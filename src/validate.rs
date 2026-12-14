@@ -461,6 +461,7 @@ pub fn validate_subscription_templates_and_routing(
     sub_space: &str,
     rules_name: &str,
     routing_yaml: Option<&str>,
+    clients: &[String],
     mihomo_template: Option<&str>,
     singbox_template: Option<&str>,
     dae_template: Option<&str>,
@@ -468,23 +469,36 @@ pub fn validate_subscription_templates_and_routing(
     let files = db.get_all_files(sub_space)?;
     let defaults = db.get_default_templates()?;
 
+    let has_mihomo = clients.iter().any(|c| c == "mihomo");
+    let has_singbox = clients.iter().any(|c| c == "singbox");
+    let has_dae = clients.iter().any(|c| c == "dae");
+
     let m_override = normalize_sub_template_override(mihomo_template);
     let s_override = normalize_sub_template_override(singbox_template);
     let d_override = normalize_sub_template_override(dae_template);
 
     if let Some(ref p) = m_override {
+        if !has_mihomo {
+            bail!("mihomoTemplate cannot be set when \"mihomo\" client is disabled");
+        }
         validate_template_ref(TemplateClient::Mihomo, p, &files)?;
     }
     if let Some(ref p) = s_override {
+        if !has_singbox {
+            bail!("singboxTemplate cannot be set when \"singbox\" client is disabled");
+        }
         validate_template_ref(TemplateClient::Singbox, p, &files)?;
     }
     if let Some(ref p) = d_override {
+        if !has_dae {
+            bail!("daeTemplate cannot be set when \"dae\" client is disabled");
+        }
         validate_template_ref(TemplateClient::Dae, p, &files)?;
     }
 
     let (_, eff_mihomo) = resolve_template_content(
         TemplateClient::Mihomo,
-        m_override.as_deref(),
+        if has_mihomo { m_override.as_deref() } else { None },
         defaults.mihomo.as_deref(),
         &files,
     )?;
@@ -597,6 +611,7 @@ mod tests {
             "default",
             None,
             None,
+            None,
             Some("templates/work/mihomo.yaml"),
             None,
             None,
@@ -692,6 +707,7 @@ mod tests {
         db.create_subscription(
             "office",
             "corp",
+            None,
             None,
             None,
             Some("templates/work.yaml"),

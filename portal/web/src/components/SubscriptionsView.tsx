@@ -11,6 +11,7 @@ import {
   FileCode2,
   KeyRound,
   Link2,
+  Lock,
   Pencil,
   Plus,
   QrCode,
@@ -26,6 +27,7 @@ import {
   type AvailableRuleSet,
   type RuleProfileSummary,
   type Run,
+  type SubClient,
   type SubNodeRef,
   type SubSelection,
   type SubscriptionView,
@@ -65,6 +67,35 @@ interface SubscriptionsData {
 }
 
 const INHERIT_TEMPLATE = "__inherit__";
+const ALL_CLIENTS: SubClient[] = ["mihomo", "singbox", "dae"];
+
+const CLIENT_META: Record<SubClient, { label: string; short: string; ext: string; note: string }> = {
+  mihomo: { label: "Mihomo", short: "M", ext: ".yaml", note: "Clash Verge / FlClash / Stash" },
+  singbox: { label: "sing-box", short: "S", ext: ".json", note: "SFI / SFM / SFA / Tailscale endpoints" },
+  dae: { label: "dae", short: "D", ext: ".dae", note: "dae / honk-core transparent proxy" },
+};
+
+const CAPABILITY_PRESETS: Array<{ id: string; label: string; clients: SubClient[] }> = [
+  { id: "dual", label: "Mihomo + sing-box", clients: ["mihomo", "singbox"] },
+  { id: "all", label: "All Clients", clients: ["mihomo", "singbox", "dae"] },
+  { id: "singbox", label: "sing-box Only", clients: ["singbox"] },
+  { id: "dae", label: "dae Only", clients: ["dae"] },
+];
+
+function effectiveClients(sub?: { clients?: SubClient[] }): SubClient[] {
+  if (!sub?.clients?.length) return ALL_CLIENTS;
+  return ALL_CLIENTS.filter((c) => sub.clients!.includes(c));
+}
+
+function sameClientSet(a: SubClient[], b: SubClient[]): boolean {
+  return a.length === b.length && a.every((c, i) => c === b[i]);
+}
+
+function formatClientsBadge(clients: SubClient[]): string {
+  if (clients.length === ALL_CLIENTS.length) return "All clients";
+  if (clients.length === 1 && clients[0]) return `${CLIENT_META[clients[0]].label} only`;
+  return clients.map((c) => CLIENT_META[c].label).join(" · ");
+}
 
 function shortTemplateLabel(path: string): string {
   if (path === BUILTIN_MIHOMO_TEMPLATE) return "base/mihomo.yaml (built-in)";
@@ -136,16 +167,25 @@ export interface SubscriptionsViewProps {
 export function SubscriptionsView({ onOpenTemplates }: SubscriptionsViewProps) {
   const [data, setData] = useState<SubscriptionsData>();
   const [error, setError] = useState<string>();
-  const [preview, setPreview] = useState<{ name: string; format: "mihomo" | "singbox" | "dae"; content: string }>();
-  const [qrState, setQrState] = useState<{
+  const [preview, setPreview] = useState<{
     name: string;
-    format: "auto" | "mihomo" | "singbox" | "dae";
-    links: { auto?: string; mihomo: string; singbox: string; dae?: string };
+    clients: SubClient[];
+    format: SubClient;
+    cache: Partial<Record<SubClient, string>>;
+    loading: boolean;
+  }>();
+  const [subscribeState, setSubscribeState] = useState<{
+    name: string;
+    clients: SubClient[];
+    format: "auto" | SubClient;
+    links: { auto?: string; mihomo?: string; singbox?: string; dae?: string };
     dataUrl?: string;
   }>();
   const [editing, setEditing] = useState<SubscriptionView | "new">();
   const [confirmAction, setConfirmAction] = useState<{ kind: "rotate" | "delete"; name: string }>();
-  const [defaultsBusy, setDefaultsBusy] = useState<"mihomo" | "singbox" | "dae" | undefined>();
+  const [defaultsOpen, setDefaultsOpen] = useState(false);
+  const [defaultsTab, setDefaultsTab] = useState<SubClient>("mihomo");
+  const [defaultsBusy, setDefaultsBusy] = useState<SubClient | undefined>();
 
   const [runs, setRuns] = useState<Run[]>([]);
   const [checkingSubs, setCheckingSubs] = useState<Record<string, boolean>>({});
@@ -154,6 +194,8 @@ export function SubscriptionsView({ onOpenTemplates }: SubscriptionsViewProps) {
 
   const [fName, setFName] = useState("");
   const [fCopyFrom, setFCopyFrom] = useState<string>("__blank__");
+  const [fClients, setFClients] = useState<SubClient[]>(["mihomo", "singbox"]);
+  const [fTemplateTab, setFTemplateTab] = useState<SubClient>("mihomo");
   const [fNodeMode, setFNodeMode] = useState<"all" | "custom">("all");
   const [fTags, setFTags] = useState<string[]>([]);
   const [fNames, setFNames] = useState<string[]>([]);
@@ -184,12 +226,28 @@ export function SubscriptionsView({ onOpenTemplates }: SubscriptionsViewProps) {
   const effectiveDefaultMihomo = data?.defaultTemplates?.mihomo || BUILTIN_MIHOMO_TEMPLATE;
   const effectiveDefaultSingbox = data?.defaultTemplates?.singbox || BUILTIN_SINGBOX_TEMPLATE;
   const effectiveDefaultDae = data?.defaultTemplates?.dae || BUILTIN_DAE_TEMPLATE;
+  const customDefaultCount = [
+    data?.defaultTemplates?.mihomo,
+    data?.defaultTemplates?.singbox,
+    data?.defaultTemplates?.dae,
+  ].filter(Boolean).length;
   const activeSingboxTemplate =
     fSingboxTemplate === INHERIT_TEMPLATE ? effectiveDefaultSingbox : fSingboxTemplate;
   const availableEndpoints = useMemo(
-    () => singboxTemplates.find((t) => t.path === activeSingboxTemplate)?.endpoints ?? [],
-    [singboxTemplates, activeSingboxTemplate],
+    () =>
+      fClients.includes("singbox")
+        ? (singboxTemplates.find((t) => t.path === activeSingboxTemplate)?.endpoints ?? [])
+        : [],
+    [fClients, singboxTemplates, activeSingboxTemplate],
   );
+
+  // Keep fTemplateTab pointed at an enabled client
+  useEffect(() => {
+    const first = fClients[0];
+    if (first && !fClients.includes(fTemplateTab)) {
+      setFTemplateTab(first);
+    }
+  }, [fClients, fTemplateTab]);
 
   const draftFilter = useMemo<SubSelection | undefined>(() => {
     if (fNodeMode === "all") return undefined;
@@ -238,21 +296,23 @@ export function SubscriptionsView({ onOpenTemplates }: SubscriptionsViewProps) {
     };
   }, []);
 
+  function activeSubscribeUrl(st: NonNullable<typeof subscribeState>): string {
+    const fallback = st.clients[0];
+    if (st.format === "auto") {
+      return st.links.auto ?? (fallback ? st.links[fallback] : undefined) ?? "";
+    }
+    return st.links[st.format] ?? st.links.auto ?? "";
+  }
+
   useEffect(() => {
-    if (!qrState) return;
+    if (!subscribeState) return;
     let cancelled = false;
-    const url =
-      qrState.format === "auto"
-        ? (qrState.links.auto ?? qrState.links.mihomo)
-        : qrState.format === "mihomo"
-          ? qrState.links.mihomo
-          : qrState.format === "dae"
-            ? (qrState.links.dae ?? qrState.links.mihomo)
-            : qrState.links.singbox;
+    const url = activeSubscribeUrl(subscribeState);
+    if (!url) return;
     QRCode.toDataURL(url, { width: 240, margin: 2 })
       .then((dataUrl) => {
         if (!cancelled) {
-          setQrState((prev) => (prev ? { ...prev, dataUrl } : prev));
+          setSubscribeState((prev) => (prev ? { ...prev, dataUrl } : prev));
         }
       })
       .catch(() => {
@@ -261,7 +321,14 @@ export function SubscriptionsView({ onOpenTemplates }: SubscriptionsViewProps) {
     return () => {
       cancelled = true;
     };
-  }, [qrState?.name, qrState?.format, qrState?.links.auto, qrState?.links.mihomo, qrState?.links.singbox, qrState?.links.dae]);
+  }, [
+    subscribeState?.name,
+    subscribeState?.format,
+    subscribeState?.links.auto,
+    subscribeState?.links.mihomo,
+    subscribeState?.links.singbox,
+    subscribeState?.links.dae,
+  ]);
 
   function findLatestRun(name: string): Run | undefined {
     const localTitle = `verify: ${name}`;
@@ -346,6 +413,9 @@ export function SubscriptionsView({ onOpenTemplates }: SubscriptionsViewProps) {
       src.nodes?.include ||
       src.nodes?.exclude
     );
+    const clients = effectiveClients(src);
+    setFClients(clients);
+    setFTemplateTab(clients[0] ?? "mihomo");
     setFNodeMode(hasFilter ? "custom" : "all");
     setFTags([...(src.nodes?.tags ?? [])]);
     setFNames([...(src.nodes?.names ?? [])]);
@@ -367,6 +437,8 @@ export function SubscriptionsView({ onOpenTemplates }: SubscriptionsViewProps) {
     } else {
       setFName("");
       setFCopyFrom("__blank__");
+      setFClients(["mihomo", "singbox"]);
+      setFTemplateTab("mihomo");
       setFNodeMode("all");
       setFTags([]);
       setFNames([]);
@@ -387,9 +459,18 @@ export function SubscriptionsView({ onOpenTemplates }: SubscriptionsViewProps) {
     applySourceSub(s);
   }
 
+  function toggleClient(c: SubClient) {
+    setFClients((prev) => {
+      const next = prev.includes(c) ? prev.filter((x) => x !== c) : [...prev, c];
+      return ALL_CLIENTS.filter((item) => next.includes(item));
+    });
+  }
+
   function onSelectCopyFrom(val: string) {
     setFCopyFrom(val);
     if (val === "__blank__") {
+      setFClients(["mihomo", "singbox"]);
+      setFTemplateTab("mihomo");
       setFNodeMode("all");
       setFTags([]);
       setFNames([]);
@@ -439,6 +520,7 @@ export function SubscriptionsView({ onOpenTemplates }: SubscriptionsViewProps) {
 
   async function saveForm() {
     if (!editing || liveMatch.error) return;
+    if (editing === "new" && fClients.length === 0) return;
     setFBusy(true);
     setError(undefined);
     try {
@@ -447,13 +529,18 @@ export function SubscriptionsView({ onOpenTemplates }: SubscriptionsViewProps) {
         : fOrigRoutingYaml
           ? applyRoutingDoc(fOrigRoutingYaml, fRoutingDoc)
           : serializeRoutingDoc(fRoutingDoc);
-      const mihomoTemplate = fMihomoTemplate === INHERIT_TEMPLATE ? null : fMihomoTemplate;
-      const singboxTemplate = fSingboxTemplate === INHERIT_TEMPLATE ? null : fSingboxTemplate;
-      const daeTemplate = fDaeTemplate === INHERIT_TEMPLATE ? null : fDaeTemplate;
+      const activeClients = editing === "new" ? fClients : effectiveClients(editing);
+      const mihomoTemplate =
+        activeClients.includes("mihomo") && fMihomoTemplate !== INHERIT_TEMPLATE ? fMihomoTemplate : null;
+      const singboxTemplate =
+        activeClients.includes("singbox") && fSingboxTemplate !== INHERIT_TEMPLATE ? fSingboxTemplate : null;
+      const daeTemplate =
+        activeClients.includes("dae") && fDaeTemplate !== INHERIT_TEMPLATE ? fDaeTemplate : null;
       if (editing === "new") {
         await subsApi.create(fName.trim(), {
           routingYaml,
           nodes: draftFilter,
+          clients: fClients,
           mihomoTemplate,
           singboxTemplate,
           daeTemplate,
@@ -499,14 +586,69 @@ export function SubscriptionsView({ onOpenTemplates }: SubscriptionsViewProps) {
     }
   }
 
-  async function openPreview(name: string, format: "mihomo" | "singbox" | "dae") {
+  async function openPreview(sub: SubscriptionView, initialFormat?: SubClient) {
+    const clients = effectiveClients(sub);
+    const format: SubClient =
+      initialFormat && clients.includes(initialFormat) ? initialFormat : (clients[0] ?? "mihomo");
     setError(undefined);
+    setPreview({ name: sub.name, clients, format, cache: {}, loading: true });
     try {
-      const r = await subsApi.preview(name, format);
-      setPreview({ name, format, content: r.content });
+      const r = await subsApi.preview(sub.name, format);
+      setPreview((prev) =>
+        prev && prev.name === sub.name
+          ? {
+              ...prev,
+              cache: { ...prev.cache, [format]: r.content },
+              loading: prev.format === format ? false : prev.loading,
+            }
+          : prev,
+      );
     } catch (e) {
+      setPreview((prev) => (prev && prev.name === sub.name && prev.format === format ? undefined : prev));
       setError((e as Error).message);
     }
+  }
+
+  async function switchPreviewFormat(format: SubClient) {
+    if (!preview || preview.format === format) return;
+    if (preview.cache[format] !== undefined) {
+      setPreview({ ...preview, format, loading: false });
+      return;
+    }
+    const name = preview.name;
+    setPreview({ ...preview, format, loading: true });
+    try {
+      const r = await subsApi.preview(name, format);
+      setPreview((prev) =>
+        prev && prev.name === name
+          ? {
+              ...prev,
+              cache: { ...prev.cache, [format]: r.content },
+              loading: prev.format === format ? false : prev.loading,
+            }
+          : prev,
+      );
+    } catch (e) {
+      setError((e as Error).message);
+      setPreview((prev) =>
+        prev && prev.name === name
+          ? { ...prev, loading: prev.format === format ? false : prev.loading }
+          : prev,
+      );
+    }
+  }
+
+  function openSubscribeDialog(sub: SubscriptionView) {
+    if (!sub.links) return;
+    const clients = effectiveClients(sub);
+    const initialFormat: "auto" | SubClient =
+      clients.length > 1 && sub.links.auto ? "auto" : (clients[0] ?? "mihomo");
+    setSubscribeState({
+      name: sub.name,
+      clients,
+      format: initialFormat,
+      links: sub.links,
+    });
   }
 
   async function copy(text: string, label: string) {
@@ -551,123 +693,99 @@ export function SubscriptionsView({ onOpenTemplates }: SubscriptionsViewProps) {
           </div>
         </div>
 
-        {/* Global Default Templates */}
-        <div className="rounded-lg border bg-card px-3 py-3 sm:px-4">
-          <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
-            <div>
+        {/* Global Default Templates (collapsible + tabbed) */}
+        <div className="rounded-lg border bg-card px-3 py-2.5 sm:px-4">
+          <button
+            type="button"
+            onClick={() => setDefaultsOpen((v) => !v)}
+            className="flex w-full items-center justify-between gap-2 text-left cursor-pointer"
+          >
+            <div className="flex flex-wrap items-center gap-2">
+              {defaultsOpen ? <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" /> : <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" />}
               <h3 className="text-xs font-semibold">Global Default Templates</h3>
-              <p className="text-[11px] text-muted-foreground">
-                Used by subscriptions that do not override a client template. Built-in base templates are read-only; duplicate them in{" "}
-                <code className="rounded bg-muted px-1 py-0.5">templates/</code> to customize.
-              </p>
+              <Badge variant={customDefaultCount > 0 ? "secondary" : "outline"} className="text-[10px]">
+                {customDefaultCount > 0 ? `${customDefaultCount} custom` : "All built-in"}
+              </Badge>
             </div>
-          </div>
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            <div className="flex flex-col gap-1">
-              <label className="text-[11px] font-medium text-muted-foreground">Mihomo default (.yaml)</label>
-              <div className="flex items-center gap-1.5">
-                <Select
-                  value={effectiveDefaultMihomo}
-                  disabled={defaultsBusy === "mihomo"}
-                  onValueChange={(v) => void updateGlobalDefault("mihomo", v)}
-                >
-                  <SelectTrigger className="h-8 flex-1 font-mono text-xs">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {mihomoTemplates.map((t) => (
-                      <SelectItem key={t.path} value={t.path} className="font-mono text-xs">
-                        {shortTemplateLabel(t.path)}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-                {onOpenTemplates && (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="icon-xs"
-                    className="h-8 w-8 shrink-0"
-                    title={`Open ${effectiveDefaultMihomo}`}
-                    aria-label={`Open ${effectiveDefaultMihomo}`}
-                    onClick={() => onOpenTemplates(effectiveDefaultMihomo)}
-                  >
-                    <ExternalLink className="h-3.5 w-3.5" />
-                  </Button>
-                )}
-              </div>
-            </div>
+            <span className="text-[11px] text-muted-foreground">
+              {defaultsOpen ? "Hide" : "Configure"}
+            </span>
+          </button>
 
-            <div className="flex flex-col gap-1">
-              <label className="text-[11px] font-medium text-muted-foreground">sing-box default (.json)</label>
-              <div className="flex items-center gap-1.5">
-                <Select
-                  value={effectiveDefaultSingbox}
-                  disabled={defaultsBusy === "singbox"}
-                  onValueChange={(v) => void updateGlobalDefault("singbox", v)}
-                >
-                  <SelectTrigger className="h-8 flex-1 font-mono text-xs">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {singboxTemplates.map((t) => (
-                      <SelectItem key={t.path} value={t.path} className="font-mono text-xs">
-                        {shortTemplateLabel(t.path)}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-                {onOpenTemplates && (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="icon-xs"
-                    className="h-8 w-8 shrink-0"
-                    title={`Open ${effectiveDefaultSingbox}`}
-                    aria-label={`Open ${effectiveDefaultSingbox}`}
-                    onClick={() => onOpenTemplates(effectiveDefaultSingbox)}
-                  >
-                    <ExternalLink className="h-3.5 w-3.5" />
-                  </Button>
-                )}
+          {defaultsOpen && (
+            <div className="mt-3 flex flex-col gap-2.5 border-t pt-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="inline-flex rounded-md border bg-muted/40 p-0.5">
+                  {ALL_CLIENTS.map((c) => (
+                    <button
+                      key={c}
+                      type="button"
+                      onClick={() => setDefaultsTab(c)}
+                      className={cn(
+                        "rounded-sm px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer",
+                        defaultsTab === c
+                          ? "bg-background text-foreground shadow-xs"
+                          : "text-muted-foreground hover:text-foreground",
+                      )}
+                    >
+                      {CLIENT_META[c].label}
+                    </button>
+                  ))}
+                </div>
+                <span className="text-[11px] text-muted-foreground">
+                  Used when a subscription does not override its {CLIENT_META[defaultsTab].label} template.
+                </span>
               </div>
-            </div>
 
-            <div className="flex flex-col gap-1">
-              <label className="text-[11px] font-medium text-muted-foreground">dae / honk-core default (.dae)</label>
-              <div className="flex items-center gap-1.5">
-                <Select
-                  value={effectiveDefaultDae}
-                  disabled={defaultsBusy === "dae"}
-                  onValueChange={(v) => void updateGlobalDefault("dae", v)}
-                >
-                  <SelectTrigger className="h-8 flex-1 font-mono text-xs">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {daeTemplates.map((t) => (
-                      <SelectItem key={t.path} value={t.path} className="font-mono text-xs">
-                        {shortTemplateLabel(t.path)}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-                {onOpenTemplates && (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="icon-xs"
-                    className="h-8 w-8 shrink-0"
-                    title={`Open ${effectiveDefaultDae}`}
-                    aria-label={`Open ${effectiveDefaultDae}`}
-                    onClick={() => onOpenTemplates(effectiveDefaultDae)}
-                  >
-                    <ExternalLink className="h-3.5 w-3.5" />
-                  </Button>
-                )}
-              </div>
+              {(() => {
+                const value =
+                  defaultsTab === "mihomo"
+                    ? effectiveDefaultMihomo
+                    : defaultsTab === "singbox"
+                      ? effectiveDefaultSingbox
+                      : effectiveDefaultDae;
+                const list =
+                  defaultsTab === "mihomo"
+                    ? mihomoTemplates
+                    : defaultsTab === "singbox"
+                      ? singboxTemplates
+                      : daeTemplates;
+                return (
+                  <div className="flex items-center gap-1.5">
+                    <Select
+                      value={value}
+                      disabled={defaultsBusy === defaultsTab}
+                      onValueChange={(v) => void updateGlobalDefault(defaultsTab, v)}
+                    >
+                      <SelectTrigger className="h-8 flex-1 font-mono text-xs">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {list.map((t) => (
+                          <SelectItem key={t.path} value={t.path} className="font-mono text-xs">
+                            {shortTemplateLabel(t.path)}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    {onOpenTemplates && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="icon-xs"
+                        className="h-8 w-8 shrink-0"
+                        title={`Open ${value}`}
+                        aria-label={`Open ${value}`}
+                        onClick={() => onOpenTemplates(value)}
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" />
+                      </Button>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
-          </div>
+          )}
         </div>
 
         <div className="flex flex-col gap-2.5">
@@ -677,6 +795,17 @@ export function SubscriptionsView({ onOpenTemplates }: SubscriptionsViewProps) {
             const rsRuleSets = rs?.ruleSets ?? [];
             const rsGroups = rs?.groups ?? [];
             const missingRuleSets = rsRuleSets.filter((x) => x.kind === "missing");
+            const clients = effectiveClients(s);
+            const customTemplates: Array<{ client: SubClient; path: string }> = [];
+            if (clients.includes("mihomo") && s.mihomoTemplate) {
+              customTemplates.push({ client: "mihomo", path: s.mihomoTemplate });
+            }
+            if (clients.includes("singbox") && s.singboxTemplate) {
+              customTemplates.push({ client: "singbox", path: s.singboxTemplate });
+            }
+            if (clients.includes("dae") && s.daeTemplate) {
+              customTemplates.push({ client: "dae", path: s.daeTemplate });
+            }
             return (
               <div
                 key={s.name}
@@ -686,13 +815,16 @@ export function SubscriptionsView({ onOpenTemplates }: SubscriptionsViewProps) {
                   <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
                     <strong className="text-sm">{s.name}</strong>
                     <Badge variant={s.matched.length > 0 ? "success" : "warning"}>{s.matched.length} nodes</Badge>
+                    <Badge variant="secondary" className="text-[10px]">
+                      {formatClientsBadge(clients)}
+                    </Badge>
                     {rs && !rs.error && (
                       <Badge variant="outline" className="font-mono text-[10px]">
                         {rsGroups.length} groups · {rs.ruleCount} rules · {rsRuleSets.length} rule sets
                       </Badge>
                     )}
                     {rs?.final && (
-                      <Badge variant="secondary" className="font-mono text-[10px]">
+                      <Badge variant="outline" className="font-mono text-[10px]">
                         final → {rs.final}
                       </Badge>
                     )}
@@ -707,7 +839,7 @@ export function SubscriptionsView({ onOpenTemplates }: SubscriptionsViewProps) {
                         <button
                           type="button"
                           className="cursor-pointer"
-                          title="Click to inspect sing-box & mihomo check output"
+                          title="Click to inspect check output"
                           onClick={() => setCheckDetail({ name: s.name, run: chk.run! })}
                         >
                           <Badge variant={chk.variant}>{chk.label}</Badge>
@@ -730,45 +862,21 @@ export function SubscriptionsView({ onOpenTemplates }: SubscriptionsViewProps) {
                     {rs?.error && rs.error !== s.error && <span className="text-destructive"> · {rs.error}</span>}
                   </p>
 
-                  <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
-                    <span>Templates:</span>
-                    <Badge
-                      variant={s.mihomoTemplate ? "secondary" : "outline"}
-                      className="font-mono text-[10px]"
-                      title={
-                        s.mihomoTemplate
-                          ? `Per-subscription Mihomo template override: ${s.mihomoTemplate}`
-                          : `Inheriting global default Mihomo template: ${s.effectiveTemplates?.mihomo ?? effectiveDefaultMihomo}`
-                      }
-                    >
-                      M: {shortTemplateLabel(s.effectiveTemplates?.mihomo ?? effectiveDefaultMihomo)}
-                      {s.mihomoTemplate ? " (custom)" : " (default)"}
-                    </Badge>
-                    <Badge
-                      variant={s.singboxTemplate ? "secondary" : "outline"}
-                      className="font-mono text-[10px]"
-                      title={
-                        s.singboxTemplate
-                          ? `Per-subscription sing-box template override: ${s.singboxTemplate}`
-                          : `Inheriting global default sing-box template: ${s.effectiveTemplates?.singbox ?? effectiveDefaultSingbox}`
-                      }
-                    >
-                      S: {shortTemplateLabel(s.effectiveTemplates?.singbox ?? effectiveDefaultSingbox)}
-                      {s.singboxTemplate ? " (custom)" : " (default)"}
-                    </Badge>
-                    <Badge
-                      variant={s.daeTemplate ? "secondary" : "outline"}
-                      className="font-mono text-[10px]"
-                      title={
-                        s.daeTemplate
-                          ? `Per-subscription dae template override: ${s.daeTemplate}`
-                          : `Inheriting global default dae template: ${s.effectiveTemplates?.dae ?? effectiveDefaultDae}`
-                      }
-                    >
-                      D: {shortTemplateLabel(s.effectiveTemplates?.dae ?? effectiveDefaultDae)}
-                      {s.daeTemplate ? " (custom)" : " (default)"}
-                    </Badge>
-                  </div>
+                  {customTemplates.length > 0 && (
+                    <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+                      <span>Templates:</span>
+                      {customTemplates.map(({ client, path }) => (
+                        <Badge
+                          key={client}
+                          variant="secondary"
+                          className="font-mono text-[10px]"
+                          title={`Per-subscription ${CLIENT_META[client].label} template override: ${path}`}
+                        >
+                          {CLIENT_META[client].short}: {shortTemplateLabel(path)}
+                        </Badge>
+                      ))}
+                    </div>
+                  )}
 
                   {rs && rsRuleSets.length > 0 && (
                     <div className="mt-1.5 flex flex-wrap items-center gap-1">
@@ -790,83 +898,16 @@ export function SubscriptionsView({ onOpenTemplates }: SubscriptionsViewProps) {
                     </div>
                   )}
 
-                  <div className="mt-2.5 flex flex-wrap gap-1.5">
+                  <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
                     {s.links && (
-                      <>
-                        {s.links.auto && (
-                          <Button
-                            variant="secondary"
-                            size="xs"
-                            title="Universal URL — auto-detects Mihomo / sing-box / dae from client User-Agent (or ?target=mihomo|singbox|dae)"
-                            onClick={() => copy(s.links!.auto!, `${s.name} Auto URL`)}
-                          >
-                            <Link2 className="h-3 w-3" />
-                            Auto URL
-                          </Button>
-                        )}
-                        <Button variant="outline" size="xs" onClick={() => copy(s.links!.mihomo, `${s.name} Mihomo URL`)}>
-                          <Copy className="h-3 w-3" />
-                          Mihomo URL
-                        </Button>
-                        <Button variant="outline" size="xs" onClick={() => copy(s.links!.singbox, `${s.name} sing-box URL`)}>
-                          <Copy className="h-3 w-3" />
-                          sing-box URL
-                        </Button>
-                        {s.links.dae && (
-                          <Button variant="outline" size="xs" onClick={() => copy(s.links!.dae!, `${s.name} dae URL`)}>
-                            <Copy className="h-3 w-3" />
-                            dae URL
-                          </Button>
-                        )}
-                        <Button
-                          variant="outline"
-                          size="xs"
-                          asChild
-                          title="One-click import into Clash Verge / Mihomo Party / FlClash / Stash"
-                        >
-                          <a href={clashDeepLink(s.links.mihomo, s.name)}>
-                            <Download className="h-3 w-3" />
-                            Import Clash
-                          </a>
-                        </Button>
-                        <Button
-                          variant="outline"
-                          size="xs"
-                          asChild
-                          title="One-click import into sing-box (SFI / SFM / SFA / SFT)"
-                        >
-                          <a href={singboxDeepLink(s.links.singbox, s.name)}>
-                            <Download className="h-3 w-3" />
-                            Import sing-box
-                          </a>
-                        </Button>
-                        <Button
-                          variant="outline"
-                          size="xs"
-                          onClick={() =>
-                            setQrState({
-                              name: s.name,
-                              format: s.links!.auto ? "auto" : "mihomo",
-                              links: s.links!,
-                            })
-                          }
-                        >
-                          <QrCode className="h-3 w-3" />
-                          QR Code
-                        </Button>
-                      </>
+                      <Button variant="secondary" size="xs" onClick={() => openSubscribeDialog(s)}>
+                        <QrCode className="h-3 w-3" />
+                        Subscribe
+                      </Button>
                     )}
-                    <Button variant="ghost" size="xs" onClick={() => openPreview(s.name, "mihomo")}>
+                    <Button variant="outline" size="xs" onClick={() => void openPreview(s)}>
                       <Eye className="h-3 w-3" />
-                      Preview Mihomo
-                    </Button>
-                    <Button variant="ghost" size="xs" onClick={() => openPreview(s.name, "singbox")}>
-                      <Eye className="h-3 w-3" />
-                      Preview sing-box
-                    </Button>
-                    <Button variant="ghost" size="xs" onClick={() => openPreview(s.name, "dae")}>
-                      <Eye className="h-3 w-3" />
-                      Preview dae
+                      Preview
                     </Button>
                   </div>
                 </div>
@@ -956,10 +997,104 @@ export function SubscriptionsView({ onOpenTemplates }: SubscriptionsViewProps) {
               </div>
             )}
 
+            {/* Target Client Capabilities (locked after creation) */}
             <div className="flex flex-col gap-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <label className="text-xs font-semibold">
-                  {editing === "new" ? "2. Pick nodes" : "1. Pick nodes"}
+                  {editing === "new" ? "2. Target clients (Capability)" : "Target clients (Capability)"}
+                </label>
+                {editing !== "new" && editing && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    onClick={() => openNew(editing)}
+                    title="Create a new subscription copied from this one so you can choose different target clients"
+                  >
+                    <CopyPlus className="h-3 w-3" />
+                    Duplicate to change clients
+                  </Button>
+                )}
+              </div>
+
+              {editing === "new" ? (
+                <div className="flex flex-col gap-2.5 rounded-md border bg-muted/15 p-3">
+                  <div className="flex flex-wrap gap-1.5">
+                    {CAPABILITY_PRESETS.map((preset) => {
+                      const active = sameClientSet(fClients, preset.clients);
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          onClick={() => {
+                            setFClients([...preset.clients]);
+                            const firstPreset = preset.clients[0];
+                            if (firstPreset && !preset.clients.includes(fTemplateTab)) {
+                              setFTemplateTab(firstPreset);
+                            }
+                          }}
+                          className={cn(
+                            "rounded-md border px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer",
+                            active
+                              ? "border-primary bg-primary/10 text-primary"
+                              : "bg-background text-muted-foreground hover:text-foreground",
+                          )}
+                        >
+                          {preset.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-4 pt-0.5">
+                    {ALL_CLIENTS.map((c) => {
+                      const checked = fClients.includes(c);
+                      return (
+                        <label key={c} className="flex items-center gap-1.5 text-xs cursor-pointer">
+                          <Checkbox
+                            checked={checked}
+                            onCheckedChange={() => {
+                              toggleClient(c);
+                            }}
+                          />
+                          <span>{CLIENT_META[c].label}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+
+                  {fClients.length === 0 ? (
+                    <p className="text-[11px] text-destructive">Select at least one target client.</p>
+                  ) : (
+                    <p className="text-[11px] text-muted-foreground">
+                      Locked after creation to avoid syntax migration conflicts. Only enabled clients get URLs, templates, previews, and checks.
+                      {fClients.length === 1 && fClients[0] === "singbox" && (
+                        <> sing-box endpoints (e.g. Tailscale <code className="rounded bg-muted px-1">ts-ep</code>) are available in Routing.</>
+                      )}
+                    </p>
+                  )}
+                </div>
+              ) : (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-muted/20 px-3 py-2 text-xs">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Lock className="h-3.5 w-3.5 text-muted-foreground" />
+                    {fClients.map((c) => (
+                      <Badge key={c} variant="secondary" className="text-[10px]">
+                        {CLIENT_META[c].label}
+                      </Badge>
+                    ))}
+                  </div>
+                  <span className="text-[11px] text-muted-foreground">
+                    Locked at creation · duplicate subscription to change
+                  </span>
+                </div>
+              )}
+            </div>
+
+            <div className="flex flex-col gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="text-xs font-semibold">
+                  {editing === "new" ? "3. Pick nodes" : "1. Pick nodes"}
                 </label>
                 <div className="inline-flex rounded-md border bg-muted/40 p-0.5">
                   <button
@@ -1093,7 +1228,7 @@ export function SubscriptionsView({ onOpenTemplates }: SubscriptionsViewProps) {
             <div className="flex flex-col gap-2 border-t pt-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <label className="text-xs font-semibold">
-                  {editing === "new" ? "3. Templates" : "2. Templates"}
+                  {editing === "new" ? "4. Templates" : "2. Templates"}
                 </label>
                 {onOpenTemplates && (
                   <Button
@@ -1110,70 +1245,92 @@ export function SubscriptionsView({ onOpenTemplates }: SubscriptionsViewProps) {
                   </Button>
                 )}
               </div>
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                <div className="flex flex-col gap-1">
-                  <label className="text-[11px] font-medium text-muted-foreground">Mihomo template (.yaml)</label>
-                  <Select value={fMihomoTemplate} onValueChange={setFMihomoTemplate}>
-                    <SelectTrigger className="h-8 font-mono text-xs">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value={INHERIT_TEMPLATE} className="text-xs">
-                        Inherit global default ({shortTemplateLabel(effectiveDefaultMihomo)})
-                      </SelectItem>
-                      {mihomoTemplates.map((t) => (
-                        <SelectItem key={t.path} value={t.path} className="font-mono text-xs">
-                          {shortTemplateLabel(t.path)}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div className="flex flex-col gap-1">
-                  <label className="text-[11px] font-medium text-muted-foreground">sing-box template (.json)</label>
-                  <Select value={fSingboxTemplate} onValueChange={setFSingboxTemplate}>
-                    <SelectTrigger className="h-8 font-mono text-xs">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value={INHERIT_TEMPLATE} className="text-xs">
-                        Inherit global default ({shortTemplateLabel(effectiveDefaultSingbox)})
-                      </SelectItem>
-                      {singboxTemplates.map((t) => (
-                        <SelectItem key={t.path} value={t.path} className="font-mono text-xs">
-                          {shortTemplateLabel(t.path)}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div className="flex flex-col gap-1">
-                  <label className="text-[11px] font-medium text-muted-foreground">dae / honk-core template (.dae)</label>
-                  <Select value={fDaeTemplate} onValueChange={setFDaeTemplate}>
-                    <SelectTrigger className="h-8 font-mono text-xs">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value={INHERIT_TEMPLATE} className="text-xs">
-                        Inherit global default ({shortTemplateLabel(effectiveDefaultDae)})
-                      </SelectItem>
-                      {daeTemplates.map((t) => (
-                        <SelectItem key={t.path} value={t.path} className="font-mono text-xs">
-                          {shortTemplateLabel(t.path)}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-              </div>
+
+              {fClients.length > 0 && (() => {
+                const activeTab: SubClient = fClients.includes(fTemplateTab) ? fTemplateTab : (fClients[0] ?? "mihomo");
+                const value =
+                  activeTab === "mihomo"
+                    ? fMihomoTemplate
+                    : activeTab === "singbox"
+                      ? fSingboxTemplate
+                      : fDaeTemplate;
+                const setValue =
+                  activeTab === "mihomo"
+                    ? setFMihomoTemplate
+                    : activeTab === "singbox"
+                      ? setFSingboxTemplate
+                      : setFDaeTemplate;
+                const defaultPath =
+                  activeTab === "mihomo"
+                    ? effectiveDefaultMihomo
+                    : activeTab === "singbox"
+                      ? effectiveDefaultSingbox
+                      : effectiveDefaultDae;
+                const list =
+                  activeTab === "mihomo"
+                    ? mihomoTemplates
+                    : activeTab === "singbox"
+                      ? singboxTemplates
+                      : daeTemplates;
+                return (
+                  <div className="flex flex-col gap-2">
+                    {fClients.length > 1 && (
+                      <div className="inline-flex w-fit rounded-md border bg-muted/40 p-0.5">
+                        {fClients.map((c) => {
+                          const hasCustom =
+                            (c === "mihomo" && fMihomoTemplate !== INHERIT_TEMPLATE) ||
+                            (c === "singbox" && fSingboxTemplate !== INHERIT_TEMPLATE) ||
+                            (c === "dae" && fDaeTemplate !== INHERIT_TEMPLATE);
+                          return (
+                            <button
+                              key={c}
+                              type="button"
+                              onClick={() => setFTemplateTab(c)}
+                              className={cn(
+                                "rounded-sm px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer",
+                                activeTab === c
+                                  ? "bg-background text-foreground shadow-xs"
+                                  : "text-muted-foreground hover:text-foreground",
+                              )}
+                            >
+                              {CLIENT_META[c].label}
+                              {hasCustom && <span className="ml-1 text-[10px] text-primary">•</span>}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                    <div className="flex flex-col gap-1">
+                      <label className="text-[11px] font-medium text-muted-foreground">
+                        {CLIENT_META[activeTab].label} template ({CLIENT_META[activeTab].ext})
+                      </label>
+                      <Select value={value} onValueChange={setValue}>
+                        <SelectTrigger className="h-8 font-mono text-xs">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value={INHERIT_TEMPLATE} className="text-xs">
+                            Inherit global default ({shortTemplateLabel(defaultPath)})
+                          </SelectItem>
+                          {list.map((t) => (
+                            <SelectItem key={t.path} value={t.path} className="font-mono text-xs">
+                              {shortTemplateLabel(t.path)}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  </div>
+                );
+              })()}
               <p className="text-[11px] text-muted-foreground">
-                Leave on <strong>Inherit global default</strong> to track the global setting, or pick a specific template (including pinning the built-in base) for this subscription alone.
+                Leave on <strong>Inherit global default</strong> to track the global setting, or pick a specific template for this subscription alone.
               </p>
             </div>
 
             <div className="flex flex-col gap-2 border-t pt-4">
               <label className="text-xs font-semibold">
-                {editing === "new" ? "4. Routing" : "3. Routing"}
+                {editing === "new" ? "5. Routing" : "3. Routing"}
               </label>
               {fRoutingUnsupported ? (
                 <div className="flex items-start justify-between gap-3 rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-xs">
@@ -1215,7 +1372,7 @@ export function SubscriptionsView({ onOpenTemplates }: SubscriptionsViewProps) {
             </Button>
             <Button
               size="sm"
-              disabled={fBusy || !!liveMatch.error || (editing === "new" && !fName.trim())}
+              disabled={fBusy || !!liveMatch.error || (editing === "new" && (!fName.trim() || fClients.length === 0))}
               onClick={saveForm}
             >
               {fBusy ? "Saving…" : editing === "new" ? "Create Subscription" : "Save Changes"}
@@ -1224,120 +1381,131 @@ export function SubscriptionsView({ onOpenTemplates }: SubscriptionsViewProps) {
         </DialogContent>
       </Dialog>
 
-      {/* QR Code Dialog */}
-      <Dialog open={!!qrState} onOpenChange={(open) => !open && setQrState(undefined)}>
-        <DialogContent className="max-w-sm">
+      {/* Unified Subscribe Dialog (Auto URL, client tabs, QR code, one-click app import) */}
+      <Dialog open={!!subscribeState} onOpenChange={(open) => !open && setSubscribeState(undefined)}>
+        <DialogContent className="max-w-md">
           <DialogHeader>
-            <DialogTitle>Scan Subscription · {qrState?.name}</DialogTitle>
+            <DialogTitle className="flex items-center gap-2">
+              <span>Subscribe · {subscribeState?.name}</span>
+              {subscribeState && (
+                <Badge variant="secondary" className="text-[10px]">
+                  {formatClientsBadge(subscribeState.clients)}
+                </Badge>
+              )}
+            </DialogTitle>
           </DialogHeader>
-          {qrState && (
-            <div className="flex flex-col items-center gap-3">
-              <div className="inline-flex rounded-md border bg-muted/40 p-0.5">
-                {qrState.links.auto && (
-                  <button
-                    type="button"
-                    onClick={() => setQrState((prev) => (prev ? { ...prev, format: "auto" } : prev))}
-                    className={cn(
-                      "rounded-sm px-2.5 py-1 text-xs font-medium transition-colors",
-                      qrState.format === "auto" ? "bg-background text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground",
+          {subscribeState && (() => {
+            const url = activeSubscribeUrl(subscribeState);
+            const showTabs = subscribeState.clients.length > 1;
+            const deepLink =
+              subscribeState.format === "mihomo" && subscribeState.links.mihomo
+                ? { href: clashDeepLink(subscribeState.links.mihomo, subscribeState.name), label: "Open in Clash / Mihomo" }
+                : subscribeState.format === "singbox" && subscribeState.links.singbox
+                  ? { href: singboxDeepLink(subscribeState.links.singbox, subscribeState.name), label: "Open in sing-box" }
+                  : null;
+            return (
+              <div className="flex flex-col items-center gap-3">
+                {showTabs && (
+                  <div className="inline-flex flex-wrap justify-center rounded-md border bg-muted/40 p-0.5">
+                    {subscribeState.links.auto && (
+                      <button
+                        type="button"
+                        onClick={() => setSubscribeState((prev) => (prev ? { ...prev, format: "auto" } : prev))}
+                        className={cn(
+                          "rounded-sm px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer",
+                          subscribeState.format === "auto"
+                            ? "bg-background text-foreground shadow-xs"
+                            : "text-muted-foreground hover:text-foreground",
+                        )}
+                      >
+                        Auto (UA)
+                      </button>
                     )}
-                  >
-                    Auto (UA)
-                  </button>
+                    {subscribeState.clients.map((c) => (
+                      <button
+                        key={c}
+                        type="button"
+                        onClick={() => setSubscribeState((prev) => (prev ? { ...prev, format: c } : prev))}
+                        className={cn(
+                          "rounded-sm px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer",
+                          subscribeState.format === c
+                            ? "bg-background text-foreground shadow-xs"
+                            : "text-muted-foreground hover:text-foreground",
+                        )}
+                      >
+                        {CLIENT_META[c].label}
+                      </button>
+                    ))}
+                  </div>
                 )}
-                <button
-                  type="button"
-                  onClick={() => setQrState((prev) => (prev ? { ...prev, format: "mihomo" } : prev))}
-                  className={cn(
-                    "rounded-sm px-2.5 py-1 text-xs font-medium transition-colors",
-                    qrState.format === "mihomo" ? "bg-background text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground",
+
+                <div className="flex h-56 w-56 items-center justify-center rounded-lg border bg-white p-2">
+                  {subscribeState.dataUrl ? (
+                    <img
+                      src={subscribeState.dataUrl}
+                      alt={`${subscribeState.name} ${subscribeState.format} QR code`}
+                      className="h-full w-full"
+                    />
+                  ) : (
+                    <span className="text-xs text-muted-foreground">Generating…</span>
                   )}
-                >
-                  Mihomo / Clash
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setQrState((prev) => (prev ? { ...prev, format: "singbox" } : prev))}
-                  className={cn(
-                    "rounded-sm px-2.5 py-1 text-xs font-medium transition-colors",
-                    qrState.format === "singbox" ? "bg-background text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground",
-                  )}
-                >
-                  sing-box
-                </button>
-                {qrState.links.dae && (
-                  <button
-                    type="button"
-                    onClick={() => setQrState((prev) => (prev ? { ...prev, format: "dae" } : prev))}
-                    className={cn(
-                      "rounded-sm px-2.5 py-1 text-xs font-medium transition-colors",
-                      qrState.format === "dae" ? "bg-background text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground",
+                </div>
+
+                <p className="w-full break-all rounded-md border bg-muted/30 p-2 font-mono text-[10px] text-muted-foreground">
+                  {url}
+                </p>
+
+                {subscribeState.format === "auto" && (
+                  <p className="w-full text-[11px] text-muted-foreground">
+                    Auto-detects {subscribeState.clients.map((c) => CLIENT_META[c].label).join(" / ")} from the client User-Agent.
+                  </p>
+                )}
+
+                {subscribeState.format === "auto" && (subscribeState.links.mihomo || subscribeState.links.singbox) && (
+                  <div className="flex w-full flex-wrap items-center gap-1.5">
+                    {subscribeState.links.mihomo && (
+                      <Button variant="outline" size="xs" asChild className="flex-1">
+                        <a href={clashDeepLink(subscribeState.links.mihomo, subscribeState.name)}>
+                          <Download className="h-3 w-3" />
+                          Import Clash
+                        </a>
+                      </Button>
                     )}
-                  >
-                    dae
-                  </button>
+                    {subscribeState.links.singbox && (
+                      <Button variant="outline" size="xs" asChild className="flex-1">
+                        <a href={singboxDeepLink(subscribeState.links.singbox, subscribeState.name)}>
+                          <Download className="h-3 w-3" />
+                          Import sing-box
+                        </a>
+                      </Button>
+                    )}
+                  </div>
+                )}
+
+                {deepLink && (
+                  <Button variant="outline" size="sm" asChild className="w-full">
+                    <a href={deepLink.href}>
+                      <Download className="h-3.5 w-3.5" />
+                      {deepLink.label}
+                    </a>
+                  </Button>
                 )}
               </div>
-
-              <div className="flex h-60 w-60 items-center justify-center rounded-lg border bg-white p-2">
-                {qrState.dataUrl ? (
-                  <img
-                    src={qrState.dataUrl}
-                    alt={`${qrState.name} ${qrState.format} QR code`}
-                    className="h-full w-full"
-                  />
-                ) : (
-                  <span className="text-xs text-muted-foreground">Generating…</span>
-                )}
-              </div>
-
-              <p className="w-full break-all rounded-md border bg-muted/30 p-2 font-mono text-[10px] text-muted-foreground">
-                {qrState.format === "auto"
-                  ? (qrState.links.auto ?? qrState.links.mihomo)
-                  : qrState.format === "mihomo"
-                    ? qrState.links.mihomo
-                    : qrState.format === "dae"
-                      ? (qrState.links.dae ?? qrState.links.mihomo)
-                      : qrState.links.singbox}
-              </p>
-            </div>
-          )}
+            );
+          })()}
           <DialogFooter>
-            {qrState && qrState.format !== "auto" && qrState.format !== "dae" && (
-              <Button variant="outline" size="sm" asChild>
-                <a
-                  href={
-                    qrState.format === "mihomo"
-                      ? clashDeepLink(qrState.links.mihomo, qrState.name)
-                      : singboxDeepLink(qrState.links.singbox, qrState.name)
-                  }
-                >
-                  <Download className="h-3.5 w-3.5" />
-                  Open in App
-                </a>
-              </Button>
-            )}
             <Button
               variant="outline"
               size="sm"
               onClick={() =>
-                qrState &&
-                copy(
-                  qrState.format === "auto"
-                    ? (qrState.links.auto ?? qrState.links.mihomo)
-                    : qrState.format === "mihomo"
-                      ? qrState.links.mihomo
-                      : qrState.format === "dae"
-                        ? (qrState.links.dae ?? qrState.links.mihomo)
-                        : qrState.links.singbox,
-                  `${qrState.name} ${qrState.format} URL`,
-                )
+                subscribeState &&
+                copy(activeSubscribeUrl(subscribeState), `${subscribeState.name} ${subscribeState.format} URL`)
               }
             >
               <Copy className="h-3.5 w-3.5" />
               Copy URL
             </Button>
-            <Button size="sm" onClick={() => setQrState(undefined)}>
+            <Button size="sm" onClick={() => setSubscribeState(undefined)}>
               Done
             </Button>
           </DialogFooter>
@@ -1408,18 +1576,44 @@ export function SubscriptionsView({ onOpenTemplates }: SubscriptionsViewProps) {
       <Dialog open={!!preview} onOpenChange={(open) => !open && setPreview(undefined)}>
         <DialogContent className="max-w-3xl">
           <DialogHeader>
-            <DialogTitle>
-              Preview · {preview?.name} ({preview?.format})
+            <DialogTitle className="flex flex-wrap items-center justify-between gap-2 pr-6">
+              <span>Preview · {preview?.name}</span>
+              {preview && preview.clients.length > 1 && (
+                <div className="inline-flex rounded-md border bg-muted/40 p-0.5 font-normal">
+                  {preview.clients.map((c) => (
+                    <button
+                      key={c}
+                      type="button"
+                      onClick={() => void switchPreviewFormat(c)}
+                      className={cn(
+                        "rounded-sm px-2.5 py-0.5 text-xs font-medium transition-colors cursor-pointer",
+                        preview.format === c
+                          ? "bg-background text-foreground shadow-xs"
+                          : "text-muted-foreground hover:text-foreground",
+                      )}
+                    >
+                      {CLIENT_META[c].label}
+                    </button>
+                  ))}
+                </div>
+              )}
             </DialogTitle>
           </DialogHeader>
           <pre className="max-h-[60vh] overflow-auto rounded-md bg-zinc-950 p-3 font-mono text-xs text-zinc-100">
-            {preview?.content}
+            {preview?.loading
+              ? "Rendering…"
+              : (preview ? (preview.cache[preview.format] ?? "") : "")}
           </pre>
           <DialogFooter>
             <Button
               variant="outline"
               size="sm"
-              onClick={() => preview && copy(preview.content, `${preview.name} ${preview.format} config`)}
+              disabled={!preview || preview.loading || !preview.cache[preview.format]}
+              onClick={() =>
+                preview &&
+                preview.cache[preview.format] &&
+                copy(preview.cache[preview.format]!, `${preview.name} ${preview.format} config`)
+              }
             >
               <Copy className="h-3.5 w-3.5" />
               Copy

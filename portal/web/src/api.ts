@@ -312,6 +312,8 @@ export interface AvailableRuleSet {
   kind: "local" | "remote";
 }
 
+export type SubClient = "mihomo" | "singbox" | "dae";
+
 export interface SubscriptionView {
   name: string;
   version: number;
@@ -320,13 +322,14 @@ export interface SubscriptionView {
   routingSource?: "inline" | "profile";
   routingSummary?: RuleProfileSummary;
   nodes?: SubSelection;
+  clients?: SubClient[];
   mihomoTemplate?: string | null;
   singboxTemplate?: string | null;
   daeTemplate?: string | null;
-  effectiveTemplates?: { mihomo: string; singbox: string; dae?: string };
+  effectiveTemplates?: { mihomo?: string; singbox?: string; dae?: string };
   matched: string[];
   unknown: string[];
-  links?: { auto?: string; mihomo: string; singbox: string; dae?: string };
+  links?: { auto?: string; mihomo?: string; singbox?: string; dae?: string };
   error?: string;
 }
 
@@ -354,6 +357,7 @@ export const subsApi = {
       rules?: string;
       routingYaml?: string;
       nodes?: SubSelection;
+      clients?: SubClient[];
       mihomoTemplate?: string | null;
       singboxTemplate?: string | null;
       daeTemplate?: string | null;
@@ -373,7 +377,7 @@ export const subsApi = {
   ) => send<{ ok: true; version: number }>("PUT", `/subscriptions/${encodeURIComponent(name)}`, opts),
   regenerate: (name: string) => send<{ ok: true }>("POST", `/subscriptions/${encodeURIComponent(name)}/token`),
   remove: (name: string) => send<{ ok: true }>("DELETE", `/subscriptions/${encodeURIComponent(name)}`),
-  preview: (name: string, format: "mihomo" | "singbox" | "dae") =>
+  preview: (name: string, format: SubClient) =>
     get<{ name: string; format: string; content: string }>(`/subscriptions/${encodeURIComponent(name)}/preview`, { format }),
 };
 
