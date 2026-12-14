@@ -29,13 +29,45 @@ pub struct FileSyncMeta {
 #[derive(Debug, Clone, Default, Deserialize)]
 struct RawFileSyncMeta {
     #[serde(default)]
-    mode: Option<String>,
+    mode: Option<serde_yaml::Value>,
     #[serde(default)]
     validate: Option<String>,
     #[serde(default)]
     reload: Option<String>,
     #[serde(default)]
     manual: Option<bool>,
+}
+
+fn parse_raw_file_mode(cfg_path: &str, target: &str, val: &serde_yaml::Value) -> Option<String> {
+    match val {
+        serde_yaml::Value::String(s) => {
+            let trimmed = s.trim();
+            if is_valid_file_mode(trimmed) {
+                Some(trimmed.to_string())
+            } else {
+                tracing::warn!("{cfg_path}: ignoring invalid file mode {trimmed:?} for {target}");
+                None
+            }
+        }
+        serde_yaml::Value::Number(n) => {
+            if let Some(u) = n.as_u64() {
+                let s = u.to_string();
+                if is_valid_file_mode(&s) {
+                    let normalized = if s.len() == 3 { format!("0{s}") } else { s };
+                    tracing::warn!(
+                        "{cfg_path}: unquoted numeric mode for {target}; interpreted as \"{normalized}\" (quote as \"{normalized}\" to avoid YAML octal ambiguity)"
+                    );
+                    return Some(normalized);
+                }
+            }
+            tracing::warn!("{cfg_path}: ignoring invalid numeric mode {n} for {target}");
+            None
+        }
+        other => {
+            tracing::warn!("{cfg_path}: ignoring unsupported mode value {other:?} for {target}");
+            None
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -120,17 +152,25 @@ pub fn resolve_sync_meta(entries: &[FileEntry], system: &str) -> BTreeMap<String
         let Some(entry) = entries.iter().find(|e| e.path == cfg_path) else {
             continue;
         };
-        let Ok(raw) = serde_yaml::from_str::<RawDotfilesSyncConfig>(&entry.content) else {
-            continue;
+        let raw = match serde_yaml::from_str::<RawDotfilesSyncConfig>(&entry.content) {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::warn!("failed to parse {cfg_path}: {e}");
+                continue;
+            }
         };
         for (raw_target, meta) in raw.files {
             let target = raw_target.trim_start_matches('/').to_string();
             if !is_safe_target(&target) {
                 continue;
             }
-            let slot = merged.entry(target).or_default();
-            if let Some(m) = meta.mode.as_deref().map(str::trim).filter(|m| is_valid_file_mode(m)) {
-                slot.mode = Some(m.to_string());
+            let slot = merged.entry(target.clone()).or_default();
+            if let Some(m) = meta
+                .mode
+                .as_ref()
+                .and_then(|v| parse_raw_file_mode(&cfg_path, &target, v))
+            {
+                slot.mode = Some(m);
             }
             if let Some(v) = meta.validate.as_deref().and_then(sanitize_single_line_cmd) {
                 slot.validate = Some(v);
@@ -595,7 +635,14 @@ cmd_sync() {
   CHANGED=0
   SKIPPED_CONFLICT=0
 
-  while IFS="$TAB" read -r TARGET SOURCE SHA MODE MANUAL VALIDATE RELOAD; do
+  while IFS= read -r _line; do
+    [ -z "$_line" ] && continue
+    TARGET="${_line%%"$TAB"*}"; _rest="${_line#*"$TAB"}"
+    SOURCE="${_rest%%"$TAB"*}"; _rest="${_rest#*"$TAB"}"
+    SHA="${_rest%%"$TAB"*}"; _rest="${_rest#*"$TAB"}"
+    MODE="${_rest%%"$TAB"*}"; _rest="${_rest#*"$TAB"}"
+    MANUAL="${_rest%%"$TAB"*}"; _rest="${_rest#*"$TAB"}"
+    VALIDATE="${_rest%%"$TAB"*}"; RELOAD="${_rest#*"$TAB"}"
     [ -z "$TARGET" ] && continue
     if ! target_selected "$TARGET" "$@"; then
       continue
@@ -655,7 +702,8 @@ cmd_sync() {
 
     if [ -n "$VALIDATE" ]; then
       case "$VALIDATE" in
-        *'{{file}}'*) VCMD="${VALIDATE%%\{\{file\}\}*}${TMP_DEST}${VALIDATE#*\{\{file\}\}}" ;;
+        *'{{file}}'*) VCMD="${VALIDATE%%\{\{file\}\}*}\"\$DOTHUB_FILE\"${VALIDATE#*\{\{file\}\}}" ;;
+        *'%s'*) VCMD="${VALIDATE%%%s*}\"\$DOTHUB_FILE\"${VALIDATE#*%s}" ;;
         *) VCMD="$VALIDATE" ;;
       esac
       if ! DOTHUB_FILE="$TMP_DEST" sh -c "$VCMD"; then
@@ -690,7 +738,12 @@ cmd_sync() {
       if ! sh -c "$RCMD"; then
         echo "error: reload failed ($RCMD); rolling back affected files" >&2
         RC=1
-        while IFS="$TAB" read -r A_RELOAD A_DEST A_ORIG A_TARGET A_PREV; do
+        while IFS= read -r _aline; do
+          [ -z "$_aline" ] && continue
+          A_RELOAD="${_aline%%"$TAB"*}"; _arest="${_aline#*"$TAB"}"
+          A_DEST="${_arest%%"$TAB"*}"; _arest="${_arest#*"$TAB"}"
+          A_ORIG="${_arest%%"$TAB"*}"; _arest="${_arest#*"$TAB"}"
+          A_TARGET="${_arest%%"$TAB"*}"; A_PREV="${_arest#*"$TAB"}"
           [ "$A_RELOAD" = "$RCMD" ] || continue
           if [ "$A_ORIG" = "1" ] && [ -f "${A_DEST}.dothub-bak" ]; then
             mv "${A_DEST}.dothub-bak" "$A_DEST"
@@ -727,7 +780,14 @@ cmd_status() {
   trap 'rm -f "$MANIFEST"' EXIT
   fetch_file "$BASE/manifest.json?format=sync-tsv" "$MANIFEST"
 
-  while IFS="$TAB" read -r TARGET SOURCE SHA MODE MANUAL VALIDATE RELOAD; do
+  while IFS= read -r _line; do
+    [ -z "$_line" ] && continue
+    TARGET="${_line%%"$TAB"*}"; _rest="${_line#*"$TAB"}"
+    SOURCE="${_rest%%"$TAB"*}"; _rest="${_rest#*"$TAB"}"
+    SHA="${_rest%%"$TAB"*}"; _rest="${_rest#*"$TAB"}"
+    MODE="${_rest%%"$TAB"*}"; _rest="${_rest#*"$TAB"}"
+    MANUAL="${_rest%%"$TAB"*}"; _rest="${_rest#*"$TAB"}"
+    VALIDATE="${_rest%%"$TAB"*}"; RELOAD="${_rest#*"$TAB"}"
     [ -z "$TARGET" ] && continue
     DEST="$(dest_path "$TARGET")"
     FLAG=""
@@ -758,7 +818,14 @@ cmd_diff() {
   trap 'rm -f "$MANIFEST" "$REMOTE"' EXIT
   fetch_file "$BASE/manifest.json?format=sync-tsv" "$MANIFEST"
 
-  while IFS="$TAB" read -r TARGET SOURCE SHA MODE MANUAL VALIDATE RELOAD; do
+  while IFS= read -r _line; do
+    [ -z "$_line" ] && continue
+    TARGET="${_line%%"$TAB"*}"; _rest="${_line#*"$TAB"}"
+    SOURCE="${_rest%%"$TAB"*}"; _rest="${_rest#*"$TAB"}"
+    SHA="${_rest%%"$TAB"*}"; _rest="${_rest#*"$TAB"}"
+    MODE="${_rest%%"$TAB"*}"; _rest="${_rest#*"$TAB"}"
+    MANUAL="${_rest%%"$TAB"*}"; _rest="${_rest#*"$TAB"}"
+    VALIDATE="${_rest%%"$TAB"*}"; RELOAD="${_rest#*"$TAB"}"
     [ -z "$TARGET" ] && continue
     if [ -n "$FILTER" ] && [ "$TARGET" != "$FILTER" ]; then
       continue
@@ -963,7 +1030,7 @@ files:
     mode: "0600"
     reload: "/usr/bin/honk-core reload"
   etc/config/firewall:
-    mode: "0644"
+    mode: 0644
     manual: true
     reload: "/etc/init.d/firewall reload"
   etc/config/badmode:
@@ -990,6 +1057,7 @@ files:
         assert!(!dae.manual);
 
         let fw = owrt.iter().find(|f| f.target == "etc/config/firewall").unwrap();
+        assert_eq!(fw.mode.as_deref(), Some("0644"));
         assert!(fw.manual);
         assert_eq!(fw.reload.as_deref(), Some("/etc/init.d/firewall reload"));
 
@@ -1088,6 +1156,119 @@ routing {
                 .expect("failed to run sh -n");
             assert!(status.success(), "dothub-sync ({name}) failed sh -n syntax check");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sync_client_sh_handles_empty_tsv_columns_and_validate_placeholders() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let home_dir = tmp.path().join("my home");
+        let state_dir = tmp.path().join("state");
+        let bin_dir = tmp.path().join("bin");
+        let srv_dir = tmp.path().join("srv");
+        std::fs::create_dir_all(&home_dir).unwrap();
+        std::fs::create_dir_all(&state_dir).unwrap();
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        std::fs::create_dir_all(srv_dir.join("raw/linux")).unwrap();
+
+        let plain_body = "plain-content\n";
+        let manual_body = "manual-content\n";
+        let validated_body = "validated-ok\n";
+        std::fs::write(srv_dir.join("raw/linux/plain.conf"), plain_body).unwrap();
+        std::fs::write(srv_dir.join("raw/linux/manual.conf"), manual_body).unwrap();
+        std::fs::write(srv_dir.join("raw/linux/secret.conf"), validated_body).unwrap();
+
+        let reload_log = tmp.path().join("reload.log");
+        let manifest = format!(
+            "plain.conf\tlinux/plain.conf\t{}\t\t0\t\t\n\
+             manual.conf\tlinux/manual.conf\t{}\t\t1\t\techo manual >> {}\n\
+             secret.conf\tlinux/secret.conf\t{}\t0600\t0\tgrep -q validated-ok %s\techo reloaded >> {}\n",
+            sha256_hex(plain_body),
+            sha256_hex(manual_body),
+            reload_log.display(),
+            sha256_hex(validated_body),
+            reload_log.display(),
+        );
+        std::fs::write(srv_dir.join("manifest.tsv"), &manifest).unwrap();
+
+        // Mock curl that serves manifest.tsv and raw/* from srv_dir
+        let mock_curl = bin_dir.join("curl");
+        std::fs::write(
+            &mock_curl,
+            format!(
+                r#"#!/bin/sh
+OUT=""
+HDR=""
+URL=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) OUT="$2"; shift 2 ;;
+    -D) HDR="$2"; shift 2 ;;
+    -H) shift 2 ;;
+    -w) shift 2 ;;
+    -*) shift ;;
+    *) URL="$1"; shift ;;
+  esac
+done
+[ -n "$HDR" ] && printf 'HTTP/1.1 200 OK\r\nETag: "test-etag"\r\n\r\n' > "$HDR"
+case "$URL" in
+  *manifest.json*)
+    cp "{srv}/manifest.tsv" "$OUT"
+    printf '200'
+    ;;
+  */raw/*)
+    REL="${{URL#*/raw/}}"
+    cp "{srv}/raw/$REL" "$OUT"
+    ;;
+  *)
+    exit 1
+    ;;
+esac
+"#,
+                srv = srv_dir.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&mock_curl, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let script = render_sync_client_sh("https://hub.example.com", "tok123", "linux");
+        let script_path = tmp.path().join("dothub-sync");
+        std::fs::write(&script_path, &script).unwrap();
+        std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let orig_path = std::env::var("PATH").unwrap_or_default();
+        let out = std::process::Command::new("sh")
+            .arg(&script_path)
+            .arg("sync")
+            .env("HOME", &home_dir)
+            .env("XDG_CONFIG_HOME", &state_dir)
+            .env("PATH", format!("{}:{}", bin_dir.display(), orig_path))
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "dothub-sync failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+
+        // 1. plain.conf synced with empty mode (must NOT be chmod 0000)
+        let plain_dest = home_dir.join("plain.conf");
+        assert_eq!(std::fs::read_to_string(&plain_dest).unwrap(), plain_body);
+        let plain_mode = std::fs::metadata(&plain_dest).unwrap().permissions().mode() & 0o777;
+        assert_ne!(plain_mode, 0, "empty mode must not strip permissions");
+
+        // 2. manual.conf skipped because manual=1 even though mode was empty
+        assert!(!home_dir.join("manual.conf").exists());
+
+        // 3. secret.conf validated via %s (with space in HOME), chmod 0600, and reloaded once
+        let secret_dest = home_dir.join("secret.conf");
+        assert_eq!(std::fs::read_to_string(&secret_dest).unwrap(), validated_body);
+        let secret_mode = std::fs::metadata(&secret_dest).unwrap().permissions().mode() & 0o777;
+        assert_eq!(secret_mode, 0o600);
+        assert_eq!(std::fs::read_to_string(&reload_log).unwrap(), "reloaded\n");
     }
 }
 
