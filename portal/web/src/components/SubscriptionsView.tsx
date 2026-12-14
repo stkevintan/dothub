@@ -75,20 +75,9 @@ const CLIENT_META: Record<SubClient, { label: string; short: string; ext: string
   dae: { label: "dae", short: "D", ext: ".dae", note: "dae / honk-core transparent proxy" },
 };
 
-const CAPABILITY_PRESETS: Array<{ id: string; label: string; clients: SubClient[] }> = [
-  { id: "dual", label: "Mihomo + sing-box", clients: ["mihomo", "singbox"] },
-  { id: "all", label: "All Clients", clients: ["mihomo", "singbox", "dae"] },
-  { id: "singbox", label: "sing-box Only", clients: ["singbox"] },
-  { id: "dae", label: "dae Only", clients: ["dae"] },
-];
-
 function effectiveClients(sub?: { clients?: SubClient[] }): SubClient[] {
   if (!sub?.clients?.length) return ALL_CLIENTS;
   return ALL_CLIENTS.filter((c) => sub.clients!.includes(c));
-}
-
-function sameClientSet(a: SubClient[], b: SubClient[]): boolean {
-  return a.length === b.length && a.every((c, i) => c === b[i]);
 }
 
 function formatClientsBadge(clients: SubClient[]): string {
@@ -1018,35 +1007,8 @@ export function SubscriptionsView({ onOpenTemplates }: SubscriptionsViewProps) {
               </div>
 
               {editing === "new" ? (
-                <div className="flex flex-col gap-2.5 rounded-md border bg-muted/15 p-3">
-                  <div className="flex flex-wrap gap-1.5">
-                    {CAPABILITY_PRESETS.map((preset) => {
-                      const active = sameClientSet(fClients, preset.clients);
-                      return (
-                        <button
-                          key={preset.id}
-                          type="button"
-                          onClick={() => {
-                            setFClients([...preset.clients]);
-                            const firstPreset = preset.clients[0];
-                            if (firstPreset && !preset.clients.includes(fTemplateTab)) {
-                              setFTemplateTab(firstPreset);
-                            }
-                          }}
-                          className={cn(
-                            "rounded-md border px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer",
-                            active
-                              ? "border-primary bg-primary/10 text-primary"
-                              : "bg-background text-muted-foreground hover:text-foreground",
-                          )}
-                        >
-                          {preset.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-4 pt-0.5">
+                <div className="flex flex-col gap-2 rounded-md border bg-muted/15 p-3">
+                  <div className="flex flex-wrap items-center gap-4">
                     {ALL_CLIENTS.map((c) => {
                       const checked = fClients.includes(c);
                       return (
