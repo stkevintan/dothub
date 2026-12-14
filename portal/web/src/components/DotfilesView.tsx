@@ -127,7 +127,7 @@ export function DotfilesView({ onStatus, onDirtyChange }: DotfilesViewProps) {
 
   async function loadAll(
     selectAfter?: string,
-    opts?: { clearPath?: string; moveDraft?: { from: string; to: string } },
+    opts?: { clearPath?: string; moveDraft?: { from: string; to: string }; autoPickLayer?: boolean },
   ) {
     try {
       const [fr, tr] = await Promise.all([api.files("dotfiles"), dotfilesApi.tokens()]);
@@ -150,10 +150,45 @@ export function DotfilesView({ onStatus, onDirtyChange }: DotfilesViewProps) {
         const first = f.path.split("/")[0];
         if (first && first !== "common" && f.path.includes("/")) discovered.add(first);
       }
-      setSystems([...discovered].sort());
+      const sortedSystems = [...discovered].sort();
+      setSystems(sortedSystems);
       setTokens(tr.tokens);
+
+      const isVisibleIn = (p: string, targetLayer: string) => {
+        if (!systemOf(p, sortedSystems)) return true;
+        if (targetLayer === "common") return p.startsWith("common/");
+        if (isStandaloneSystem(targetLayer)) return p.startsWith(targetLayer + "/");
+        if (p.startsWith(targetLayer + "/")) return true;
+        if (p.startsWith("common/")) {
+          return !validPaths.has(`${targetLayer}/${stripLayer(p, "common")}`);
+        }
+        return false;
+      };
+
+      let activeLayer = layer;
+      if (selectAfter && validPaths.has(selectAfter) && !isVisibleIn(selectAfter, activeLayer)) {
+        const targetLayer = systemOf(selectAfter, sortedSystems);
+        if (targetLayer && targetLayer !== activeLayer) {
+          activeLayer = targetLayer;
+          setLayer(targetLayer);
+        }
+      } else if (
+        opts?.autoPickLayer &&
+        fr.files.length > 0 &&
+        !fr.files.some((f) => isVisibleIn(f.path, activeLayer))
+      ) {
+        const firstLayered = fr.files.map((f) => systemOf(f.path, sortedSystems)).find((l): l is string => !!l);
+        if (firstLayered && firstLayered !== activeLayer) {
+          activeLayer = firstLayered;
+          setLayer(firstLayered);
+        }
+      }
+
       const next = selectAfter && validPaths.has(selectAfter) ? selectAfter : selected;
-      const target = (next ? fr.files.find((f) => f.path === next) : undefined) ?? fr.files[0];
+      const target =
+        (next && validPaths.has(next) && isVisibleIn(next, activeLayer)
+          ? fr.files.find((f) => f.path === next)
+          : undefined) ?? fr.files.find((f) => isVisibleIn(f.path, activeLayer));
       if (target) {
         setSelected(target.path);
         if (opts?.clearPath === target.path || target.path !== selected) {
@@ -168,7 +203,7 @@ export function DotfilesView({ onStatus, onDirtyChange }: DotfilesViewProps) {
   }
 
   useEffect(() => {
-    loadAll();
+    loadAll(undefined, { autoPickLayer: true });
   }, []);
 
   const commonFiles = useMemo(() => files.filter((f) => f.path.startsWith("common/")), [files]);
@@ -235,6 +270,20 @@ export function DotfilesView({ onStatus, onDirtyChange }: DotfilesViewProps) {
     }
     return nodes;
   }, [layer, effectiveEntries, unlayeredFiles]);
+
+  const visiblePaths = useMemo(
+    () => [...effectiveEntries.map((e) => e.file.path), ...unlayeredFiles.map((f) => f.path)],
+    [effectiveEntries, unlayeredFiles],
+  );
+
+  useEffect(() => {
+    if (selected && visiblePaths.includes(selected)) return;
+    const fallback = visiblePaths[0];
+    if (fallback !== selected) {
+      setSelected(fallback);
+      setDocEpoch((n) => n + 1);
+    }
+  }, [visiblePaths, selected]);
 
   useEffect(() => {
     setExpandedKeys((prev) => ({ ...collectExpandKeys(treeNodes), ...prev }));
@@ -615,11 +664,28 @@ export function DotfilesView({ onStatus, onDirtyChange }: DotfilesViewProps) {
               </>
             ) : (
               <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center text-xs text-muted-foreground">
-                <span>No dotfiles yet. Click + in the explorer to add one.</span>
-                <Button variant="outline" size="xs" className="md:hidden" onClick={() => setExplorerOpen(true)}>
-                  <PanelLeft className="h-3.5 w-3.5" />
-                  Open Explorer
-                </Button>
+                <span>
+                  {files.length === 0
+                    ? "No dotfiles yet. Click + in the explorer to add one."
+                    : `No dotfiles in the "${layer}" layer.`}
+                </span>
+                <div className="flex items-center gap-2">
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    onClick={() => {
+                      setNewPath("");
+                      setNewFileOpen(true);
+                    }}
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    New file in {layer}/
+                  </Button>
+                  <Button variant="outline" size="xs" className="md:hidden" onClick={() => setExplorerOpen(true)}>
+                    <PanelLeft className="h-3.5 w-3.5" />
+                    Open Explorer
+                  </Button>
+                </div>
               </div>
             )}
           </section>
