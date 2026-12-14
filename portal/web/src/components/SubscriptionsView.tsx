@@ -596,11 +596,15 @@ export function SubscriptionsView({ onOpenTemplates }: SubscriptionsViewProps) {
       const r = await subsApi.preview(sub.name, format);
       setPreview((prev) =>
         prev && prev.name === sub.name
-          ? { ...prev, format, cache: { ...prev.cache, [format]: r.content }, loading: false }
+          ? {
+              ...prev,
+              cache: { ...prev.cache, [format]: r.content },
+              loading: prev.format === format ? false : prev.loading,
+            }
           : prev,
       );
     } catch (e) {
-      setPreview(undefined);
+      setPreview((prev) => (prev && prev.name === sub.name && prev.format === format ? undefined : prev));
       setError((e as Error).message);
     }
   }
@@ -617,12 +621,20 @@ export function SubscriptionsView({ onOpenTemplates }: SubscriptionsViewProps) {
       const r = await subsApi.preview(name, format);
       setPreview((prev) =>
         prev && prev.name === name
-          ? { ...prev, format, cache: { ...prev.cache, [format]: r.content }, loading: false }
+          ? {
+              ...prev,
+              cache: { ...prev.cache, [format]: r.content },
+              loading: prev.format === format ? false : prev.loading,
+            }
           : prev,
       );
     } catch (e) {
       setError((e as Error).message);
-      setPreview((prev) => (prev && prev.name === name ? { ...prev, loading: false } : prev));
+      setPreview((prev) =>
+        prev && prev.name === name
+          ? { ...prev, loading: prev.format === format ? false : prev.loading }
+          : prev,
+      );
     }
   }
 
