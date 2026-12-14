@@ -154,14 +154,29 @@ export function DotfilesView({ onStatus, onDirtyChange }: DotfilesViewProps) {
       setSystems(sortedSystems);
       setTokens(tr.tokens);
 
+      const isVisibleIn = (p: string, targetLayer: string) => {
+        if (!systemOf(p, sortedSystems)) return true;
+        if (targetLayer === "common") return p.startsWith("common/");
+        if (isStandaloneSystem(targetLayer)) return p.startsWith(targetLayer + "/");
+        if (p.startsWith(targetLayer + "/")) return true;
+        if (p.startsWith("common/")) {
+          return !validPaths.has(`${targetLayer}/${stripLayer(p, "common")}`);
+        }
+        return false;
+      };
+
       let activeLayer = layer;
-      if (selectAfter && validPaths.has(selectAfter)) {
+      if (selectAfter && validPaths.has(selectAfter) && !isVisibleIn(selectAfter, activeLayer)) {
         const targetLayer = systemOf(selectAfter, sortedSystems);
         if (targetLayer && targetLayer !== activeLayer) {
           activeLayer = targetLayer;
           setLayer(targetLayer);
         }
-      } else if (opts?.autoPickLayer && fr.files.length > 0 && !fr.files.some((f) => f.path.startsWith(activeLayer + "/"))) {
+      } else if (
+        opts?.autoPickLayer &&
+        fr.files.length > 0 &&
+        !fr.files.some((f) => isVisibleIn(f.path, activeLayer))
+      ) {
         const firstLayered = fr.files.map((f) => systemOf(f.path, sortedSystems)).find((l): l is string => !!l);
         if (firstLayered && firstLayered !== activeLayer) {
           activeLayer = firstLayered;
@@ -170,15 +185,10 @@ export function DotfilesView({ onStatus, onDirtyChange }: DotfilesViewProps) {
       }
 
       const next = selectAfter && validPaths.has(selectAfter) ? selectAfter : selected;
-      const inLayer = (p: string) => {
-        if (activeLayer === "common") return p.startsWith("common/");
-        if (isStandaloneSystem(activeLayer)) return p.startsWith(activeLayer + "/");
-        return p.startsWith(activeLayer + "/") || p.startsWith("common/");
-      };
-      const isVisible = (p: string) => inLayer(p) || !systemOf(p, sortedSystems);
       const target =
-        (next && validPaths.has(next) && isVisible(next) ? fr.files.find((f) => f.path === next) : undefined) ??
-        fr.files.find((f) => isVisible(f.path));
+        (next && validPaths.has(next) && isVisibleIn(next, activeLayer)
+          ? fr.files.find((f) => f.path === next)
+          : undefined) ?? fr.files.find((f) => isVisibleIn(f.path, activeLayer));
       if (target) {
         setSelected(target.path);
         if (opts?.clearPath === target.path || target.path !== selected) {
@@ -664,7 +674,7 @@ export function DotfilesView({ onStatus, onDirtyChange }: DotfilesViewProps) {
                     variant="outline"
                     size="xs"
                     onClick={() => {
-                      setNewPath(`${layer}/`);
+                      setNewPath("");
                       setNewFileOpen(true);
                     }}
                   >
