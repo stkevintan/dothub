@@ -3,7 +3,11 @@
 //! - `/gh/<upstream>`
 //! - `/dotfiles/<token>/(manifest|raw/*|install.sh|install.ps1)`
 
-use crate::dotfiles::{build_tar, manifest_etag, render_install_ps1, render_install_sh, resolve_dotfiles};
+use crate::crypto::sha256_hex;
+use crate::dotfiles::{
+    build_tar, manifest_etag, render_dotfile_template, render_install_ps1, render_install_sh,
+    render_sync_client_sh, resolve_dotfiles, ResolvedDotfile,
+};
 use crate::lists::{
     parse_clash_rule_set, parse_rule_set_file, parse_singbox_rule_set, RuleList, StoredRuleSet,
 };
@@ -568,27 +572,109 @@ fn etag_matches(headers: &HeaderMap, etag: &str) -> bool {
     })
 }
 
+fn render_dotfile_content(
+    state: &AppState,
+    origin: &str,
+    content: &str,
+) -> Result<String, anyhow::Error> {
+    if !content.contains("{{") {
+        return Ok(content.to_string());
+    }
+    render_dotfile_template(content, |sub_name, target| {
+        let list_base = state
+            .db
+            .get_subscription(sub_name)
+            .ok()
+            .flatten()
+            .and_then(|s| s.token)
+            .map(|tok| format!("{origin}/{tok}/lists"));
+        state.render_for_subscription(sub_name, target, list_base.as_deref(), Some(origin), true)
+    })
+}
+
+fn resolve_rendered_dotfiles(
+    state: &AppState,
+    system: &str,
+    origin: &str,
+) -> Result<Vec<(ResolvedDotfile, String)>, Response> {
+    let entries = match state.db.list_files("dotfiles", None) {
+        Ok(v) => v,
+        Err(_) => {
+            return Err(text_resp(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "text/plain; charset=utf-8",
+                "internal error",
+                "no-store",
+            ))
+        }
+    };
+    let by_path: std::collections::HashMap<&str, &str> = entries
+        .iter()
+        .map(|e| (e.path.as_str(), e.content.as_str()))
+        .collect();
+    let mut out = Vec::new();
+    for mut item in resolve_dotfiles(&entries, system) {
+        let raw = by_path.get(item.source.as_str()).copied().unwrap_or("");
+        let rendered = match render_dotfile_content(state, origin, raw) {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::error!("dotfile template render failed for {}: {e}", item.source);
+                return Err(text_resp(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "text/plain; charset=utf-8",
+                    format!("dotfile render failed for {}: {e}", item.source),
+                    "no-store",
+                ));
+            }
+        };
+        if rendered != raw {
+            item.sha256 = sha256_hex(&rendered);
+        }
+        out.push((item, rendered));
+    }
+    Ok(out)
+}
+
 fn serve_dotfiles_manifest(
     state: &AppState,
     system: &str,
     q: &DotfilesQuery,
     headers: &HeaderMap,
 ) -> Response {
-    let entries = match state.db.list_files("dotfiles", None) {
+    let origin = state.origin_from_headers(headers);
+    let rendered = match resolve_rendered_dotfiles(state, system, &origin) {
         Ok(v) => v,
-        Err(_) => {
-            return text_resp(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "text/plain; charset=utf-8",
-                "internal error",
-                "no-store",
-            )
-        }
+        Err(r) => return r,
     };
-    let files = resolve_dotfiles(&entries, system);
+    let files: Vec<ResolvedDotfile> = rendered.into_iter().map(|(f, _)| f).collect();
     let etag = manifest_etag(&files);
     if etag_matches(headers, &etag) {
         return (StatusCode::NOT_MODIFIED, [(header::ETAG, etag)]).into_response();
+    }
+
+    if q.format.as_deref() == Some("sync-tsv") {
+        let tsv = files
+            .iter()
+            .map(|f| {
+                format!(
+                    "{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                    f.target,
+                    f.source,
+                    f.sha256,
+                    f.mode.as_deref().unwrap_or(""),
+                    if f.manual { "1" } else { "0" },
+                    f.validate.as_deref().unwrap_or(""),
+                    f.reload.as_deref().unwrap_or(""),
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+        let mut h = HeaderMap::new();
+        h.insert(header::CONTENT_TYPE, "text/tab-separated-values; charset=utf-8".parse().unwrap());
+        h.insert(header::ETAG, etag.parse().unwrap());
+        h.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+        return (StatusCode::OK, h, tsv).into_response();
     }
 
     if q.format.as_deref() == Some("tsv") {
@@ -616,7 +702,7 @@ fn serve_dotfiles_manifest(
         .into_response()
 }
 
-fn serve_dotfiles_raw(state: &AppState, system: &str, path: &str) -> Response {
+fn serve_dotfiles_raw(state: &AppState, system: &str, path: &str, headers: &HeaderMap) -> Response {
     let entries = match state.db.list_files("dotfiles", None) {
         Ok(v) => v,
         Err(_) => {
@@ -632,35 +718,39 @@ fn serve_dotfiles_raw(state: &AppState, system: &str, path: &str) -> Response {
     if !resolved.iter().any(|f| f.source == path) {
         return text_resp(StatusCode::NOT_FOUND, "text/plain; charset=utf-8", "not found", "no-store");
     }
+    let origin = state.origin_from_headers(headers);
     match state.db.get_file("dotfiles", path) {
-        Ok(Some(f)) => text_resp(StatusCode::OK, "text/plain; charset=utf-8", f.content, "no-store"),
+        Ok(Some(f)) => match render_dotfile_content(state, &origin, &f.content) {
+            Ok(rendered) => text_resp(StatusCode::OK, "text/plain; charset=utf-8", rendered, "no-store"),
+            Err(e) => {
+                tracing::error!("dotfile template render failed for {path}: {e}");
+                text_resp(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "text/plain; charset=utf-8",
+                    format!("dotfile render failed: {e}"),
+                    "no-store",
+                )
+            }
+        },
         Ok(None) => text_resp(StatusCode::NOT_FOUND, "text/plain; charset=utf-8", "not found", "no-store"),
         Err(_) => text_resp(StatusCode::INTERNAL_SERVER_ERROR, "text/plain; charset=utf-8", "internal error", "no-store"),
     }
 }
 
 fn serve_dotfiles_bundle(state: &AppState, system: &str, headers: &HeaderMap) -> Response {
-    let entries = match state.db.list_files("dotfiles", None) {
+    let origin = state.origin_from_headers(headers);
+    let rendered = match resolve_rendered_dotfiles(state, system, &origin) {
         Ok(v) => v,
-        Err(_) => {
-            return text_resp(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "text/plain; charset=utf-8",
-                "internal error",
-                "no-store",
-            )
-        }
+        Err(r) => return r,
     };
-    let resolved = resolve_dotfiles(&entries, system);
+    let resolved: Vec<ResolvedDotfile> = rendered.iter().map(|(f, _)| f.clone()).collect();
     let etag = manifest_etag(&resolved);
     if etag_matches(headers, &etag) {
         return (StatusCode::NOT_MODIFIED, [(header::ETAG, etag)]).into_response();
     }
     let mut files = std::collections::BTreeMap::new();
-    for item in resolved {
-        if let Ok(Some(f)) = state.db.get_file("dotfiles", &item.source) {
-            files.insert(item.target, f.content);
-        }
+    for (item, content) in rendered {
+        files.insert(item.target, content);
     }
     match build_tar(&files) {
         Ok(bytes) => {
@@ -695,12 +785,13 @@ pub async fn dotfiles_manifest(
 pub async fn dotfiles_raw(
     State(state): State<AppState>,
     Path((token, path)): Path<(String, String)>,
+    headers: HeaderMap,
 ) -> Response {
     let system = match verify_dotfiles_system(&state, &token, None) {
         Ok(s) => s,
         Err(r) => return r,
     };
-    serve_dotfiles_raw(&state, &system, &path)
+    serve_dotfiles_raw(&state, &system, &path, &headers)
 }
 
 pub async fn dotfiles_install_sh(
@@ -714,6 +805,20 @@ pub async fn dotfiles_install_sh(
     };
     let origin = state.origin_from_headers(&headers);
     let body = render_install_sh(&origin, &token, &system);
+    text_resp(StatusCode::OK, "text/x-shellscript; charset=utf-8", body, "no-store")
+}
+
+pub async fn dotfiles_sync_sh(
+    State(state): State<AppState>,
+    Path(token): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let system = match verify_dotfiles_system(&state, &token, None) {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    let origin = state.origin_from_headers(&headers);
+    let body = render_sync_client_sh(&origin, &token, &system);
     text_resp(StatusCode::OK, "text/x-shellscript; charset=utf-8", body, "no-store")
 }
 
@@ -759,12 +864,13 @@ pub async fn legacy_dotfiles_manifest(
 pub async fn legacy_dotfiles_raw(
     State(state): State<AppState>,
     Path((token, system, path)): Path<(String, String, String)>,
+    headers: HeaderMap,
 ) -> Response {
     let sys = match verify_dotfiles_system(&state, &token, Some(&system)) {
         Ok(s) => s,
         Err(r) => return r,
     };
-    serve_dotfiles_raw(&state, &sys, &path)
+    serve_dotfiles_raw(&state, &sys, &path, &headers)
 }
 
 pub async fn legacy_dotfiles_install_sh(
@@ -778,6 +884,20 @@ pub async fn legacy_dotfiles_install_sh(
     };
     let origin = state.origin_from_headers(&headers);
     let body = render_install_sh(&origin, &token, &sys);
+    text_resp(StatusCode::OK, "text/x-shellscript; charset=utf-8", body, "no-store")
+}
+
+pub async fn legacy_dotfiles_sync_sh(
+    State(state): State<AppState>,
+    Path((token, system)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let sys = match verify_dotfiles_system(&state, &token, Some(&system)) {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    let origin = state.origin_from_headers(&headers);
+    let body = render_sync_client_sh(&origin, &token, &sys);
     text_resp(StatusCode::OK, "text/x-shellscript; charset=utf-8", body, "no-store")
 }
 

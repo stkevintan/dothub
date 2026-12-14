@@ -659,6 +659,19 @@ export function DotfilesView({ onStatus, onDirtyChange }: DotfilesViewProps) {
                       Updated {new Date(t.updated_at).toLocaleString()} by {t.updated_by}
                     </p>
                     <div className="mt-2 flex flex-wrap gap-1.5">
+                      <Button
+                        variant="outline"
+                        size="xs"
+                        onClick={() => {
+                          const cmd = isStandaloneSystem(t.system)
+                            ? `uclient-fetch -qO /usr/bin/dothub-sync '${t.syncSh}' && chmod +x /usr/bin/dothub-sync && dothub-sync sync`
+                            : `mkdir -p ~/.local/bin && curl -fsSL '${t.syncSh}' -o ~/.local/bin/dothub-sync && chmod +x ~/.local/bin/dothub-sync && ~/.local/bin/dothub-sync sync`;
+                          copy(cmd, `${t.name} dothub-sync install command`);
+                        }}
+                      >
+                        <Copy className="h-3 w-3" />
+                        Copy dothub-sync
+                      </Button>
                       <Button variant="outline" size="xs" onClick={() => copy(t.installSh, `${t.name} install command`)}>
                         <Copy className="h-3 w-3" />
                         {isStandaloneSystem(t.system) ? "Copy sh install" : "Copy curl | sh"}

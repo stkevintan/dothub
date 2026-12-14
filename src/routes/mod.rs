@@ -889,12 +889,14 @@ pub fn build_router(state: AppState) -> Router {
         .route("/d/{token}/{system}/bundle.tar", get(public::legacy_dotfiles_bundle))
         .route("/d/{token}/{system}/install.sh", get(public::legacy_dotfiles_install_sh))
         .route("/d/{token}/{system}/install.ps1", get(public::legacy_dotfiles_install_ps1))
+        .route("/d/{token}/{system}/dothub-sync", get(public::legacy_dotfiles_sync_sh))
         .route("/d/{token}/{system}/raw/{*path}", get(public::legacy_dotfiles_raw))
         .route("/dotfiles/{token}/manifest", get(public::dotfiles_manifest))
         .route("/dotfiles/{token}/manifest.json", get(public::dotfiles_manifest))
         .route("/dotfiles/{token}/bundle.tar", get(public::dotfiles_bundle))
         .route("/dotfiles/{token}/install.sh", get(public::dotfiles_install_sh))
         .route("/dotfiles/{token}/install.ps1", get(public::dotfiles_install_ps1))
+        .route("/dotfiles/{token}/dothub-sync", get(public::dotfiles_sync_sh))
         .route("/dotfiles/{token}/raw/{*path}", get(public::dotfiles_raw))
         .route("/{token}/mihomo", get(public::sub_mihomo))
         .route("/{token}/singbox", get(public::sub_singbox))
@@ -2927,5 +2929,163 @@ proxies:
         let sh = sh_resp.text().await.unwrap();
         assert!(sh.contains(r#"DEST="/$TARGET""#));
         assert!(sh.contains("uclient-fetch"));
+
+        // 8. dothub-sync: .dothub-sync.yaml metadata, {{ sub:... }} dynamic template rendering,
+        //    ETag consistency, ?format=sync-tsv, and /dothub-sync client script endpoint.
+        let sync_cfg = concat!(
+            "files:\n",
+            "  etc/honk/config.dae:\n",
+            "    mode: \"0600\"\n",
+            "    validate: \"honk-core validate -c %s\"\n",
+            "    reload: \"honk-core reload\"\n",
+            "  etc/config/network:\n",
+            "    manual: true\n",
+            "    reload: \"/etc/init.d/network reload\"\n",
+        );
+        let dae_template_dotfile = concat!(
+            "global { dial_mode: domain++ }\n",
+            "{{ sub:router-inherit:dae.node }}\n",
+            "{{ sub:router-inherit:dae.group }}\n",
+            "routing {\n",
+            "  # custom router rule\n",
+            "  {{ sub:router-inherit:dae.routing_rules }}\n",
+            "}\n",
+        );
+        for (path, content) in [
+            ("openwrt/.dothub-sync.yaml", sync_cfg),
+            ("openwrt/etc/honk/config.dae", dae_template_dotfile),
+            ("openwrt/etc/config/network", "config interface 'lan'\n"),
+        ] {
+            let r = with_json(
+                client
+                    .put(format!("{base}/v1/files?space=dotfiles&path={path}"))
+                    .header("Cookie", &cookie)
+                    .header("X-Portal", "1"),
+                json!({ "content": content }),
+            )
+            .send()
+            .await
+            .unwrap();
+            assert_eq!(r.status(), 200, "failed creating {path}");
+        }
+
+        // Manifest JSON includes sync metadata, excludes .dothub-sync.yaml, and hashes rendered content
+        let mf_resp = client
+            .get(format!("{base}/dotfiles/{tok}/manifest.json"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(mf_resp.status(), 200);
+        let etag1 = mf_resp
+            .headers()
+            .get(reqwest::header::ETAG)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+        let mf = read_json(mf_resp).await;
+        let files = mf["files"].as_array().unwrap();
+        assert!(
+            !files.iter().any(|f| f["target"] == ".dothub-sync.yaml"),
+            ".dothub-sync.yaml must not be distributed"
+        );
+        let honk_entry = files
+            .iter()
+            .find(|f| f["target"] == "etc/honk/config.dae")
+            .unwrap();
+        assert_eq!(honk_entry["mode"], "0600");
+        assert_eq!(honk_entry["validate"], "honk-core validate -c %s");
+        assert_eq!(honk_entry["reload"], "honk-core reload");
+        assert!(honk_entry.get("manual").is_none());
+        let net_entry = files
+            .iter()
+            .find(|f| f["target"] == "etc/config/network")
+            .unwrap();
+        assert_eq!(net_entry["manual"], true);
+
+        // Raw endpoint serves rendered template whose sha256 matches manifest.json
+        let raw_dae = client
+            .get(format!("{base}/dotfiles/{tok}/raw/openwrt/etc/honk/config.dae"))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(raw_dae.contains("global { dial_mode: domain++ }"));
+        assert!(raw_dae.contains("node {"));
+        assert!(raw_dae.contains("group {"));
+        assert!(raw_dae.contains("domain(suffix: 'github.com') -> proxy"));
+        assert!(!raw_dae.contains("{{ sub:"));
+        assert_eq!(
+            honk_entry["sha256"].as_str().unwrap(),
+            crate::crypto::sha256_hex(&raw_dae)
+        );
+
+        // ?format=sync-tsv returns 7-column TSV with metadata
+        let stsv = client
+            .get(format!("{base}/dotfiles/{tok}/manifest?format=sync-tsv"))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(stsv.contains(
+            "etc/honk/config.dae\topenwrt/etc/honk/config.dae\t"
+        ));
+        assert!(stsv.contains("\t0600\t0\thonk-core validate -c %s\thonk-core reload"));
+        assert!(stsv.contains("\t\t1\t\t/etc/init.d/network reload"));
+
+        // Conditional ETag 304 works on sync-tsv
+        let r_304 = client
+            .get(format!("{base}/dotfiles/{tok}/manifest?format=sync-tsv"))
+            .header("If-None-Match", &etag1)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_304.status(), 304);
+
+        // /dothub-sync endpoint (both new and legacy) returns the client script
+        let sync_sh = client
+            .get(format!("{base}/dotfiles/{tok}/dothub-sync"))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(sync_sh.starts_with("#!/bin/sh\n"));
+        assert!(sync_sh.contains("format=sync-tsv"));
+        assert!(sync_sh.contains("STANDALONE=1"));
+
+        let legacy_sync_sh = client
+            .get(format!("{base}/d/{tok}/openwrt/dothub-sync"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(legacy_sync_sh.status(), 200);
+        assert!(legacy_sync_sh.text().await.unwrap().contains("dothub-sync"));
+
+        // Tokens list exposes syncSh
+        let tok_list = read_json(
+            client
+                .get(format!("{base}/v1/dotfiles/tokens"))
+                .header("Cookie", &cookie)
+                .send()
+                .await
+                .unwrap(),
+        )
+        .await;
+        let ax = tok_list["tokens"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "ax6000")
+            .unwrap();
+        assert_eq!(
+            ax["syncSh"].as_str().unwrap(),
+            format!("{base}/d/{tok}/openwrt/dothub-sync")
+        );
     }
 }
