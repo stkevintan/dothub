@@ -223,30 +223,69 @@ pub fn extract_dae_block(dae: &str, block_name: &str) -> Option<String> {
     let prefix = format!("{block_name} {{");
     let mut out = Vec::new();
     let mut in_block = false;
-    let mut depth: i32 = 0;
+    let mut outer_depth: i32 = 0;
+    let mut block_depth: i32 = 0;
     for line in dae.lines() {
         let trimmed = line.trim();
+        let code_part = strip_dae_line_comment(line);
         if !in_block {
-            if trimmed == prefix || trimmed.starts_with(&format!("{block_name} {{")) {
+            if outer_depth == 0 && (trimmed == prefix || trimmed.starts_with(&prefix)) {
                 in_block = true;
-                depth = 0;
+                block_depth = 0;
             } else {
+                outer_depth = (outer_depth + brace_delta(code_part)).max(0);
                 continue;
             }
         }
         out.push(line);
-        for ch in line.chars() {
-            if ch == '{' {
-                depth += 1;
-            } else if ch == '}' {
-                depth -= 1;
-            }
-        }
-        if depth <= 0 {
+        block_depth += brace_delta(code_part);
+        if block_depth <= 0 {
             return Some(out.join("\n"));
         }
     }
     None
+}
+
+fn strip_dae_line_comment(line: &str) -> &str {
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut prev_escape = false;
+    for (idx, ch) in line.char_indices() {
+        if prev_escape {
+            prev_escape = false;
+            continue;
+        }
+        match ch {
+            '\\' if in_single || in_double => prev_escape = true,
+            '\'' if !in_double => in_single = !in_single,
+            '"' if !in_single => in_double = !in_double,
+            '#' if !in_single && !in_double => return &line[..idx],
+            _ => {}
+        }
+    }
+    line
+}
+
+fn brace_delta(line: &str) -> i32 {
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut prev_escape = false;
+    let mut delta = 0i32;
+    for ch in line.chars() {
+        if prev_escape {
+            prev_escape = false;
+            continue;
+        }
+        match ch {
+            '\\' if in_single || in_double => prev_escape = true,
+            '\'' if !in_double => in_single = !in_single,
+            '"' if !in_single => in_double = !in_double,
+            '{' if !in_single && !in_double => delta += 1,
+            '}' if !in_single && !in_double => delta -= 1,
+            _ => {}
+        }
+    }
+    delta
 }
 
 /// Extract rule lines inside `routing { ... }`, excluding `fallback:`.
@@ -1073,6 +1112,7 @@ files:
     #[test]
     fn dotfile_template_renders_dae_fragments_and_preserves_unknown_placeholders() {
         let sample_dae = r#"global {
+  # comment with stray { brace
   wan_interface: auto
 }
 
@@ -1089,6 +1129,18 @@ group {
   ai {
     filter: name(azure_jp_anytls)
     policy: fixed(0)
+  }
+}
+
+dns {
+  upstream {
+    alidns: 'udp://223.5.5.5:53'
+  }
+  routing {
+    request {
+      qname(geosite:cn) -> alidns
+      fallback: alidns
+    }
   }
 }
 
