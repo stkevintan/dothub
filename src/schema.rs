@@ -578,6 +578,37 @@ fn bad_seg_char(c: char) -> bool {
     c.is_control() || matches!(c, '/' | '\\' | '<' | '>' | ':' | '"' | '|' | '?' | '*')
 }
 
+pub const ALL_SUBSCRIPTION_CLIENTS: &[&str] = &["mihomo", "singbox", "dae"];
+
+pub fn default_subscription_clients() -> Vec<String> {
+    ALL_SUBSCRIPTION_CLIENTS.iter().map(|s| (*s).to_string()).collect()
+}
+
+pub fn normalize_subscription_clients(raw: Option<&[String]>) -> Result<Vec<String>> {
+    let Some(items) = raw else {
+        return Ok(default_subscription_clients());
+    };
+    if items.is_empty() {
+        bail!("at least one client capability is required");
+    }
+    let mut seen = HashSet::new();
+    for item in items {
+        let norm = item.trim().to_ascii_lowercase();
+        if !ALL_SUBSCRIPTION_CLIENTS.contains(&norm.as_str()) {
+            bail!(
+                "unknown client \"{item}\", expected one of: {}",
+                ALL_SUBSCRIPTION_CLIENTS.join(", ")
+            );
+        }
+        seen.insert(norm);
+    }
+    Ok(ALL_SUBSCRIPTION_CLIENTS
+        .iter()
+        .filter(|c| seen.contains(**c))
+        .map(|c| (*c).to_string())
+        .collect())
+}
+
 pub fn is_valid_sub_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 64

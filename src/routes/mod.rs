@@ -1645,6 +1645,175 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn subscription_clients_capability_is_immutable_and_enforced() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = test_state(tmp.path());
+        let app = build_router(state.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let base = format!("http://{addr}");
+        let client = reqwest::Client::builder().build().unwrap();
+
+        let r = with_json(
+            client.post(format!("{base}/v1/login")),
+            json!({ "password": "secret-password" }),
+        )
+        .send()
+        .await
+        .unwrap();
+        assert_eq!(r.status(), 200);
+        let cookie = r
+            .headers()
+            .get(reqwest::header::SET_COOKIE)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+
+        // Seed minimal rules + node
+        let r = with_json(
+            client
+                .put(format!("{base}/v1/files?space=sub&path=rules/default.yaml"))
+                .header("Cookie", &cookie)
+                .header("X-Portal", "1"),
+            json!({ "content": "groups:\n  - name: Proxy\n    type: select\nrules: []\nfinal: Proxy\n" }),
+        )
+        .send()
+        .await
+        .unwrap();
+        assert_eq!(r.status(), 200);
+
+        let r = with_json(
+            client
+                .post(format!("{base}/v1/nodes"))
+                .header("Cookie", &cookie)
+                .header("X-Portal", "1"),
+            json!({ "text": "ss://YWVzLTI1Ni1nY206cGFzcw@1.2.3.4:8388#JP-1" }),
+        )
+        .send()
+        .await
+        .unwrap();
+        assert_eq!(r.status(), 201);
+
+        // Reject empty clients
+        let r = with_json(
+            client
+                .post(format!("{base}/v1/subscriptions"))
+                .header("Cookie", &cookie)
+                .header("X-Portal", "1"),
+            json!({ "name": "bad-empty", "rules": "default", "clients": [] }),
+        )
+        .send()
+        .await
+        .unwrap();
+        assert_eq!(r.status(), 400);
+
+        // Reject template override for disabled client
+        let r = with_json(
+            client
+                .post(format!("{base}/v1/subscriptions"))
+                .header("Cookie", &cookie)
+                .header("X-Portal", "1"),
+            json!({
+                "name": "bad-tpl",
+                "rules": "default",
+                "clients": ["singbox"],
+                "mihomoTemplate": "templates/base/mihomo.yaml",
+            }),
+        )
+        .send()
+        .await
+        .unwrap();
+        assert_eq!(r.status(), 400);
+
+        // Create singbox-only subscription
+        let r = with_json(
+            client
+                .post(format!("{base}/v1/subscriptions"))
+                .header("Cookie", &cookie)
+                .header("X-Portal", "1"),
+            json!({
+                "name": "sb-only",
+                "rules": "default",
+                "clients": ["singbox"],
+            }),
+        )
+        .send()
+        .await
+        .unwrap();
+        assert_eq!(r.status(), 201);
+        let created = read_json(r).await;
+        assert_eq!(created["subscription"]["clients"], json!(["singbox"]));
+        assert!(created["links"]["auto"].is_string());
+        assert!(created["links"]["singbox"].is_string());
+        assert!(created["links"]["mihomo"].is_null());
+        assert!(created["links"]["dae"].is_null());
+        let tok = created["token"].as_str().unwrap().to_string();
+
+        // Immutability: changing clients via PUT is rejected (400)
+        let r = with_json(
+            client
+                .put(format!("{base}/v1/subscriptions/sb-only"))
+                .header("Cookie", &cookie)
+                .header("X-Portal", "1"),
+            json!({ "clients": ["mihomo", "singbox"] }),
+        )
+        .send()
+        .await
+        .unwrap();
+        assert_eq!(r.status(), 400);
+
+        // Idempotent PUT with same clients succeeds
+        let r = with_json(
+            client
+                .put(format!("{base}/v1/subscriptions/sb-only"))
+                .header("Cookie", &cookie)
+                .header("X-Portal", "1"),
+            json!({ "clients": ["singbox"] }),
+        )
+        .send()
+        .await
+        .unwrap();
+        assert_eq!(r.status(), 200);
+
+        // Public endpoints: /singbox and auto /<tok> succeed; /mihomo and /dae return 400
+        let r = client.get(format!("{base}/{tok}/singbox")).send().await.unwrap();
+        assert_eq!(r.status(), 200);
+        let r = client.get(format!("{base}/{tok}")).send().await.unwrap();
+        assert_eq!(r.status(), 200);
+        let auto_json: serde_json::Value = r.json().await.unwrap();
+        assert!(auto_json["outbounds"].is_array());
+
+        let r = client.get(format!("{base}/{tok}/mihomo")).send().await.unwrap();
+        assert_eq!(r.status(), 400);
+        let r = client.get(format!("{base}/{tok}/dae")).send().await.unwrap();
+        assert_eq!(r.status(), 400);
+
+        // Preview endpoint enforces capability
+        let r = client
+            .get(format!("{base}/v1/subscriptions/sb-only/preview?format=mihomo"))
+            .header("Cookie", &cookie)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 400);
+
+        let r = client
+            .get(format!("{base}/v1/subscriptions/sb-only/preview?format=singbox"))
+            .header("Cookie", &cookie)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 200);
+    }
+
+    #[tokio::test]
     async fn empty_admin_password_fails_closed() {
         let tmp = tempfile::tempdir().unwrap();
         let mut state = test_state(tmp.path());

@@ -60,6 +60,7 @@ impl Verifier {
         actor: &str,
         singbox_json: Option<&str>,
         mihomo_yaml: Option<&str>,
+        extra_results: Vec<CheckToolResult>,
     ) -> CheckRun {
         let created_at = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
         let mut results = Vec::new();
@@ -70,6 +71,7 @@ impl Verifier {
         if let Some(mh) = mihomo_yaml {
             results.push(self.run_mihomo_check(mh).await);
         }
+        results.extend(extra_results);
 
         let all_ok = results.iter().all(|r| !r.available || r.ok);
         let any_ran = results.iter().any(|r| r.available);

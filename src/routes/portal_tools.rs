@@ -149,7 +149,7 @@ pub async fn post_check(
     let origin = state.origin_from_headers(&headers);
     let list_base = format!("{origin}/preview/lists");
 
-    let (target_name, sb, mh) = if kind == "rules" {
+    let (target_name, sb, mh, extra_results) = if kind == "rules" {
         let rules_name = req.name.or(req.profile).unwrap_or_else(|| "default".to_string());
         let sb = match state.render_for_rules(&rules_name, "singbox", Some(&list_base), Some(&origin), true) {
             Ok(v) => v,
@@ -159,29 +159,57 @@ pub async fn post_check(
             Ok(v) => v,
             Err(e) => return json_err(StatusCode::BAD_REQUEST, format!("mihomo render failed: {e}")),
         };
-        (rules_name, sb, mh)
+        (rules_name, Some(sb), Some(mh), Vec::new())
     } else {
-        let sub_name = match req.name.or(req.subscription).or(req.profile) {
-            Some(s) if !s.is_empty() => s,
+        let sub = match req.name.or(req.subscription).or(req.profile) {
+            Some(s) if !s.is_empty() => match state.db.get_subscription(&s) {
+                Ok(Some(sub)) => sub,
+                Ok(None) => return json_err(StatusCode::NOT_FOUND, format!("subscription \"{s}\" not found")),
+                Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+            },
             _ => match state.db.list_subscriptions().ok().and_then(|v| v.into_iter().next()) {
-                Some(s) => s.name,
+                Some(s) => s,
                 None => return json_err(StatusCode::BAD_REQUEST, "no subscriptions to verify"),
             },
         };
-        let sb = match state.render_for_subscription(&sub_name, "singbox", Some(&list_base), Some(&origin), true) {
-            Ok(v) => v,
-            Err(e) => return json_err(StatusCode::BAD_REQUEST, format!("singbox render failed: {e}")),
+        let sb = if sub.supports_client("singbox") {
+            match state.render_for_subscription(&sub.name, "singbox", Some(&list_base), Some(&origin), true) {
+                Ok(v) => Some(v),
+                Err(e) => return json_err(StatusCode::BAD_REQUEST, format!("singbox render failed: {e}")),
+            }
+        } else {
+            None
         };
-        let mh = match state.render_for_subscription(&sub_name, "mihomo", Some(&list_base), Some(&origin), true) {
-            Ok(v) => v,
-            Err(e) => return json_err(StatusCode::BAD_REQUEST, format!("mihomo render failed: {e}")),
+        let mh = if sub.supports_client("mihomo") {
+            match state.render_for_subscription(&sub.name, "mihomo", Some(&list_base), Some(&origin), true) {
+                Ok(v) => Some(v),
+                Err(e) => return json_err(StatusCode::BAD_REQUEST, format!("mihomo render failed: {e}")),
+            }
+        } else {
+            None
         };
-        (sub_name, sb, mh)
+        let mut extra = Vec::new();
+        if sub.supports_client("dae") {
+            match state.render_for_subscription(&sub.name, "dae", Some(&list_base), Some(&origin), true) {
+                Ok(_) => {
+                    extra.push(crate::verify::CheckToolResult {
+                        tool: "dae".into(),
+                        available: true,
+                        ok: true,
+                        output: "dae config rendered successfully".into(),
+                    });
+                }
+                Err(e) => {
+                    return json_err(StatusCode::BAD_REQUEST, format!("dae render failed: {e}"));
+                }
+            }
+        }
+        (sub.name, sb, mh, extra)
     };
 
     let run = state
         .verifier
-        .verify_configs(&target_name, &user.email, Some(&sb), Some(&mh))
+        .verify_configs(&target_name, &user.email, sb.as_deref(), mh.as_deref(), extra_results)
         .await;
     Json(json!({ "ok": true, "kind": kind, "name": target_name, "run": run })).into_response()
 }

@@ -79,17 +79,15 @@ pub(crate) fn parse_target_param(raw: &str) -> Option<&'static str> {
     }
 }
 
-pub(crate) fn detect_target_from_ua(headers: &HeaderMap) -> &'static str {
-    let Some(ua) = headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok()) else {
-        return "mihomo";
-    };
+pub(crate) fn detect_explicit_target_from_ua(headers: &HeaderMap) -> Option<&'static str> {
+    let ua = headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok())?;
     let lower = ua.to_ascii_lowercase();
     if lower.contains("sing-box")
         || lower.contains("singbox")
         || lower.contains("hiddify")
         || lower.contains("nekobox")
     {
-        return "singbox";
+        return Some("singbox");
     }
     let tokens: Vec<&str> = lower
         .split(|c: char| c.is_whitespace() || c == ';' || c == ',' || c == '(' || c == ')')
@@ -101,7 +99,7 @@ pub(crate) fn detect_target_from_ua(headers: &HeaderMap) -> &'static str {
             || tok.starts_with("sfm/")
             || tok.starts_with("sft/")
     }) {
-        return "singbox";
+        return Some("singbox");
     }
     if tokens.iter().any(|tok| {
         *tok == "dae"
@@ -113,9 +111,20 @@ pub(crate) fn detect_target_from_ua(headers: &HeaderMap) -> &'static str {
             || *tok == "honk-core"
             || tok.starts_with("honk-core/")
     }) {
-        return "dae";
+        return Some("dae");
     }
-    "mihomo"
+    if lower.contains("clash")
+        || lower.contains("mihomo")
+        || lower.contains("stash")
+        || lower.contains("flclash")
+    {
+        return Some("mihomo");
+    }
+    None
+}
+
+pub(crate) fn detect_target_from_ua(headers: &HeaderMap) -> &'static str {
+    detect_explicit_target_from_ua(headers).unwrap_or("mihomo")
 }
 
 pub fn sub_auto_for_loaded(
@@ -125,7 +134,7 @@ pub fn sub_auto_for_loaded(
     target_param: Option<&str>,
     headers: &HeaderMap,
 ) -> Response {
-    let target = match target_param {
+    let target: &str = match target_param {
         Some(raw) if !raw.trim().is_empty() => match parse_target_param(raw) {
             Some(t) => t,
             None => {
@@ -137,7 +146,17 @@ pub fn sub_auto_for_loaded(
                 );
             }
         },
-        _ => detect_target_from_ua(headers),
+        _ => {
+            if sub.clients.len() == 1 {
+                sub.clients[0].as_str()
+            } else if let Some(explicit) = detect_explicit_target_from_ua(headers) {
+                explicit
+            } else if sub.supports_client("mihomo") {
+                "mihomo"
+            } else {
+                sub.clients.first().map(String::as_str).unwrap_or("mihomo")
+            }
+        }
     };
     serve_subscription_loaded(state, sub, token, target, headers, true)
 }
@@ -168,6 +187,18 @@ fn serve_subscription_loaded(
     headers: &HeaderMap,
     vary_ua: bool,
 ) -> Response {
+    if !sub.supports_client(target) {
+        return text_resp(
+            StatusCode::BAD_REQUEST,
+            "text/plain; charset=utf-8",
+            format!(
+                "subscription \"{}\" does not support target \"{target}\" (enabled: {})",
+                sub.name,
+                sub.clients.join(", ")
+            ),
+            "no-store",
+        );
+    }
     let origin = state.origin_from_headers(headers);
     let list_base = format!("{origin}/{token}/lists");
     let singbox_http_clients = singbox_supports_http_clients(headers);
