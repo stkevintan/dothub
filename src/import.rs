@@ -157,7 +157,7 @@ pub fn from_clash(p: &Map<String, Value>) -> Result<ProxyNode> {
     }
 
     let kind = val_str(p.get("type")).unwrap_or_default();
-    let udp_default_off = matches!(kind.as_str(), "ss" | "vmess" | "vless" | "trojan");
+    let udp_default_off = matches!(kind.as_str(), "ss" | "vmess" | "vless" | "trojan" | "anytls");
     let udp = if udp_default_off {
         if is_true(p.get("udp")) { None } else { Some(false) }
     } else {
@@ -244,6 +244,14 @@ pub fn from_clash(p: &Map<String, Value>) -> Result<ProxyNode> {
             uuid: val_str(p.get("uuid")).unwrap_or_default(),
             password: val_str(p.get("password")),
             congestion_control: val_str(p.get("congestion-controller")),
+            tls: Some(clash_tls(p, "sni")?),
+        },
+        "anytls" => ProxyNode::Anytls {
+            name,
+            server,
+            port,
+            udp,
+            password: val_str(p.get("password")).unwrap_or_default(),
             tls: Some(clash_tls(p, "sni")?),
         },
         other => bail!("proxy type \"{other}\" is not supported"),
@@ -470,6 +478,17 @@ pub fn from_singbox(o: &Map<String, Value>) -> Result<ProxyNode> {
                 tls,
             }
         }
+        "anytls" => {
+            let (tls, _) = sb_tls(o)?;
+            ProxyNode::Anytls {
+                name,
+                server,
+                port,
+                udp: None,
+                password: val_str(o.get("password")).unwrap_or_default(),
+                tls,
+            }
+        }
         other => bail!("outbound type \"{other}\" is not supported"),
     };
     node.validate().map_err(|e| anyhow!("invalid {kind} outbound \"{}\": {e}", node.name()))?;
@@ -570,4 +589,53 @@ pub fn parse_pasted(text: &str, fallback_name: Option<&str>) -> (Vec<ProxyNode>,
         }
     }
     (nodes, errors)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn imports_anytls_from_clash_singbox_and_link() {
+        let (clash_nodes, clash_errs) = parse_pasted(
+            r#"
+proxies:
+  - name: JP-AnyTLS
+    type: anytls
+    server: jp.example.com
+    port: 443
+    password: secret
+    udp: true
+    sni: jp.example.com
+    client-fingerprint: chrome
+"#,
+            None,
+        );
+        assert!(clash_errs.is_empty(), "{clash_errs:?}");
+        assert_eq!(clash_nodes.len(), 1);
+        assert_eq!(clash_nodes[0].kind(), "anytls");
+
+        let (sb_nodes, sb_errs) = parse_pasted(
+            r#"{
+  "type": "anytls",
+  "tag": "JP-AnyTLS",
+  "server": "jp.example.com",
+  "server_port": 443,
+  "password": "secret",
+  "tls": { "enabled": true, "server_name": "jp.example.com" }
+}"#,
+            None,
+        );
+        assert!(sb_errs.is_empty(), "{sb_errs:?}");
+        assert_eq!(sb_nodes.len(), 1);
+        assert_eq!(sb_nodes[0].kind(), "anytls");
+
+        let (link_nodes, link_errs) = parse_pasted(
+            "anytls://secret@jp.example.com:443/?sni=jp.example.com#JP-AnyTLS",
+            None,
+        );
+        assert!(link_errs.is_empty(), "{link_errs:?}");
+        assert_eq!(link_nodes.len(), 1);
+        assert_eq!(link_nodes[0].name(), "JP-AnyTLS");
+    }
 }

@@ -1,5 +1,5 @@
 //! sing-box 1.12+ JSON renderer with:
-//! - Full 6-protocol outbound rendering
+//! - Full 7-protocol outbound rendering
 //! - On-demand binary `.srs` rule-set URLs (when `srs_enabled`) or `.json` source fallback
 //! - Whitelist & blacklist DNS auto-derivation
 //! - Non-invasive Rule / Global / Direct `clash_mode` injection (preserving custom & nested logical `clash_mode` rules)
@@ -166,6 +166,18 @@ fn render_outbound(node: &ProxyNode) -> Value {
             }
             if let Some(t) = tls {
                 o.insert("tls".into(), render_tls(t, None));
+            }
+        }
+        ProxyNode::Anytls { name, server, port, password, tls, .. } => {
+            o.insert("type".into(), json!("anytls"));
+            o.insert("tag".into(), json!(name));
+            o.insert("server".into(), json!(server));
+            o.insert("server_port".into(), json!(port));
+            o.insert("password".into(), json!(password));
+            if let Some(t) = tls {
+                o.insert("tls".into(), render_tls(t, None));
+            } else {
+                o.insert("tls".into(), json!({ "enabled": true }));
             }
         }
     }
@@ -979,5 +991,42 @@ final: DIRECT
         )
         .unwrap();
         assert_eq!(fallback_rules.download_group(), "Manual");
+    }
+
+    #[test]
+    fn renders_anytls_outbound() {
+        let with_tls = ProxyNode::Anytls {
+            name: "JP-AnyTLS".into(),
+            server: "jp.example.com".into(),
+            port: 443,
+            udp: Some(false),
+            password: "pw".into(),
+            tls: Some(TlsConfig {
+                sni: Some("jp.example.com".into()),
+                insecure: None,
+                alpn: Some(vec!["h2".into()]),
+                fingerprint: Some("chrome".into()),
+            }),
+        };
+        let out = render_outbound(&with_tls);
+        assert_eq!(out["type"], "anytls");
+        assert_eq!(out["tag"], "JP-AnyTLS");
+        assert_eq!(out["server"], "jp.example.com");
+        assert_eq!(out["server_port"], 443);
+        assert_eq!(out["password"], "pw");
+        assert!(out.get("network").is_none());
+        assert_eq!(out["tls"]["enabled"], true);
+        assert_eq!(out["tls"]["server_name"], "jp.example.com");
+        assert_eq!(out["tls"]["utls"]["fingerprint"], "chrome");
+
+        let bare = ProxyNode::Anytls {
+            name: "Bare".into(),
+            server: "jp.example.com".into(),
+            port: 443,
+            udp: None,
+            password: "pw".into(),
+            tls: None,
+        };
+        assert_eq!(render_outbound(&bare)["tls"]["enabled"], true);
     }
 }

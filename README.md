@@ -50,7 +50,7 @@ dothub.example.com {
 
 ### 1. Proxy Subscriptions (Mihomo, sing-box & dae)
 
-1. **Add Local Nodes or Remote Sources** — Open **Nodes** to paste individual proxy links (`vless://`, `hysteria2://`, `trojan://`, `ss://`, etc.) with optional tags, or switch to **Remote Sources** to pull upstream Base64 / Clash YAML / sing-box subscriptions with scheduled auto-refresh, invalid/info node filtering, include/exclude regex, name prefix & regex renaming, and automatic `Subscription-Userinfo` traffic header passthrough/merging.
+1. **Add Local Nodes or Remote Sources** — Open **Nodes** to paste individual proxy links (`vless://`, `anytls://`, `hysteria2://`, `trojan://`, `ss://`, etc.) with optional tags, or switch to **Remote Sources** to pull upstream Base64 / Clash YAML / sing-box subscriptions with scheduled auto-refresh, invalid/info node filtering, include/exclude regex, name prefix & regex renaming, and automatic `Subscription-Userinfo` traffic header passthrough/merging.
 2. **Create a Subscription** — Open **Subs → + New Subscription**, choose nodes by name or tags, and use **Auto URL** (`/<token>`, auto-detects Mihomo, sing-box, or dae / honk-core by client `User-Agent`, or override with `?target=mihomo|singbox|dae`), **Import Clash** / **Import sing-box** one-click deep links, explicit **Mihomo URL** / **sing-box URL** / **dae URL**, or **QR Code** (responses include `Content-Disposition` so clients display the subscription name automatically).
 
 ![Subscriptions](docs/assets/screenshot-subscriptions.png)

@@ -133,6 +133,16 @@ pub enum ProxyNode {
         #[serde(skip_serializing_if = "Option::is_none")]
         tls: Option<TlsConfig>,
     },
+    Anytls {
+        name: String,
+        server: String,
+        port: u16,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        udp: Option<bool>,
+        password: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        tls: Option<TlsConfig>,
+    },
 }
 
 impl ProxyNode {
@@ -143,7 +153,8 @@ impl ProxyNode {
             | ProxyNode::Vless { name, .. }
             | ProxyNode::Trojan { name, .. }
             | ProxyNode::Hysteria2 { name, .. }
-            | ProxyNode::Tuic { name, .. } => name,
+            | ProxyNode::Tuic { name, .. }
+            | ProxyNode::Anytls { name, .. } => name,
         }
     }
 
@@ -154,7 +165,8 @@ impl ProxyNode {
             | ProxyNode::Vless { name, .. }
             | ProxyNode::Trojan { name, .. }
             | ProxyNode::Hysteria2 { name, .. }
-            | ProxyNode::Tuic { name, .. } => *name = new_name,
+            | ProxyNode::Tuic { name, .. }
+            | ProxyNode::Anytls { name, .. } => *name = new_name,
         }
     }
 
@@ -166,6 +178,7 @@ impl ProxyNode {
             ProxyNode::Trojan { .. } => "trojan",
             ProxyNode::Hysteria2 { .. } => "hysteria2",
             ProxyNode::Tuic { .. } => "tuic",
+            ProxyNode::Anytls { .. } => "anytls",
         }
     }
 
@@ -176,7 +189,8 @@ impl ProxyNode {
             | ProxyNode::Vless { server, .. }
             | ProxyNode::Trojan { server, .. }
             | ProxyNode::Hysteria2 { server, .. }
-            | ProxyNode::Tuic { server, .. } => server,
+            | ProxyNode::Tuic { server, .. }
+            | ProxyNode::Anytls { server, .. } => server,
         }
     }
 
@@ -187,7 +201,8 @@ impl ProxyNode {
             | ProxyNode::Vless { port, .. }
             | ProxyNode::Trojan { port, .. }
             | ProxyNode::Hysteria2 { port, .. }
-            | ProxyNode::Tuic { port, .. } => *port,
+            | ProxyNode::Tuic { port, .. }
+            | ProxyNode::Anytls { port, .. } => *port,
         }
     }
 
@@ -266,6 +281,11 @@ impl ProxyNode {
                     }
                 }
             }
+            ProxyNode::Anytls { password, .. } => {
+                if password.trim().is_empty() {
+                    bail!("password: must not be empty");
+                }
+            }
         }
         Ok(())
     }
@@ -290,6 +310,7 @@ impl ProxyNode {
                     p.clear();
                 }
             }
+            ProxyNode::Anytls { password, .. } => password.clear(),
         }
         copy
     }
@@ -627,5 +648,46 @@ pub fn is_valid_cidr(v: &str) -> bool {
         }
     } else {
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn anytls_redact_and_merge_node_secrets_preserves_password() {
+        let orig = ProxyNode::Anytls {
+            name: "JP-AnyTLS".into(),
+            server: "jp.example.com".into(),
+            port: 443,
+            udp: None,
+            password: "super-secret-password".into(),
+            tls: Some(TlsConfig {
+                sni: Some("jp.example.com".into()),
+                insecure: None,
+                alpn: None,
+                fingerprint: None,
+            }),
+        };
+
+        let redacted = orig.redact();
+        match &redacted {
+            ProxyNode::Anytls { password, .. } => assert!(password.is_empty()),
+            other => panic!("expected anytls, got {other:?}"),
+        }
+
+        // Simulate portal editing a non-secret field while leaving password blank.
+        let mut edited = serde_json::to_value(&redacted).unwrap();
+        edited["port"] = serde_json::json!(8443);
+
+        let merged = merge_node_secrets(&orig, &edited).unwrap();
+        match merged {
+            ProxyNode::Anytls { port, password, .. } => {
+                assert_eq!(port, 8443);
+                assert_eq!(password, "super-secret-password");
+            }
+            other => panic!("expected anytls, got {other:?}"),
+        }
     }
 }

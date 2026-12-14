@@ -364,6 +364,39 @@ pub fn node_to_share_link(node: &ProxyNode) -> String {
                 pct_fragment(name)
             )
         }
+        ProxyNode::Anytls {
+            name,
+            server,
+            port,
+            password,
+            tls,
+            ..
+        } => {
+            let mut params = Vec::new();
+            if let Some(ref t) = tls {
+                if let Some(ref sni) = t.sni {
+                    push_query(&mut params, "sni", sni.clone());
+                }
+                if t.insecure == Some(true) {
+                    push_query(&mut params, "insecure", "1");
+                }
+                if let Some(ref alpn) = t.alpn {
+                    if !alpn.is_empty() {
+                        push_query(&mut params, "alpn", alpn.join(","));
+                    }
+                }
+                if let Some(ref fp) = t.fingerprint {
+                    push_query(&mut params, "fp", fp.clone());
+                }
+            }
+            format!(
+                "anytls://{}@{}/{}#{}",
+                pct_query(password),
+                format_host_port(server, *port),
+                format_query(&params),
+                pct_fragment(name)
+            )
+        }
     }
 }
 
@@ -1030,5 +1063,26 @@ final: Auto
             "# } comment\n/* { block comment */\nglobal { log_level: info }\n"
         )
         .is_ok());
+    }
+
+    #[test]
+    fn renders_anytls_share_link() {
+        let node = ProxyNode::Anytls {
+            name: "Azure-JP-AnyTLS".into(),
+            server: "jp.example.com".into(),
+            port: 443,
+            udp: None,
+            password: "pw:1".into(),
+            tls: Some(TlsConfig {
+                sni: Some("jp.example.com".into()),
+                insecure: Some(true),
+                alpn: Some(vec!["h2".into()]),
+                fingerprint: Some("chrome".into()),
+            }),
+        };
+        assert_eq!(
+            node_to_share_link(&node),
+            "anytls://pw%3A1@jp.example.com:443/?sni=jp.example.com&insecure=1&alpn=h2&fp=chrome#Azure-JP-AnyTLS"
+        );
     }
 }
