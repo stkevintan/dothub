@@ -240,7 +240,7 @@ export function NodesView() {
           <DialogHeader>
             <DialogTitle>Import Proxy Nodes</DialogTitle>
             <DialogDescription>
-              Paste share links (vless://, vmess://, trojan://, ss://, hysteria2://, tuic://), base64 subscription text, or Clash YAML.
+              Paste share links (vless://, vmess://, trojan://, ss://, hysteria2://, tuic://, anytls://), base64 subscription text, or Clash YAML.
             </DialogDescription>
           </DialogHeader>
           <div className="flex flex-col gap-3">

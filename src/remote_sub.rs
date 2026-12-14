@@ -370,6 +370,9 @@ const BENIGN_CLASH_KEYS: &[&str] = &[
     "heartbeat-interval",
     "disable-mtu-discovery",
     "max-open-streams",
+    "idle-session-check-interval",
+    "idle-session-timeout",
+    "min-idle-session",
 ];
 
 fn sanitize_clash_proxy(obj: &Map<String, Value>) -> Map<String, Value> {

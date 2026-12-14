@@ -1,4 +1,4 @@
-export type NodeProtocol = "ss" | "trojan" | "vless" | "vmess" | "hysteria2" | "tuic";
+export type NodeProtocol = "ss" | "trojan" | "vless" | "vmess" | "hysteria2" | "tuic" | "anytls";
 export type NodeSecurity = "none" | "tls" | "reality";
 export type NodeTransport = "tcp" | "ws" | "grpc";
 
@@ -38,6 +38,7 @@ export const NODE_PROTOCOLS: { value: NodeProtocol; label: string }[] = [
   { value: "vmess", label: "VMess" },
   { value: "hysteria2", label: "Hysteria2" },
   { value: "tuic", label: "TUIC v5" },
+  { value: "anytls", label: "AnyTLS" },
 ];
 
 export const SS_METHODS = [
@@ -61,6 +62,7 @@ export const DEFAULT_PORT: Record<NodeProtocol, string> = {
   vmess: "443",
   hysteria2: "443",
   tuic: "443",
+  anytls: "443",
 };
 
 export function emptyNodeForm(type: NodeProtocol = "vless"): NodeFormState {
@@ -132,7 +134,8 @@ export function toNode(f: NodeFormState): Record<string, unknown> {
     return undefined;
   };
 
-  const udpSwitch = f.type === "ss" || f.type === "vmess" || f.type === "vless" || f.type === "trojan";
+  const udpSwitch =
+    f.type === "ss" || f.type === "vmess" || f.type === "vless" || f.type === "trojan" || f.type === "anytls";
   const base = cleanObj({
     name: f.name.trim(),
     server: f.server.trim(),
@@ -193,6 +196,13 @@ export function toNode(f: NodeFormState): Record<string, unknown> {
         uuid: f.uuid.trim(),
         password: f.password,
         congestion_control: f.congestion.trim() || undefined,
+        tls: buildTls(true),
+      });
+    case "anytls":
+      return cleanObj({
+        ...base,
+        type: "anytls",
+        password: f.password,
         tls: buildTls(true),
       });
   }

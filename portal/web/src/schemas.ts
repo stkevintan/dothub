@@ -314,7 +314,7 @@ export const YAML_SCHEMAS: SchemaEntry[] = [
             required: ["name", "type", "server", "port"],
             properties: {
               name: { type: "string", minLength: 1 },
-              type: { type: "string", enum: ["ss", "vmess", "vless", "trojan", "hysteria2", "tuic"] },
+              type: { type: "string", enum: ["ss", "vmess", "vless", "trojan", "hysteria2", "tuic", "anytls"] },
               server: { type: "string", minLength: 1 },
               port: { type: "integer", minimum: 1, maximum: 65535 },
               udp: { type: "boolean" },

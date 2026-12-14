@@ -174,6 +174,17 @@ fn render_proxy(node: &ProxyNode) -> Value {
                 apply_tls(&mut o, t, "sni");
             }
         }
+        ProxyNode::Anytls { name, server, port, udp, password, tls } => {
+            o.insert("name".into(), json!(name));
+            o.insert("type".into(), json!("anytls"));
+            o.insert("server".into(), json!(server));
+            o.insert("port".into(), json!(port));
+            o.insert("password".into(), json!(password));
+            o.insert("udp".into(), json!(udp.unwrap_or(true)));
+            if let Some(t) = tls {
+                apply_tls(&mut o, t, "sni");
+            }
+        }
     }
     Value::Object(o)
 }
@@ -428,5 +439,32 @@ final: DIRECT
             .expect("Private IPv6 CIDR rule present");
         assert!(relay_pos < priv_pos);
         assert!(priv_pos < priv6_pos);
+    }
+
+    #[test]
+    fn renders_anytls_proxy() {
+        let node = ProxyNode::Anytls {
+            name: "JP-AnyTLS".into(),
+            server: "jp.example.com".into(),
+            port: 443,
+            udp: None,
+            password: "pw".into(),
+            tls: Some(TlsConfig {
+                sni: Some("jp.example.com".into()),
+                insecure: Some(true),
+                alpn: Some(vec!["h2".into()]),
+                fingerprint: Some("chrome".into()),
+            }),
+        };
+        let out = render_proxy(&node);
+        assert_eq!(out["type"], "anytls");
+        assert_eq!(out["name"], "JP-AnyTLS");
+        assert_eq!(out["server"], "jp.example.com");
+        assert_eq!(out["port"], 443);
+        assert_eq!(out["password"], "pw");
+        assert_eq!(out["udp"], true);
+        assert_eq!(out["sni"], "jp.example.com");
+        assert_eq!(out["skip-cert-verify"], true);
+        assert_eq!(out["client-fingerprint"], "chrome");
     }
 }

@@ -1,5 +1,5 @@
 //! Parse standard proxy share links into `ProxyNode`:
-//!   ss:// (SIP002 & legacy), trojan://, vless://, vmess:// (v2 JSON), hysteria2:// (hy2://), tuic://
+//!   ss:// (SIP002 & legacy), trojan://, vless://, vmess:// (v2 JSON), hysteria2:// (hy2://), tuic://, anytls://
 
 use crate::schema::{ObfsConfig, ProxyNode, RealityConfig, TlsConfig, Transport};
 use anyhow::{anyhow, bail, Result};
@@ -236,7 +236,7 @@ pub fn parse_share_link(link: &str, fallback_name: Option<&str>) -> Result<Proxy
                 password,
             }
         }
-        "trojan" | "vless" | "hysteria2" | "hy2" | "tuic" => {
+        "trojan" | "vless" | "hysteria2" | "hy2" | "tuic" | "anytls" => {
             let u = Url::parse(&format!("http://{rest}")).map_err(|_| anyhow!("malformed {scheme} link"))?;
             let q = query_map(&u);
             let name = pick_name(u.fragment());
@@ -314,6 +314,21 @@ pub fn parse_share_link(link: &str, fallback_name: Option<&str>) -> Result<Proxy
                     congestion_control: q.get("congestion_control").filter(|v| !v.is_empty()).cloned(),
                     tls: Some(parse_tls(&q, None)?),
                 },
+                "anytls" => {
+                    let password = if let Some(p) = u.password() {
+                        format!("{user}:{}", dec(p))
+                    } else {
+                        user
+                    };
+                    ProxyNode::Anytls {
+                        name,
+                        server,
+                        port,
+                        udp: None,
+                        password,
+                        tls: Some(parse_tls(&q, None)?),
+                    }
+                }
                 _ => unreachable!(),
             }
         }
@@ -348,5 +363,26 @@ mod tests {
         let ss = parse_share_link("ss://YWVzLTI1Ni1nY206cGFzc3dvcmQ=@ss.example.com:8388#SS", None).unwrap();
         assert_eq!(ss.name(), "SS");
         assert_eq!(ss.kind(), "ss");
+
+        let anytls = parse_share_link(
+            "anytls://secret:pw@any.example.com:443/?sni=any.example.com&insecure=1&fp=chrome&alpn=h2,http/1.1#ANYTLS",
+            None,
+        )
+        .unwrap();
+        assert_eq!(anytls.name(), "ANYTLS");
+        assert_eq!(anytls.kind(), "anytls");
+        match anytls {
+            ProxyNode::Anytls { server, port, password, tls, .. } => {
+                assert_eq!(server, "any.example.com");
+                assert_eq!(port, 443);
+                assert_eq!(password, "secret:pw");
+                let tls = tls.unwrap();
+                assert_eq!(tls.sni.as_deref(), Some("any.example.com"));
+                assert_eq!(tls.insecure, Some(true));
+                assert_eq!(tls.fingerprint.as_deref(), Some("chrome"));
+                assert_eq!(tls.alpn, Some(vec!["h2".to_string(), "http/1.1".to_string()]));
+            }
+            other => panic!("expected anytls, got {other:?}"),
+        }
     }
 }

@@ -50,12 +50,13 @@ export function NodeFormDialog({ edit, onClose, onSaved }: NodeFormDialogProps) 
     setF((prev) => ({ ...prev, [k]: v }));
 
   const isStream = f.type === "vless" || f.type === "vmess" || f.type === "trojan";
-  const tlsAlwaysOn = f.type === "trojan" || f.type === "hysteria2" || f.type === "tuic";
+  const tlsAlwaysOn = f.type === "trojan" || f.type === "hysteria2" || f.type === "tuic" || f.type === "anytls";
   const showTlsFields =
     tlsAlwaysOn ||
     (f.type === "vless" && f.security !== "none") ||
     (f.type === "vmess" && f.security === "tls");
-  const showUdp = f.type === "ss" || f.type === "vmess" || f.type === "vless" || f.type === "trojan";
+  const showUdp =
+    f.type === "ss" || f.type === "vmess" || f.type === "vless" || f.type === "trojan" || f.type === "anytls";
 
   const ssMethods = SS_METHODS.includes(f.method) ? SS_METHODS : [f.method, ...SS_METHODS];
   const fingerprints = FINGERPRINTS.includes(f.fingerprint) ? FINGERPRINTS : [f.fingerprint, ...FINGERPRINTS];
@@ -164,7 +165,7 @@ export function NodeFormDialog({ edit, onClose, onSaved }: NodeFormDialogProps) 
               </div>
             )}
 
-            {(f.type === "trojan" || f.type === "ss" || f.type === "hysteria2" || f.type === "tuic") && (
+            {(f.type === "trojan" || f.type === "ss" || f.type === "hysteria2" || f.type === "tuic" || f.type === "anytls") && (
               <div className="flex flex-col gap-1 sm:col-span-2">
                 <label className="text-xs font-medium">
                   Password {isEdit && <span className="text-muted-foreground">(leave blank to keep existing)</span>}
