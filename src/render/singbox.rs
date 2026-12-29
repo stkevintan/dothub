@@ -239,6 +239,36 @@ fn pick_dns_servers(dns: &Map<String, Value>) -> (String, String) {
     (local, remote)
 }
 
+fn find_fakeip_server(dns: &Map<String, Value>) -> Option<(String, Vec<&'static str>)> {
+    let servers = dns.get("servers")?.as_array()?;
+    for s in servers {
+        let Some(obj) = s.as_object() else { continue };
+        if obj.get("type").and_then(|v| v.as_str()) == Some("fakeip") {
+            let tag = obj.get("tag").and_then(|v| v.as_str()).filter(|t| !t.is_empty())?;
+            let mut qtypes = Vec::new();
+            if obj
+                .get("inet4_range")
+                .and_then(|v| v.as_str())
+                .is_some_and(|r| !r.is_empty())
+            {
+                qtypes.push("A");
+            }
+            if obj
+                .get("inet6_range")
+                .and_then(|v| v.as_str())
+                .is_some_and(|r| !r.is_empty())
+            {
+                qtypes.push("AAAA");
+            }
+            if qtypes.is_empty() {
+                qtypes.push("A");
+            }
+            return Some((tag.to_string(), qtypes));
+        }
+    }
+    None
+}
+
 /// Rewrite DNS rules for blacklist mode (`final: DIRECT`), keeping any base `clash_mode` DNS rules intact.
 fn blacklist_dns(
     dns: &Map<String, Value>,
@@ -246,6 +276,7 @@ fn blacklist_dns(
     resolved_sets: &BTreeMap<String, ResolvedRuleSet>,
 ) -> Map<String, Value> {
     let (local, remote) = pick_dns_servers(dns);
+    let fakeip = find_fakeip_server(dns);
     let mut out_rules: Vec<Value> = dns
         .get("rules")
         .and_then(|v| v.as_array())
@@ -286,6 +317,9 @@ fn blacklist_dns(
             cond.insert("rcode".into(), json!("REFUSED"));
         } else if r.target == "DIRECT" {
             cond.insert("server".into(), json!(local));
+        } else if let Some((ref fakeip_tag, ref qtypes)) = fakeip {
+            cond.insert("query_type".into(), json!(qtypes));
+            cond.insert("server".into(), json!(fakeip_tag));
         } else {
             cond.insert("server".into(), json!(remote));
         }
@@ -1052,5 +1086,154 @@ final: DIRECT
             tls: None,
         };
         assert_eq!(render_outbound(&bare)["tls"]["enabled"], true);
+    }
+
+    #[test]
+    fn blacklist_dns_uses_fakeip_for_proxy_rules_when_available() {
+        let nodes = vec![ProxyNode::Ss {
+            name: "Home-SS".into(),
+            server: "home.example.com".into(),
+            port: 38443,
+            udp: None,
+            method: "aes-256-gcm".into(),
+            password: "pass".into(),
+        }];
+        let rules = RulesFile::parse_yaml(
+            r#"
+groups:
+  - name: Home
+    type: select
+    members: [Home-SS]
+rules:
+  - domain_suffix: [lan.divcat.net]
+    target: Home
+  - domain: [corp.example.com]
+    target: DIRECT
+  - domain: [ads.example.com]
+    target: REJECT
+final: DIRECT
+"#,
+        )
+        .unwrap();
+        let empty_rs = BTreeMap::new();
+        let empty_lists = BTreeMap::new();
+
+        let ctx = RenderContext {
+            nodes: &nodes,
+            rules: &rules,
+            base_mihomo_yaml: DEFAULT_MIHOMO_BASE_YAML,
+            base_singbox_json: DEFAULT_SINGBOX_BASE_JSON,
+            base_dae: "",
+            rule_sets: &empty_rs,
+            lists: &empty_lists,
+            list_base_url: None,
+            mirror_origin: None,
+            srs_enabled: false,
+            singbox_http_clients: true,
+        };
+        let rendered = render_singbox(&ctx).unwrap();
+        let doc: Value = serde_json::from_str(&rendered).unwrap();
+        let dns_rules = doc["dns"]["rules"].as_array().unwrap();
+
+        let lan_rule = dns_rules
+            .iter()
+            .find(|r| r.get("domain_suffix") == Some(&json!(["lan.divcat.net"])))
+            .expect("lan.divcat.net DNS rule");
+        assert_eq!(lan_rule["server"], "fakeip");
+        assert_eq!(lan_rule["query_type"], json!(["A"]));
+
+        let direct_rule = dns_rules
+            .iter()
+            .find(|r| r.get("domain") == Some(&json!(["corp.example.com"])))
+            .expect("direct DNS rule");
+        assert_eq!(direct_rule["server"], "local");
+        assert!(direct_rule.get("query_type").is_none());
+
+        let reject_rule = dns_rules
+            .iter()
+            .find(|r| r.get("domain") == Some(&json!(["ads.example.com"])))
+            .expect("reject DNS rule");
+        assert_eq!(reject_rule["action"], "predefined");
+        assert_eq!(reject_rule["rcode"], "REFUSED");
+
+        // Dual-stack fakeip base includes both A and AAAA.
+        let dual_stack_base = DEFAULT_SINGBOX_BASE_JSON.replace(
+            r#""inet4_range": "198.18.0.0/15""#,
+            r#""inet4_range": "198.18.0.0/15", "inet6_range": "fc00::/18""#,
+        );
+        let ctx_dual = RenderContext {
+            base_singbox_json: &dual_stack_base,
+            ..ctx
+        };
+        let doc_dual: Value = serde_json::from_str(&render_singbox(&ctx_dual).unwrap()).unwrap();
+        let lan_dual = doc_dual["dns"]["rules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r.get("domain_suffix") == Some(&json!(["lan.divcat.net"])))
+            .unwrap();
+        assert_eq!(lan_dual["server"], "fakeip");
+        assert_eq!(lan_dual["query_type"], json!(["A", "AAAA"]));
+    }
+
+    #[test]
+    fn blacklist_dns_falls_back_to_remote_without_fakeip_server() {
+        let nodes = vec![ProxyNode::Ss {
+            name: "Home-SS".into(),
+            server: "home.example.com".into(),
+            port: 38443,
+            udp: None,
+            method: "aes-256-gcm".into(),
+            password: "pass".into(),
+        }];
+        let rules = RulesFile::parse_yaml(
+            r#"
+groups:
+  - name: Home
+    type: select
+    members: [Home-SS]
+rules:
+  - domain_suffix: [lan.divcat.net]
+    target: Home
+final: DIRECT
+"#,
+        )
+        .unwrap();
+        let no_fakeip_base = r#"{
+  "dns": {
+    "servers": [
+      { "type": "https", "tag": "remote", "server": "1.1.1.1", "detour": "Proxy" },
+      { "type": "https", "tag": "local", "server": "223.5.5.5" }
+    ],
+    "rules": [],
+    "final": "remote"
+  },
+  "outbounds": [],
+  "route": { "rules": [] }
+}"#;
+        let empty_rs = BTreeMap::new();
+        let empty_lists = BTreeMap::new();
+        let ctx = RenderContext {
+            nodes: &nodes,
+            rules: &rules,
+            base_mihomo_yaml: DEFAULT_MIHOMO_BASE_YAML,
+            base_singbox_json: no_fakeip_base,
+            base_dae: "",
+            rule_sets: &empty_rs,
+            lists: &empty_lists,
+            list_base_url: None,
+            mirror_origin: None,
+            srs_enabled: false,
+            singbox_http_clients: true,
+        };
+        let doc: Value = serde_json::from_str(&render_singbox(&ctx).unwrap()).unwrap();
+        let lan_rule = doc["dns"]["rules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r.get("domain_suffix") == Some(&json!(["lan.divcat.net"])))
+            .unwrap();
+        assert_eq!(lan_rule["server"], "remote");
+        assert!(lan_rule.get("query_type").is_none());
     }
 }
